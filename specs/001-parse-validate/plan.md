@@ -22,7 +22,7 @@ related:
 
 ### Approach
 
-`saphyr-parser` 0.3.3 produces raw events; everything user-visible is built on top in `fast-yaml-core` so that parser upgrades never change the public API. Input is validated once (`NormalizedInput`), events pass through a chain of guards on the way to a single consumer (tree builder or public `EventStream`). Limits are enforced on the event stream before any tree is built, so hostile input is rejected while memory is still bounded.
+`saphyr-parser` 0.4 produces raw events; everything user-visible is built on top in `fast-yaml-core` so that parser upgrades never change the public API. Input is validated once (`NormalizedInput`), events pass through a chain of guards on the way to a single consumer (tree builder or public `EventStream`). Limits are enforced on the event stream before any tree is built, so hostile input is rejected while memory is still bounded.
 
 ```mermaid
 flowchart LR
@@ -143,7 +143,6 @@ Not applicable (shipped). Breaking changes are allowed before 1.0 and are record
 | Risk | Impact | Prob. | Mitigation |
 |------|--------|-------|------------|
 | `saphyr-parser` upgrade changes messages or acceptance | med | med | yaml-test-suite xfail list; golden tests for common messages (missing) |
-| Tab-after-colon limitation | low | high | Decision needed (spec open question 4) |
 | No core-level conformance harness | med | low | Run Python harness in CI; consider a core harness |
 
 ## See also

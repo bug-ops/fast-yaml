@@ -186,7 +186,7 @@ pub enum Event<'a> {
 pub struct EventItem<'a> {
     /// The event.
     pub event: Event<'a>,
-    /// Where the event starts in the source.
+    /// Where the event starts in the source; a block scalar starts at its `|` or `>` indicator.
     pub at: SourcePosition,
     /// Where the event's token ends: the closing quote of a quoted scalar, the end of a plain or
     /// block scalar, the end of a `---` or `...` marker. Equal to `at` for events without text

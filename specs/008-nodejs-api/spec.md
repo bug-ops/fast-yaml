@@ -181,7 +181,6 @@ AS A TypeScript user I WANT generated typings for every export and option SO THA
 | `null` for numeric options (`workers`, `indent`) | throws `NumberExpected`; omit the key instead |
 | `safeDump(x, { width })`, `{ allowUnicode }`, `processFiles/formatFiles(.., { width })`, `{ sortKeys }` | throws `InvalidArg` "<name> was removed and is no longer accepted" |
 | 100,001 documents via `safeLoadAll` | throws `document count exceeds 100000`; 100,000 load |
-| `a:\t1` | rejected by the core scanner |
 
 ## 6. Success criteria
 
