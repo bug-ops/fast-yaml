@@ -278,7 +278,6 @@ Python version policy: `requires-python >=3.10` (the supported-versions policy i
 | Lint formats (GAP-PY-013) | Only `text`/`json`; CLI also has github, sarif, parsable | Expose the CI formats? |
 | Public batch module (GAP-PY-008) | Only reachable via `fast_yaml._core.batch`; `dump_parallel` only via `_core.parallel` | Promote to `fast_yaml.batch` / `fast_yaml.parallel.dump_parallel`? |
 | Unhashable value types (GAP-PY-010) | `Location`/`Span` define `__eq__` without `__hash__` | Make hashable/frozen |
-| Tab after colon (GAP-PY-019) | `safe_load("a:\t1")` raises ValueError (core scanner; verified at v0.7.0) | Core decision (X-12) **Proposed:** document as a known limitation and track upstream. |
 | Duplicate keys and `%YAML` (GAP-core-parse-004/005) | `safe_load` accepts duplicate keys (first position, last value) and `%YAML 2.0` silently | [NEEDS CLARIFICATION: strict option for loaders?] **Proposed:** opt-in strict loader; keep lint as the default reporter. |
 | Non-UTF-8 bytes (GAP-PY-012) | UTF-16 bytes raise `UnicodeDecodeError` | Document or sniff BOM |
 | Performance claims (GAP-PY-016) | README claims 5-10x (loader) and 3-6x (parallel); no Python benchmark in repo | Which claims are contractual? (X-15) **Proposed:** add a reproducible benchmark before keeping speed claims. |

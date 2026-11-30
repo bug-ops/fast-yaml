@@ -166,7 +166,12 @@ impl CommentScanner {
                 self.cursor = match style {
                     ScalarStyle::SingleQuoted => skip_quoted(&self.chars, start, '\''),
                     ScalarStyle::DoubleQuoted => skip_quoted(&self.chars, start, '"'),
-                    _ => end,
+                    // The span includes the header line, which may carry a comment
+                    ScalarStyle::Literal | ScalarStyle::Folded => {
+                        self.scan_gap(start, line_end(&self.chars, start).min(end));
+                        end
+                    }
+                    ScalarStyle::Plain => end,
                 };
             }
         }

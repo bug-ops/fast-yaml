@@ -244,7 +244,7 @@ THEN  stderr shows "YAML resource limit exceeded at line 4, column 9: nesting de
 | 3 | Format re-parses the input a second time to find comments; with a file that is both commented and invalid/over-limit the format error wins. (GAP-CORE-EMIT-010) | accepted; use `CommentScanner` in the single pass |
 | 4 | BOM asymmetry: `Emitter::format*` and `fy format` keep the BOM; `streaming::format_streaming*` drop it. (GAP-CORE-EMIT-009) | [NEEDS CLARIFICATION: converge on one behavior] |
 | 5 | Silent normalizations not mentioned in help/README: blank lines dropped, multi-line plain/quoted scalars folded into one double-quoted line, flow to block. (GAP-CORE-EMIT-016) | document in `fy format --help` |
-| 6 | `a:\t1` (tab after mapping colon) is rejected by parse and format although YAML 1.2.2 allows a tab there; likely inherited from the parser. (GAP-CORE-EMIT-007, X-12) | [NEEDS CLARIFICATION: accepted limitation or parser bug] **Proposed:** document as a known limitation and track upstream. |
+| 6 | Resolved by `saphyr-parser` 0.4 (#744): `a:\t1` (tab after mapping colon) is accepted and formats as `a: 1` ([[001-parse-validate/spec]] FR-054). (GAP-CORE-EMIT-007) | closed |
 | 7 | Bindings' file formatters strip comments silently, unlike the CLI. (GAP-NODE-011, GAP-PY-014, X-10) | [NEEDS CLARIFICATION: mirror `CommentPolicy`]. See Python/Node specs **Proposed:** mirror the CLI policy now (refuse unless explicitly allowed); preserve comments long term. |
 | 8 | Resolved: `-i` with `-o` is a clap conflict (exit 2). (GAP-CLI-007) | closed |
 | 9 | Default depth differs: emit 512, format/parse 256. (GAP-CORE-EMIT-004) | [NEEDS CLARIFICATION: converge or document] |

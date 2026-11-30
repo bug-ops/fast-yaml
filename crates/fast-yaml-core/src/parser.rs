@@ -788,6 +788,16 @@ mod tests {
     }
 
     #[test]
+    fn tab_separators_are_accepted() {
+        for (tabbed, spaced) in [("a:\t1", "a: 1"), ("{?\tk: v}", "{? k: v}")] {
+            assert_eq!(
+                Parser::parse_str(tabbed).unwrap(),
+                Parser::parse_str(spaced).unwrap()
+            );
+        }
+    }
+
+    #[test]
     fn test_parse_str_invalid() {
         let result = Parser::parse_str("invalid: [\n  missing: bracket");
         assert!(result.is_err());

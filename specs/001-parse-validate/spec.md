@@ -208,6 +208,9 @@ THEN  "✓ YAML is valid", blank line, "Statistics:", "  Keys: 2", "  Max depth:
 | FR-049 | WHEN a block scalar header is followed by end of input THE SYSTEM SHALL load the empty string `""` in `parse_all` and `parse_parallel` alike (`saphyr-parser` 0.3.3, #713). | must |
 | FR-050 | `fs::read_regular_file` and `fs::read_regular_file_with_handle` SHALL read only a regular file within `MaxInputBytes`, open it with `O_NONBLOCK` on Unix so a swapped FIFO cannot block, and clear `O_NONBLOCK` once the handle is verified regular so FUSE or network file systems never fail with `WouldBlock`; the `_with_handle` variant SHALL also return the open `File` so a later in-place write can be bound to the file that was read (#599, #709, #680). | must |
 | FR-051 | `Value::sort_keys` SHALL sort every mapping and set at any depth in place, iteratively, by kind then by value (numbers by value across `Int`, `BigInt` and `Float`, strings by code point), keeping insertion order for equal entries; the Python and Node.js bindings SHALL share it (#640). | should |
+| FR-052 | WHEN the event stream yields a block scalar THE SYSTEM SHALL set `EventItem.at` to its `\|` or `>` indicator, not to its first content line (`saphyr-parser` 0.4, #744). | must |
+| FR-053 | WHEN a tab follows `?` in a flow mapping THE SYSTEM SHALL accept it (`{?\tk: v}` loads as `{"k": "v"}`; `saphyr-parser` 0.4, #744). | must |
+| FR-054 | WHEN a tab separates a mapping colon from a scalar value THE SYSTEM SHALL accept it (`a:\t1` loads like `a: 1`; `saphyr-parser` 0.4, #744). | must |
 
 ## 4. Key entities
 
@@ -228,7 +231,9 @@ THEN  "✓ YAML is valid", blank line, "Statistics:", "  Keys: 2", "  Max depth:
 
 | Scenario | Expected behavior |
 |----------|-------------------|
-| `a:\t1` (tab after colon) | Rejected: "':' must be followed by a valid YAML whitespace at line 1, column 4" (see Open questions) |
+| `a:\t1` (tab after colon) | Loads as `{"a": 1}` |
+| `a:\t- b` | Rejected: "':' must be followed by a valid YAML whitespace at line 1, column 4" |
+| `{?\tk: v}` (tab after `?` in a flow mapping) | Loads as `{"k": "v"}` |
 | `%YAML 1.3\n---\na: 1` | Accepted; directive version not interpreted |
 | Alias to an anchor defined in an earlier document | Syntax error (anchors are per document) |
 | Merge key through alias (`[&k !!merge <<, {*k : 1}]`) | Alias in key position is a merge key; elsewhere it is the plain string |
@@ -271,7 +276,7 @@ THEN  "✓ YAML is valid", blank line, "Statistics:", "  Keys: 2", "  Max depth:
 |---|-------|----------|----------|
 | 1 | Duplicate keys | `a: 1\na: 2` loads, `fy parse` says valid; only the linter reports them (GAP-core-parse-004, X-11) | [NEEDS CLARIFICATION: should core offer an opt-in strict mode, and should `fy parse` warn?] **Proposed:** opt-in strict loader; keep lint as the default reporter. |
 | 2 | `%YAML` versions | `%YAML 2.0` and `%YAML 1.3` accepted silently; `%YAML 1.1` still gets 1.2 typing (-005) | [NEEDS CLARIFICATION: reject major > 1 and warn on minor > 2?] **Proposed:** reject major > 1 and warn on minor > 2 in the same opt-in strict loader. |
-| 4 | Tab after colon | `a:\t1` rejected on all surfaces (verified: `':' must be followed by a valid YAML whitespace at line 1, column 4`); likely `saphyr-parser` limitation although YAML 1.2.2 allows tab separation (X-12) | [NEEDS CLARIFICATION: accepted limitation?] **Proposed:** document as a known limitation and track upstream. |
+| 4 | ~~Tab after colon~~ | Resolved by `saphyr-parser` 0.4 (#744): `a:\t1` is accepted (FR-054) | closed |
 | 5 | Integer grammar | Signed hex/octal and `0O`/`0X` accepted, beyond the 1.2.2 Core Schema; absent from README (-007) | [NEEDS CLARIFICATION: permanent extensions?] |
 | 6 | Silent tag loss | Unsupported/custom tags dropped; out-of-range `!!int` becomes a string without diagnostic (-019) | [NEEDS CLARIFICATION: warn, or document as designed?] |
 | 7 | `fy parse` ignored flags | Resolved: `-f` is removed and `-o`/`-i` exist only on the subcommands that write, so `fy parse -o out.txt` is a usage error (exit 2) (-010) | closed |

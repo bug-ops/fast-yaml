@@ -664,7 +664,7 @@ impl ScalarRanges {
                             .is_none_or(|last| last.end() <= range.start()),
                         "block scalar ranges must be sorted and disjoint"
                     );
-                    self.block.push(range);
+                    self.block.push(block_content(source, range));
                 }
                 ScalarStyle::SingleQuoted | ScalarStyle::DoubleQuoted => {
                     self.quoted.push(range);
@@ -694,6 +694,17 @@ impl ScalarRanges {
                 .push(ByteRange::new(open, ByteOffset::new(source_len)));
         }
     }
+}
+
+/// Narrows a block scalar's range, which starts at its `|` or `>` indicator, to its content.
+fn block_content(source: &str, range: ByteRange) -> ByteRange {
+    let end = range.end().get();
+    let text = source.get(range.start().get()..end).unwrap_or_default();
+    let body = text.find(['\n', '\r']).and_then(|at| text.get(at..));
+    let content = body
+        .unwrap_or_default()
+        .trim_start_matches([' ', '\n', '\r']);
+    ByteRange::new(ByteOffset::new(end - content.len()), range.end())
 }
 
 /// The offset of the `]` or `}` that closes a flow collection, found from `from`, which may lie

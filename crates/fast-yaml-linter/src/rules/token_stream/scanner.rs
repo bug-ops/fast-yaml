@@ -35,7 +35,6 @@ enum Lexeme {
     Anchor(usize, usize),
     Tag(usize, usize),
     Alias(usize, usize),
-    BlockHeader(usize),
     Scalar {
         style: ScalarStyle,
         start: usize,
@@ -52,7 +51,7 @@ const fn is_blank(byte: u8) -> bool {
 fn lex_gap(source: &str, from: usize, to: usize, emit: &mut impl FnMut(Lexeme)) {
     let bytes = source.as_bytes();
     let mut at = from;
-    while let Some((&byte, tail)) = bytes.get(at..to).and_then(<[u8]>::split_first) {
+    while let Some(&byte) = bytes.get(at..to).and_then(<[u8]>::first) {
         let at_line_start = at == 0 || matches!(bytes.get(at - 1), Some(b'\n' | b'\r'));
         let marker_ends = |len: usize| bytes.get(at + len).is_none_or(|b| is_blank(*b));
         let rest = bytes.get(at..to).unwrap_or_default();
@@ -124,13 +123,6 @@ fn lex_gap(source: &str, from: usize, to: usize, emit: &mut impl FnMut(Lexeme)) 
                 }
                 at += len;
             }
-            b'|' | b'>' => {
-                emit(Lexeme::BlockHeader(at));
-                at += 1 + tail
-                    .iter()
-                    .take_while(|b| matches!(b, b'+' | b'-' | b'0'..=b'9'))
-                    .count();
-            }
             _ => at += 1,
         }
     }
@@ -144,25 +136,6 @@ fn lex(
     synth: &mut Synth<'_>,
     out: &mut impl FnMut(&Token),
 ) {
-    let mut header = None;
-    let mut feed = |lexeme: Lexeme, synth: &mut Synth<'_>| match lexeme {
-        Lexeme::BlockHeader(at) => header = Some(at),
-        Lexeme::Scalar {
-            style: style @ (ScalarStyle::Literal | ScalarStyle::Folded),
-            start,
-            end,
-            empty,
-        } => synth.feed(
-            Lexeme::Scalar {
-                style,
-                start: header.take().unwrap_or(start),
-                end,
-                empty,
-            },
-            out,
-        ),
-        other => synth.feed(other, out),
-    };
     let mut done = 0;
     for node in nodes.nodes() {
         let (lexeme, start, end) = match node {
@@ -193,12 +166,12 @@ fn lex(
         if start < done {
             continue;
         }
-        lex_gap(source, done, start, &mut |l| feed(l, synth));
-        feed(lexeme, synth);
+        lex_gap(source, done, start, &mut |l| synth.feed(l, out));
+        synth.feed(lexeme, out);
         done = end;
     }
     if complete {
-        lex_gap(source, done, source.len(), &mut |l| feed(l, synth));
+        lex_gap(source, done, source.len(), &mut |l| synth.feed(l, out));
     }
 }
 
@@ -342,8 +315,7 @@ impl<'a> Synth<'a> {
             | Lexeme::FlowEntry(at)
             | Lexeme::BlockEntry(at)
             | Lexeme::Key(at)
-            | Lexeme::Value(at)
-            | Lexeme::BlockHeader(at) => (at, at + 1),
+            | Lexeme::Value(at) => (at, at + 1),
             Lexeme::Directive(start, end)
             | Lexeme::Anchor(start, end)
             | Lexeme::Tag(start, end)
@@ -423,7 +395,6 @@ impl<'a> Synth<'a> {
             Lexeme::Anchor(..) => self.property(Kind::Anchor, start, end),
             Lexeme::Tag(..) => self.property(Kind::Tag, start, end),
             Lexeme::Alias(..) => self.property(Kind::Alias, start, end),
-            Lexeme::BlockHeader(_) => {}
             Lexeme::Scalar { style, empty, .. } => self.scalar(style, empty, start, end),
         }
     }
