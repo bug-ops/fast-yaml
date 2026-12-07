@@ -14,6 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Core: re-indent guarded `assert_matches!` calls in tests (#729) (#735)
 - Core/Linter: `saphyr-parser` 0.4: a block scalar event now starts at its `|` or `>` indicator, and a tab after `?` in a flow mapping or before a value after `:` (`a:\t1`) is accepted (#744)
 
+### Security
+
+- Dependencies: update `serde_json` to 1.0.157 (RUSTSEC-2026-0649) (#754)
+
 ## [0.8.0] - 2026-11-15
 
 ### Breaking Changes
