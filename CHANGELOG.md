@@ -16,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-- Dependencies: update `serde_json` to 1.0.157 (RUSTSEC-2026-0649)
+- Dependencies: update `serde_json` to 1.0.157 (RUSTSEC-2026-0649) (#754)
 
 ## [0.8.0] - 2026-11-15
 
