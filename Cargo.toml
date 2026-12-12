@@ -42,9 +42,9 @@ globset = { version = "0.4" }
 ignore = { version = "0.4" }
 indexmap = { version = "2" }
 memchr = { version = "2.8" }
-napi = { version = "3.16" }
-napi-build = { version = "2.6" }
-napi-derive = { version = "3.7" }
+napi = { version = "3.17" }
+napi-build = { version = "2.7" }
+napi-derive = { version = "3.8" }
 pyo3 = { version = "0.30" }
 rayon = { version = "1.12" }
 regex = { version = "1.13" }
@@ -57,14 +57,14 @@ serde_path_to_error = { version = "0.1" }
 thiserror = { version = "2.0" }
 tracing = { version = "0.1.44", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "env-filter", "std"] }
-windows-sys = { version = "0.61.2" }
+windows-sys = { version = "0.101" }
 xattr = { version = "1.7" }
 
 # External dependencies - dev/test
 assert_cmd = { version = "2.2" }
 criterion = { version = "0.8" }
 indoc = { version = "2.0" }
-jsonschema = { version = "0.63", default-features = false }
+jsonschema = { version = "0.65", default-features = false }
 peak_alloc = { version = "0.3" }
 predicates = { version = "3.1" }
 proptest = { version = "1.12" }
