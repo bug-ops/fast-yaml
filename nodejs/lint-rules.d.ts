@@ -53,8 +53,13 @@ export interface RuleOptionsByRule {
     'forbid-nan'?: boolean
     'forbid-inf'?: boolean
   }
-  indentation: { 'indent-size'?: number }
-  'key-ordering': { 'case-sensitive'?: boolean }
+  indentation: {
+    'indent-size'?: number
+    spaces?: number | 'consistent'
+    'indent-sequences'?: boolean | 'whatever' | 'consistent'
+    'check-multi-line-strings'?: boolean
+  }
+  'key-ordering': { 'case-sensitive'?: boolean; 'ignored-keys'?: string[] }
   'line-length': {
     max?: number | null
     'allow-non-breakable-words'?: boolean
@@ -75,7 +80,11 @@ export interface RuleOptionsByRule {
   'trailing-whitespace': {}
   truthy: { 'allowed-values'?: string[]; 'check-keys'?: boolean }
   'duplicate-key': { 'forbid-duplicated-merge-keys'?: boolean }
-  'invalid-anchor': {}
+  'invalid-anchor': {
+    'forbid-undeclared-aliases'?: true
+    'forbid-duplicated-anchors'?: boolean
+    'forbid-unused-anchors'?: boolean
+  }
 }
 
 /** Code of a built-in lint rule. */

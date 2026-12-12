@@ -315,9 +315,9 @@ fn lint_diagnostics(
 /// # Example
 ///
 /// ```javascript
-/// const { Linter } = require('@fast-yaml/core');
+/// const { Linter } = require('fastyaml-rs');
 /// const linter = Linter.withAllRules();
-/// const diagnostics = linter.lint('name: value\nname: duplicate');
+/// const diagnostics = linter.lint(['name: value', 'name: duplicate'].join(String.fromCharCode(10)));
 /// ```
 #[napi]
 pub struct Linter {
@@ -379,8 +379,8 @@ impl Linter {
 /// # Example
 ///
 /// ```javascript
-/// const { lint } = require('@fast-yaml/core');
-/// const diagnostics = lint('key: value\nkey: duplicate');
+/// const { lint } = require('fastyaml-rs');
+/// const diagnostics = lint(['key: value', 'key: duplicate'].join(String.fromCharCode(10)));
 /// ```
 #[napi(catch_unwind)]
 #[allow(

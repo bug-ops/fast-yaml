@@ -102,9 +102,9 @@ fn throw_and_undefined<'env>(env: &'env Env, msg: &str) -> napi::Result<Unknown<
 /// # Example
 ///
 /// ```javascript
-/// const { safeLoad } = require('@fast-yaml/core');
+/// const { safeLoad } = require('fastyaml-rs');
 ///
-/// const data = safeLoad('name: test\nvalue: 123');
+/// const data = safeLoad(['name: test', 'value: 123'].join(String.fromCharCode(10)));
 /// console.log(data); // { name: 'test', value: 123 }
 /// ```
 // NAPI-RS requires String by value for proper FFI handling
@@ -170,9 +170,9 @@ pub fn safe_load(
 /// # Example
 ///
 /// ```javascript
-/// const { safeLoadAll } = require('@fast-yaml/core');
+/// const { safeLoadAll } = require('fastyaml-rs');
 ///
-/// const docs = safeLoadAll('---\nfoo: 1\n---\nbar: 2');
+/// const docs = safeLoadAll(['---', 'foo: 1', '---', 'bar: 2'].join(String.fromCharCode(10)));
 /// console.log(docs); // [{ foo: 1 }, { bar: 2 }]
 /// ```
 // NAPI-RS requires String by value for proper FFI handling
@@ -250,7 +250,7 @@ pub fn safe_load_all(
 /// # Example
 ///
 /// ```javascript
-/// const { load, SAFE_SCHEMA } = require('@fast-yaml/core');
+/// const { load } = require('fastyaml-rs');
 ///
 /// const data = load('name: test', { schema: 'SafeSchema' });
 /// console.log(data); // { name: 'test' }
@@ -293,9 +293,9 @@ pub fn load(
 /// # Example
 ///
 /// ```javascript
-/// const { loadAll, SAFE_SCHEMA } = require('@fast-yaml/core');
+/// const { loadAll } = require('fastyaml-rs');
 ///
-/// const docs = loadAll('---\nfoo: 1\n---\nbar: 2', { schema: 'SafeSchema' });
+/// const docs = loadAll(['---', 'foo: 1', '---', 'bar: 2'].join(String.fromCharCode(10)), { schema: 'SafeSchema' });
 /// console.log(docs); // [{ foo: 1 }, { bar: 2 }]
 /// ```
 // NAPI-RS requires String by value for proper FFI handling

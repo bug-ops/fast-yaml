@@ -691,8 +691,25 @@ jobs:
         run: pnpm install --no-frozen-lockfile
         working-directory: nodejs
 
+      - name: Pack and verify Node.js package
+        run: |
+          node --test __test__/check-examples.cjs
+          npm pack --ignore-scripts --json > pack.json
+          TARBALL="$(node -p "require('./pack.json')[0].filename")"
+          for target in linux-x64-gnu linux-x64-musl linux-arm64-gnu darwin-x64 darwin-arm64 win32-x64-msvc win32-arm64-msvc; do
+            tar -tzf "$TARBALL" | grep -Fx "package/fastyaml-rs.$target.node"
+          done
+          PACKAGE_PATH="$PWD/$TARBALL"
+          TEST_DIR="$(mktemp -d)"
+          cd "$TEST_DIR"
+          npm init -y
+          npm install --ignore-scripts "$PACKAGE_PATH"
+          node -e "if (require('fastyaml-rs').safeLoad('name: test').name !== 'test') process.exit(1)"
+          echo "NODE_PACKAGE=$PACKAGE_PATH" >> "$GITHUB_ENV"
+        working-directory: nodejs
+
       - name: Publish to npm
-        run: pnpm publish --access public --no-git-checks --provenance --ignore-scripts
+        run: npm publish "$NODE_PACKAGE" --access public --provenance --ignore-scripts
         working-directory: nodejs
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
@@ -874,8 +891,8 @@ jobs:
 
       - name: Verify npm publication
         run: |
-          echo "Checking @fast-yaml/core on npm..."
-          curl -f "https://registry.npmjs.org/@fast-yaml/core" || echo "Warning: @fast-yaml/core not found on npm yet"
+          echo "Checking fastyaml-rs on npm..."
+          curl -f "https://registry.npmjs.org/fastyaml-rs" || echo "Warning: fastyaml-rs not found on npm yet"
 
       - name: Release summary
         run: |
@@ -883,5 +900,5 @@ jobs:
           echo ""
           echo "Rust crates: https://crates.io/search?q=fast-yaml"
           echo "Python package: https://pypi.org/project/fast-yaml/"
-          echo "Node.js package: https://www.npmjs.com/package/@fast-yaml/core"
+          echo "Node.js package: https://www.npmjs.com/package/fastyaml-rs"
           echo "GitHub release: https://github.com/${{ github.repository }}/releases/tag/${{ needs.extract-version.outputs.version }}"
