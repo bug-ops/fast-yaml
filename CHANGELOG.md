@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Node.js: update development dependencies and migrate benchmarks to Vitest 5
+
 - Core/Linter/Parallel: `unwrap`, `expect` and `panic` are denied outside tests, and local builds deny lint warnings through `.cargo/config.toml` (#734) (#735)
 - Linter: the `ignore_source` dedup tests count `canonicalize` calls instead of asserting wall-clock bounds (#728) (#735)
 - Core: re-indent guarded `assert_matches!` calls in tests (#729) (#735)

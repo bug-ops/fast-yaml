@@ -692,6 +692,7 @@ jobs:
         working-directory: nodejs
 
       - name: Pack and verify Node.js package
+        # zizmor: ignore[adhoc-packages] -- The locally packed artifact is the subject of the smoke test.
         run: |
           node --test __test__/check-examples.cjs
           npm pack --ignore-scripts --json > pack.json
