@@ -53,8 +53,13 @@ export interface RuleOptionsByRule {
     'forbid-nan'?: boolean
     'forbid-inf'?: boolean
   }
-  indentation: { 'indent-size'?: number }
-  'key-ordering': { 'case-sensitive'?: boolean }
+  indentation: {
+    'indent-size'?: number
+    spaces?: number | 'consistent'
+    'indent-sequences'?: boolean | 'whatever' | 'consistent'
+    'check-multi-line-strings'?: boolean
+  }
+  'key-ordering': { 'case-sensitive'?: boolean; 'ignored-keys'?: string[] }
   'line-length': {
     max?: number | null
     'allow-non-breakable-words'?: boolean
@@ -75,7 +80,11 @@ export interface RuleOptionsByRule {
   'trailing-whitespace': {}
   truthy: { 'allowed-values'?: string[]; 'check-keys'?: boolean }
   'duplicate-key': { 'forbid-duplicated-merge-keys'?: boolean }
-  'invalid-anchor': {}
+  'invalid-anchor': {
+    'forbid-undeclared-aliases'?: true
+    'forbid-duplicated-anchors'?: boolean
+    'forbid-unused-anchors'?: boolean
+  }
 }
 
 /** Code of a built-in lint rule. */
@@ -113,10 +122,9 @@ export declare const __napiBindingTarget: 'native' | 'wasm32-wasi' | 'wasm32-was
  * # Example
  *
  * ```javascript
- * const { Linter } = require('@fast-yaml/core');
+ * const { Linter } = require('fastyaml-rs');
  * const linter = Linter.withAllRules();
- * const diagnostics = linter.lint('name: value
-name: duplicate');
+ * const diagnostics = linter.lint(['name: value', 'name: duplicate'].join(String.fromCharCode(10)));
  * ```
  */
 export declare class Linter {
@@ -152,7 +160,7 @@ export declare class Linter {
  * # Example
  *
  * ```javascript
- * const { Mark } = require('@fast-yaml/core');
+ * const { Mark } = require('fastyaml-rs');
  *
  * const mark = new Mark('<input>', 5, 10);
  * console.log(mark.name);   // '<input>'
@@ -420,9 +428,8 @@ export type FormatResult =
  * # Example
  *
  * ```javascript
- * const { lint } = require('@fast-yaml/core');
- * const diagnostics = lint('key: value
-key: duplicate');
+ * const { lint } = require('fastyaml-rs');
+ * const diagnostics = lint(['key: value', 'key: duplicate'].join(String.fromCharCode(10)));
  * ```
  */
 export declare function lint(source: string, config?: LintConfig | undefined | null, path?: string | undefined | null): Array<Diagnostic>
@@ -503,7 +510,7 @@ export interface LintConfig {
  * # Example
  *
  * ```javascript
- * const { load, SAFE_SCHEMA } = require('@fast-yaml/core');
+ * const { load } = require('fastyaml-rs');
  *
  * const data = load('name: test', { schema: 'SafeSchema' });
  * console.log(data); // { name: 'test' }
@@ -535,12 +542,9 @@ export declare function load(yamlStr: string, options?: LoadOptions | undefined 
  * # Example
  *
  * ```javascript
- * const { loadAll, SAFE_SCHEMA } = require('@fast-yaml/core');
+ * const { loadAll } = require('fastyaml-rs');
  *
- * const docs = loadAll('---
-foo: 1
----
-bar: 2', { schema: 'SafeSchema' });
+ * const docs = loadAll(['---', 'foo: 1', '---', 'bar: 2'].join(String.fromCharCode(10)), { schema: 'SafeSchema' });
  * console.log(docs); // [{ foo: 1 }, { bar: 2 }]
  * ```
  */
@@ -668,12 +672,7 @@ export interface ParallelConfig {
  * ```javascript
  * const { parseParallel } = require('fastyaml-rs');
  *
- * const yaml = '---
-foo: 1
----
-bar: 2
----
-baz: 3';
+ * const yaml = ['---', 'foo: 1', '---', 'bar: 2', '---', 'baz: 3'].join(String.fromCharCode(10));
  * const docs = parseParallel(yaml);
  * console.log(docs.length); // 3
  * ```
@@ -700,10 +699,7 @@ export declare function parseParallel(yamlStr: string, config?: ParallelConfig |
  * ```javascript
  * const { parseParallelAsync } = require('fastyaml-rs');
  *
- * const yaml = '---
-foo: 1
----
-bar: 2';
+ * const yaml = ['---', 'foo: 1', '---', 'bar: 2'].join(String.fromCharCode(10));
  * const docs = await parseParallelAsync(yaml);
  * console.log(docs); // [{ foo: 1 }, { bar: 2 }]
  * ```
@@ -761,12 +757,10 @@ export declare function processFiles(paths: Array<string>, config?: BatchConfig 
  * # Example
  *
  * ```javascript
- * const { safeDump } = require('@fast-yaml/core');
+ * const { safeDump } = require('fastyaml-rs');
  *
  * const yaml = safeDump({ name: 'test', value: 123 });
- * console.log(yaml); // 'name: test
-value: 123
-'
+ * console.log(yaml); // YAML mapping
  * ```
  */
 export declare function safeDump(data: unknown, options?: DumpOptions | undefined | null): string
@@ -798,14 +792,10 @@ export declare function safeDump(data: unknown, options?: DumpOptions | undefine
  * # Example
  *
  * ```javascript
- * const { safeDumpAll } = require('@fast-yaml/core');
+ * const { safeDumpAll } = require('fastyaml-rs');
  *
  * const yaml = safeDumpAll([{ a: 1 }, { b: 2 }]);
- * console.log(yaml); // '---
-a: 1
----
-b: 2
-'
+ * console.log(yaml); // YAML documents
  * ```
  */
 export declare function safeDumpAll(documents: Array<unknown>, options?: DumpOptions | undefined | null): string
@@ -840,10 +830,9 @@ export declare function safeDumpAll(documents: Array<unknown>, options?: DumpOpt
  * # Example
  *
  * ```javascript
- * const { safeLoad } = require('@fast-yaml/core');
+ * const { safeLoad } = require('fastyaml-rs');
  *
- * const data = safeLoad('name: test
-value: 123');
+ * const data = safeLoad(['name: test', 'value: 123'].join(String.fromCharCode(10)));
  * console.log(data); // { name: 'test', value: 123 }
  * ```
  */
@@ -877,12 +866,9 @@ export declare function safeLoad(yamlStr: string, options?: LoadOptions | undefi
  * # Example
  *
  * ```javascript
- * const { safeLoadAll } = require('@fast-yaml/core');
+ * const { safeLoadAll } = require('fastyaml-rs');
  *
- * const docs = safeLoadAll('---
-foo: 1
----
-bar: 2');
+ * const docs = safeLoadAll(['---', 'foo: 1', '---', 'bar: 2'].join(String.fromCharCode(10)));
  * console.log(docs); // [{ foo: 1 }, { bar: 2 }]
  * ```
  */
@@ -956,7 +942,7 @@ export declare function testPanicAsync(): Promise<unknown>
  * # Examples
  *
  * ```javascript
- * const { version } = require('@fast-yaml/core');
+ * const { version } = require('fastyaml-rs');
  * console.log(version()); // "0.1.0"
  * ```
  */

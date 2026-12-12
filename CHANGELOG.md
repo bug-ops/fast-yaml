@@ -9,10 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Node.js: update development dependencies and migrate benchmarks to Vitest 5
+- Workspace: update Rust dependencies, including NAPI, Windows bindings, and JSON Schema validation
+
 - Core/Linter/Parallel: `unwrap`, `expect` and `panic` are denied outside tests, and local builds deny lint warnings through `.cargo/config.toml` (#734) (#735)
 - Linter: the `ignore_source` dedup tests count `canonicalize` calls instead of asserting wall-clock bounds (#728) (#735)
 - Core: re-indent guarded `assert_matches!` calls in tests (#729) (#735)
 - Core/Linter: `saphyr-parser` 0.4: a block scalar event now starts at its `|` or `>` indicator, and a tab after `?` in a flow mapping or before a value after `:` (`a:\t1`) is accepted (#744)
+
+### Fixed
+
+- CI: update the pinned Rust toolchain action to match its v1 tag
+
+- Node.js: ship native bindings in the npm package and verify the release tarball in a clean installation (#756)
+- Node.js: expose supported lint rule options in TypeScript and correct API examples (#761) (#762)
 
 ### Security
 

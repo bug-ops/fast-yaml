@@ -145,7 +145,7 @@ unsafe fn to_static(v: Unknown<'_>) -> Unknown<'static> {
 /// ```javascript
 /// const { parseParallel } = require('fastyaml-rs');
 ///
-/// const yaml = '---\nfoo: 1\n---\nbar: 2\n---\nbaz: 3';
+/// const yaml = ['---', 'foo: 1', '---', 'bar: 2', '---', 'baz: 3'].join(String.fromCharCode(10));
 /// const docs = parseParallel(yaml);
 /// console.log(docs.length); // 3
 /// ```
@@ -277,7 +277,7 @@ pub fn contain_panic<T>(f: impl FnOnce() -> napi::Result<T>) -> napi::Result<T> 
 /// ```javascript
 /// const { parseParallelAsync } = require('fastyaml-rs');
 ///
-/// const yaml = '---\nfoo: 1\n---\nbar: 2';
+/// const yaml = ['---', 'foo: 1', '---', 'bar: 2'].join(String.fromCharCode(10));
 /// const docs = await parseParallelAsync(yaml);
 /// console.log(docs); // [{ foo: 1 }, { bar: 2 }]
 /// ```

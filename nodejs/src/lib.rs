@@ -14,7 +14,7 @@
 //! # Example
 //!
 //! ```javascript
-//! const { version } = require('@fast-yaml/core');
+//! const { version } = require('fastyaml-rs');
 //! console.log(version()); // "0.1.0"
 //! ```
 
@@ -81,7 +81,7 @@ pub enum Schema {
 /// # Example
 ///
 /// ```javascript
-/// const { Mark } = require('@fast-yaml/core');
+/// const { Mark } = require('fastyaml-rs');
 ///
 /// const mark = new Mark('<input>', 5, 10);
 /// console.log(mark.name);   // '<input>'
@@ -145,7 +145,7 @@ impl Mark {
 /// # Examples
 ///
 /// ```javascript
-/// const { version } = require('@fast-yaml/core');
+/// const { version } = require('fastyaml-rs');
 /// console.log(version()); // "0.1.0"
 /// ```
 #[napi(catch_unwind)]
