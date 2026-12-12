@@ -19,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- CI: update the pinned Rust toolchain action to match its v1 tag
+
 - Node.js: ship native bindings in the npm package and verify the release tarball in a clean installation (#756)
 - Node.js: expose supported lint rule options in TypeScript and correct API examples (#761) (#762)
 
