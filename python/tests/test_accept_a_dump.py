@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import pytest
 
 import fast_yaml
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 
 def _nested_list(depth: int) -> object:
@@ -57,11 +62,11 @@ def _nested_cycle() -> object:
 @pytest.mark.parametrize("flow", [False, True])
 @pytest.mark.parametrize("build", [_self_list, _self_dict, _mutual, _nested_cycle])
 def test_safe_dump_cycles_emit_anchor_and_alias(
-    build: object, *, flow: bool, sort_keys: bool
+    build: Callable[[], object], *, flow: bool, sort_keys: bool
 ) -> None:
     """#374: back-edges in value positions become `&anchorN` / `*anchorN`."""
     out = fast_yaml.safe_dump(
-        build(),  # type: ignore[operator]  # parametrized factory
+        build(),
         default_flow_style=flow,
         sort_keys=sort_keys,
     )

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import operator
 import sys
 from pathlib import Path
 
@@ -21,18 +22,24 @@ def _write(path: Path, content: str = "a:    1\n") -> str:
     return str(path)
 
 
+def _formatted(result: batch.FormatResult.Formatted | batch.FormatResult.Failed) -> str:
+    assert isinstance(result, batch.FormatResult.Formatted)
+    return result.content
+
+
 def test_format_files_keeps_comments_by_default(tmp_path: Path) -> None:
     """#764 US-004."""
     results = batch.format_files([_write(tmp_path / "c.yaml", US_001)])
-    assert results[0].content == US_001_FORMATTED
+    assert _formatted(results[0]) == US_001_FORMATTED
 
 
 def test_format_files_comments_option(tmp_path: Path) -> None:
     """#764: `strip` drops comments; `reject` is removed and refused before any file is touched."""
     path = _write(tmp_path / "c.yaml", "a:    1 # c\n")
-    assert batch.format_files([path], comments="strip")[0].content == "a: 1\n"
+    assert _formatted(batch.format_files([path], comments="strip")[0]) == "a: 1\n"
     with pytest.raises(ValueError, match="comments"):
-        batch.format_files_in_place([path], comments="reject")
+        # The removed value is outside the declared `Literal`, so it is passed dynamically.
+        operator.methodcaller("format_files_in_place", [path], comments="reject")(batch)
     assert Path(path).read_text() == "a:    1 # c\n"
 
 
