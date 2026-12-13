@@ -45,7 +45,7 @@ def test_omap_keeps_every_pair_in_order():
 
 @pytest.mark.parametrize(("doc", "expected"), MAPPINGS)
 def test_matches_cli_key_order(doc, expected):
-    result = subprocess.run(
+    result = subprocess.run(  # noqa: S603  # runs the built fy binary with test arguments
         [fy_binary(), "convert", "json", "--no-pretty"],
         input=doc,
         capture_output=True,

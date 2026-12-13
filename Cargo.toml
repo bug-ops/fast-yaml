@@ -93,6 +93,7 @@ multiple_crate_versions = "allow"
 
 # Restriction lint kept workspace-wide so the FFI crates keep documenting every unsafe block
 undocumented_unsafe_blocks = "warn"
+allow_attributes = "warn"
 allow_attributes_without_reason = "warn"
 
 [profile.release]

@@ -110,7 +110,7 @@ def yaml_json_equal(actual, expected):
             return False, f"expected list, got {type(actual).__name__}"
         if len(actual) != len(expected):
             return False, f"list length mismatch: {len(actual)} != {len(expected)}"
-        for i, (a, e) in enumerate(zip(actual, expected)):
+        for i, (a, e) in enumerate(zip(actual, expected, strict=True)):
             ok, reason = yaml_json_equal(a, e)
             if not ok:
                 return False, f"[{i}]: {reason}"

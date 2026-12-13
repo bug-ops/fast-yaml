@@ -509,7 +509,7 @@ mod tests {
     }
 
     fn lint(source: &str) -> Vec<Diagnostic> {
-        Linter::with_all_rules().lint(source).unwrap()
+        Linter::default().lint(source).unwrap()
     }
 
     fn lines_of(diagnostics: &[Diagnostic], code: &str) -> Vec<usize> {
@@ -745,7 +745,7 @@ mod tests {
     #[test]
     fn lint_honors_directives() {
         let source = "a: 1\na: 2  # fy: disable-line duplicate-key\n# fy: disable bogus\n";
-        let diagnostics = Linter::with_all_rules().lint(source).unwrap();
+        let diagnostics = Linter::default().lint(source).unwrap();
         assert!(!codes_of(&diagnostics).contains(&"duplicate-key"));
         assert!(codes_of(&diagnostics).contains(&"lint-directive"));
     }
@@ -792,9 +792,7 @@ mod tests {
     fn block_directive_suppresses_offset_zero_diagnostic() {
         let config = LintConfig::new().with_max_line_length(std::num::NonZeroUsize::new(10));
         let source = "# fy: disable line-length\na: 1\nkey: a long value here that is long\n";
-        let diagnostics = Linter::with_all_rules_and_config(config)
-            .lint(source)
-            .unwrap();
+        let diagnostics = Linter::with_config(config).lint(source).unwrap();
         assert!(!codes_of(&diagnostics).contains(&"line-length"));
     }
 
@@ -859,16 +857,12 @@ mod tests {
         let source = "# fy: disable bogus\na: 1\n";
 
         let disabled = LintConfig::new().with_disabled_rule(RuleName::LintDirective);
-        let diagnostics = Linter::with_all_rules_and_config(disabled)
-            .lint(source)
-            .unwrap();
+        let diagnostics = Linter::with_config(disabled).lint(source).unwrap();
         assert!(!codes_of(&diagnostics).contains(&"lint-directive"));
 
         let mut escalated = LintConfig::new();
         escalated.rules.lint_directive.severity = Some(Severity::Error);
-        let diagnostics = Linter::with_all_rules_and_config(escalated)
-            .lint(source)
-            .unwrap();
+        let diagnostics = Linter::with_config(escalated).lint(source).unwrap();
         let warning = diagnostics
             .iter()
             .find(|d| d.code.as_str() == "lint-directive")
@@ -885,7 +879,7 @@ mod tests {
     #[test]
     fn syntax_error_is_not_suppressible() {
         assert!(
-            Linter::with_all_rules()
+            Linter::default()
                 .lint("# fy: disable-file\na: [\n")
                 .is_err()
         );

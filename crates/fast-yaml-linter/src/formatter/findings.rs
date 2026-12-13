@@ -22,7 +22,7 @@ const EXCERPT_CONTEXT_LINES: usize = 2;
 /// use fast_yaml_linter::{Linter, SourceContext};
 ///
 /// let source = "a:   1\n";
-/// let diagnostics = Linter::with_all_rules().lint(source).unwrap();
+/// let diagnostics = Linter::default().lint(source).unwrap();
 /// let context = SourceContext::new(source);
 /// let findings = Findings::FromSource { diagnostics: &diagnostics, source: &context };
 /// assert_eq!(findings.len(), diagnostics.len());
@@ -56,7 +56,7 @@ impl<'a> Findings<'a> {
     /// use fast_yaml_linter::{Linter, SourceContext};
     ///
     /// let source = "a:   1\n";
-    /// let diagnostics = Linter::with_all_rules().lint(source).unwrap();
+    /// let diagnostics = Linter::default().lint(source).unwrap();
     /// let pairs = Findings::cut(diagnostics, &SourceContext::new(source));
     /// assert!(pairs.iter().all(|(_, context)| context.is_some()));
     /// ```

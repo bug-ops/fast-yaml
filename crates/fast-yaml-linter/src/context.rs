@@ -1,5 +1,6 @@
 //! Source context extraction for diagnostic display.
 
+use crate::scan::ScanCompleteness;
 use crate::{
     Location, Span,
     comments::Comment,
@@ -1072,7 +1073,7 @@ mod tests {
 
     fn scalar_spans(source: &str) -> Vec<SaphyrSpan> {
         use saphyr_parser::{Event, Parser};
-        #[allow(clippy::disallowed_methods, reason = "test helper over a literal")]
+        #[expect(clippy::disallowed_methods, reason = "test helper over a literal")]
         let mut parser = Parser::new_from_str(source);
         let mut spans = Vec::new();
         while let Some(Ok((event, span))) = parser.next_event() {
@@ -1288,9 +1289,9 @@ impl<'a> LintContext<'a> {
         })
     }
 
-    /// Whether the scan parsed the whole source, so its comments are complete.
-    pub(crate) fn scan_is_complete(&self) -> bool {
-        self.scan().complete
+    /// Whether the scan parsed the whole source; only then are its comments all there.
+    pub(crate) fn scan_completeness(&self) -> ScanCompleteness {
+        self.scan().completeness
     }
 
     /// The scan that holds `needs`: the lint scan, or a full one when that collected less.
@@ -1429,7 +1430,7 @@ impl<'a> LintContext<'a> {
     pub fn line_metadata(&self) -> &[LineMetadata] {
         self.line_metadata.get_or_init(|| {
             // Without a complete parse the comments are unknown: fall back to the line text
-            let by_text = !self.scan_is_complete();
+            let by_text = self.scan_completeness() == ScanCompleteness::Partial;
             let mut comment_lines = vec![false; self.lines().len()];
             for comment in self.comments().iter().filter(|c| c.is_full_line()) {
                 if let Some(flag) = comment_lines.get_mut(comment.span.start.line().index()) {
@@ -1591,7 +1592,7 @@ mod lint_context_tests {
     #[test]
     fn test_line_metadata_flags_comment_lines_of_a_broken_file() {
         let ctx = LintContext::new("# top\na: [\n  # inner\n");
-        assert!(!ctx.scan_is_complete());
+        assert_eq!(ctx.scan_completeness(), ScanCompleteness::Partial);
         let flags: Vec<_> = ctx.line_metadata().iter().map(|m| m.is_comment).collect();
         assert_eq!(flags[..3], [true, false, true]);
     }

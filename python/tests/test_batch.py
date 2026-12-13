@@ -146,7 +146,7 @@ class TestProcessFiles:
 
     def test_process_with_invalid_file(self, temp_yaml_files, temp_invalid_yaml):
         """Test processing with one invalid file."""
-        paths = temp_yaml_files + [temp_invalid_yaml]
+        paths = [*temp_yaml_files, temp_invalid_yaml]
         result = batch.process_files(paths)
         assert result.total == 6
         assert result.success == 5
@@ -291,7 +291,9 @@ class TestFormatFilesInPlace:
             pytest.skip(f"hard links or symlinks unavailable: {exc}")
 
         targets = [*distinct, hardlink, symlink]
-        result = batch.format_files_in_place([str(p) for p in targets])
+        result = batch.format_files_in_place(
+            [str(p) for p in targets], hard_links="write", follow_symlinks=True
+        )
 
         assert result.total == len(targets)
         assert result.success == len(targets)
@@ -387,4 +389,4 @@ class TestEdgeCases:
 
 def test_mmap_threshold_removed():
     with pytest.raises(TypeError):
-        batch.BatchConfig(mmap_threshold=1024)
+        batch.BatchConfig(mmap_threshold=1024)  # type: ignore[call-arg]  # removed option

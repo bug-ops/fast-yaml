@@ -3,6 +3,11 @@
 //! This module provides safe YAML parsing functions that convert YAML strings
 //! to JavaScript objects.
 
+#![expect(
+    clippy::needless_pass_by_value,
+    reason = "napi hands arguments over by value, and it copies item attributes onto its glue, where a per-function expectation stays unfulfilled"
+)]
+
 use crate::Schema;
 use crate::conversion::yaml_to_js;
 use crate::limits::parse_limits;
@@ -108,10 +113,6 @@ fn throw_and_undefined<'env>(env: &'env Env, msg: &str) -> napi::Result<Unknown<
 /// console.log(data); // { name: 'test', value: 123 }
 /// ```
 // NAPI-RS requires String by value for proper FFI handling
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "the binding layer hands arguments over by value"
-)]
 #[napi(catch_unwind)]
 pub fn safe_load(
     env: &Env,
@@ -176,10 +177,6 @@ pub fn safe_load(
 /// console.log(docs); // [{ foo: 1 }, { bar: 2 }]
 /// ```
 // NAPI-RS requires String by value for proper FFI handling
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "the binding layer hands arguments over by value"
-)]
 #[napi(catch_unwind)]
 pub fn safe_load_all(
     env: &Env,
@@ -256,10 +253,6 @@ pub fn safe_load_all(
 /// console.log(data); // { name: 'test' }
 /// ```
 // NAPI-RS requires String by value for proper FFI handling
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "the binding layer hands arguments over by value"
-)]
 #[napi(catch_unwind)]
 pub fn load(
     env: &Env,
@@ -299,10 +292,6 @@ pub fn load(
 /// console.log(docs); // [{ foo: 1 }, { bar: 2 }]
 /// ```
 // NAPI-RS requires String by value for proper FFI handling
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "the binding layer hands arguments over by value"
-)]
 #[napi(catch_unwind)]
 pub fn load_all(
     env: &Env,

@@ -45,7 +45,7 @@ class TestSafeDumpTo:
         stream = io.BytesIO()
         data = {"test": "data"}
         with pytest.raises(TypeError):
-            fast_yaml.safe_dump_to(data, stream)
+            fast_yaml.safe_dump_to(data, stream)  # type: ignore[arg-type]  # deliberately invalid input
 
     def test_dump_to_with_sort_keys(self):
         """Test dumping with sorted keys."""
@@ -220,13 +220,13 @@ class TestSafeDumpToErrors:
 
         data = {"key": "value"}
         with pytest.raises((TypeError, AttributeError)):
-            fast_yaml.safe_dump_to(data, BadStream())
+            fast_yaml.safe_dump_to(data, BadStream())  # type: ignore[arg-type]  # deliberately invalid input
 
     def test_dump_to_none_stream(self):
         """Test dumping to None stream."""
         data = {"key": "value"}
         with pytest.raises((TypeError, AttributeError)):
-            fast_yaml.safe_dump_to(data, None)
+            fast_yaml.safe_dump_to(data, None)  # type: ignore[arg-type]  # deliberately invalid input
 
     def test_dump_to_readonly_file(self):
         """Test dumping to read-only file object."""
@@ -266,11 +266,12 @@ class TestSafeDumpToPerformance:
     def test_dump_to_deeply_nested(self):
         """Test dumping deeply nested structure."""
         stream = io.StringIO()
-        data = {"level": "top"}
+        data: dict[str, object] = {"level": "top"}
         current = data
         for i in range(50):
-            current["nested"] = {f"level_{i}": f"value_{i}"}
-            current = current["nested"]
+            child: dict[str, object] = {f"level_{i}": f"value_{i}"}
+            current["nested"] = child
+            current = child
         bytes_written = fast_yaml.safe_dump_to(data, stream)
         assert bytes_written > 0
 

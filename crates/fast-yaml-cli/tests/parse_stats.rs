@@ -34,3 +34,29 @@ fn stats_are_not_printed_without_the_flag() {
         .success()
         .stdout("✓ YAML is valid\n");
 }
+
+#[test]
+fn stats_cover_every_document_of_a_stream() {
+    cargo_bin_cmd!("fy")
+        .args(["--no-color", "parse", "--stats"])
+        .write_stdin("a: 1\nb: [x, y]\n---\nc: null\nd: 5\ne: 6\n")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Keys: 5\n  Max depth: 2"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_failed_write_of_the_report_fails_the_command() {
+    let full = std::fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .unwrap();
+    let status = std::process::Command::new(assert_cmd::cargo::cargo_bin!("fy"))
+        .args(["parse", "--stats", "-"])
+        .stdin(std::process::Stdio::null())
+        .stdout(full)
+        .status()
+        .unwrap();
+    assert!(!status.success());
+}

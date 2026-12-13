@@ -312,7 +312,7 @@ pub struct LintDocument<'a> {
 ///     }
 /// }
 ///
-/// let mut linter = Linter::new();
+/// let mut linter = Linter::empty(LintConfig::default());
 /// let code = CustomRuleCode::new("no-null").unwrap();
 /// linter.add_rule(Rule::Document(Box::new(NoNull(code)))).unwrap();
 /// let found = linter.lint("a: 1\n---\n~\n").unwrap();

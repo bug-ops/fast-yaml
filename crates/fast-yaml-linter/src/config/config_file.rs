@@ -66,7 +66,8 @@ pub const MAX_CONFIG_FILE_BYTES: usize = 1 << 20;
 /// suffixes) that caps the input the linter accepts. The `max-scan-ahead` key is likewise an
 /// integer, in characters, that sets [`MaxScanAhead`]. The `max-diagnostics` key is a positive
 /// integer that caps the diagnostics `fy lint` prints per file ([`MaxDiagnostics`]). Omit all
-/// three from files shared with yamllint.
+/// three from files shared with yamllint. A discovered file may only lower the two memory limits
+/// (see [`ConfigFile::restrict_to_default_limits`]).
 ///
 /// # Examples
 ///
@@ -714,6 +715,46 @@ impl ConfigFile {
         None
     }
 
+    /// Unsets `max-input-bytes` and `max-scan-ahead` unless they lower the default.
+    ///
+    /// For a config the user did not name, such as one found by [`ConfigFile::discover`]: the
+    /// repository being linted controls that file, so it must not raise the bounds on parser
+    /// memory. A value equal to the default is unset too, as it would still pin every parallel
+    /// worker to the full scan-ahead limit. Returns the keys that asked for more than the
+    /// default, so the caller can report them.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use std::path::Path;
+    /// use fast_yaml_linter::ConfigFile;
+    ///
+    /// let found = ConfigFile::load(Path::new(".fast-yaml.yaml")).unwrap();
+    /// let (config, refused) = found.restrict_to_default_limits();
+    /// assert!(config.max_input_bytes.is_none() || refused.is_empty());
+    /// ```
+    #[must_use]
+    pub fn restrict_to_default_limits(mut self) -> (Self, Vec<TopLevelKey>) {
+        let mut refused = Vec::new();
+        if let Some(limit) = self.max_input_bytes
+            && limit.get() >= MaxInputBytes::DEFAULT.get()
+        {
+            if limit.get() > MaxInputBytes::DEFAULT.get() {
+                refused.push(TopLevelKey::MaxInputBytes);
+            }
+            self.max_input_bytes = None;
+        }
+        if let Some(limit) = self.max_scan_ahead
+            && limit.get() >= MaxScanAhead::DEFAULT.get()
+        {
+            if limit.get() > MaxScanAhead::DEFAULT.get() {
+                refused.push(TopLevelKey::MaxScanAhead);
+            }
+            self.max_scan_ahead = None;
+        }
+        (self, refused)
+    }
+
     /// Splits into the `LintConfig` of the configured rules and the file selection.
     ///
     /// The file selection is not part of a `LintConfig`, so it is returned explicitly for the
@@ -824,6 +865,30 @@ mod tests {
 
     fn load_str(content: &str) -> Result<ConfigFile, ConfigFileError> {
         ConfigFile::load(write_temp(content).path())
+    }
+
+    #[test]
+    fn restrict_to_default_limits_unsets_from_the_default_up_and_reports_above_it() {
+        let input = MaxInputBytes::DEFAULT.get();
+        let scan = MaxScanAhead::DEFAULT.get();
+        for (key, default, reported) in [
+            ("max-input-bytes", input, TopLevelKey::MaxInputBytes),
+            ("max-scan-ahead", scan, TopLevelKey::MaxScanAhead),
+        ] {
+            for (value, kept, refused) in [
+                (default - 1, true, false),
+                (default, false, false),
+                (default + 1, false, true),
+            ] {
+                let (config, keys) = load_str(&format!("{key}: {value}\n"))
+                    .unwrap()
+                    .restrict_to_default_limits();
+                let set = config.max_input_bytes.is_some() || config.max_scan_ahead.is_some();
+                assert_eq!(set, kept, "{key}: {value}");
+                let expected = if refused { vec![reported] } else { Vec::new() };
+                assert_eq!(keys, expected, "{key}: {value}");
+            }
+        }
     }
 
     fn rule_error(error: ConfigFileError) -> String {

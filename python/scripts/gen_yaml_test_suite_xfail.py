@@ -13,13 +13,13 @@ OUT = ROOT / "tests" / "data" / "yaml_test_suite_xfail.txt"
 TAG = "data-2022-01-17"
 
 
-def main():
+def main() -> int:
     if not os.environ.get("YAML_TEST_SUITE_PATH"):
         print("error: YAML_TEST_SUITE_PATH not set", file=sys.stderr)
         return 2
 
     try:
-        import fast_yaml  # noqa: F401
+        import fast_yaml  # noqa: F401  # availability check
     except ImportError:
         print(
             "error: fast_yaml not importable; run `uv run maturin develop` first",
@@ -31,10 +31,10 @@ def main():
         junit = tmp.name
 
     env = {**os.environ, "YAML_TEST_SUITE_XFAIL_COLLECT": "1"}
-    subprocess.run(
+    subprocess.run(  # noqa: S603  # fixed arguments, no shell
         [
-            "uv",
-            "run",
+            sys.executable,
+            "-m",
             "pytest",
             str(TEST),
             "-q",
@@ -48,10 +48,10 @@ def main():
         check=False,
     )
 
-    tree = ET.parse(junit)
+    tree = ET.parse(junit)  # noqa: S314  # report written by the pytest run above
     failing = sorted(
         {
-            tc.get("name").split("[", 1)[1].rstrip("]")
+            tc.get("name", "").split("[", 1)[1].rstrip("]")
             for tc in tree.iter("testcase")
             if any(tc.find(t) is not None for t in ("failure", "error"))
         }

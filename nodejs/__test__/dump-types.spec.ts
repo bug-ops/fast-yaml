@@ -1,0 +1,86 @@
+/**
+ * Values `safeDump` cannot represent are rejected, and `safeDumpAll` is bounded before converting.
+ */
+
+import { runInNewContext } from 'node:vm';
+import { describe, expect, it } from 'vitest';
+import { safeDump, safeDumpAll } from '../index';
+
+describe('safeDump rejects values with no YAML form', () => {
+  it.each([
+    ['TypedArray', new Uint8Array([1, 2])],
+    ['TypedArray', new Float64Array([1.5])],
+    ['Buffer', Buffer.from('hi')],
+    ['DataView', new DataView(new ArrayBuffer(1))],
+    ['ArrayBuffer', new ArrayBuffer(2)],
+    ['SharedArrayBuffer', new SharedArrayBuffer(2)],
+    ['RegExp', /x/],
+    ['Error', new Error('x')],
+    ['TypedArray', runInNewContext('new Uint8Array([1])')],
+    ['RegExp', runInNewContext('/x/')],
+  ])('names %s', (name, value) => {
+    const message = new RegExp(`a JavaScript ${name} has no YAML representation`);
+    expect(() => safeDump(value)).toThrow(message);
+    expect(() => safeDump({ nested: [value] })).toThrow(message);
+    expect(() => safeDumpAll([value])).toThrow(message);
+  });
+
+  it('keeps dumping class instances', () => {
+    class Point {
+      x = 1;
+    }
+    expect(safeDump(new Point())).toBe('x: 1\n');
+  });
+});
+
+describe('safeDumpAll budget', () => {
+  it.each([5e7, 2 ** 32 - 1])('rejects a sparse array of length %d at once', (length) => {
+    const documents: unknown[] = [];
+    documents.length = length;
+    expect(() => safeDumpAll(documents)).toThrow(/node count exceeds/);
+  });
+
+  it('dumps holes of a small array as null documents', () => {
+    // biome-ignore lint/suspicious/noSparseArray: holes are the input under test
+    expect(safeDumpAll([1, , 2])).toBe('1\n---\n~\n---\n2\n');
+  });
+});
+
+describe('safeDumpAll output limit', () => {
+  it('accepts a single document of the largest size safeDump accepts', () => {
+    const text = 'a'.repeat(100 * 1024 * 1024 - 1);
+    expect(safeDump(text)).toHaveLength(text.length + 1);
+    expect(safeDumpAll([text])).toHaveLength(text.length + 1);
+  });
+});
+
+describe('built-ins behind a user prototype', () => {
+  class Bytes extends ArrayBuffer {}
+  class Pattern extends RegExp {}
+  class Members extends Set<number> {}
+  class Point {
+    x = 1;
+  }
+
+  function check(): void {
+    expect(() => safeDump(new Bytes(1))).toThrow(/a JavaScript ArrayBuffer/);
+    expect(() => safeDump(new Pattern('a'))).toThrow(/a JavaScript RegExp/);
+    expect(() => safeDump(runInNewContext('new SharedArrayBuffer(1)'))).toThrow(
+      /a JavaScript SharedArrayBuffer/
+    );
+    expect(safeDump(new Members([1]))).toBe(safeDump(new Set([1])));
+    expect(safeDump(new Point())).toBe('x: 1\n');
+  }
+
+  it('are recognised by brand', check);
+
+  it('are recognised where process.getBuiltinModule is missing (Node < 22.3)', () => {
+    const original = process.getBuiltinModule;
+    Reflect.set(process, 'getBuiltinModule', undefined);
+    try {
+      check();
+    } finally {
+      process.getBuiltinModule = original;
+    }
+  });
+});

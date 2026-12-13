@@ -55,12 +55,20 @@ jobs:
               - 'crates/**'
               - '**/Cargo.toml'
               - 'Cargo.lock'
+              - '**/clippy.toml'
+              - '.cargo/**'
+              - 'deny.toml'
+              - '.config/nextest.toml'
+              - 'rust-toolchain*'
+              - '**/rustfmt.toml'
+              - 'fuzz/**'
             python:
               - 'python/**'
               - 'crates/fast-yaml-core/**'
               - 'tests/**/*.py'
             nodejs:
               - 'nodejs/**'
+              - 'scripts/check-node-package.mjs'
               - 'crates/fast-yaml-core/**'
             ci:
               - '.github/workflows/**'
@@ -167,6 +175,30 @@ jobs:
 
       - name: Check lint-level allowances
         run: mise run lint:unsafe-allow
+
+  # Not behind `changes`: a secret can be committed in any file
+  secrets:
+    name: Secret Scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Set up mise
+        uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+        env:
+          MISE_SAFE: "1"
+        with:
+          sha256: ${{ env.MISE_SHA256_LINUX_X64 }}
+          cache: false
+          version: 2026.10.25
+          install_args: aqua:gitleaks/gitleaks
+
+      - name: Scan history for secrets
+        run: mise run secrets
 
   # Feature powerset is ~65s of the lint gate (main medians), so it runs beside the tests instead of in front of them
   clippy-powerset:
@@ -461,13 +493,17 @@ jobs:
           version: 2026.10.25
           install_args: python uv
 
-      # uv sync, mypy (non-blocking) and ruff check
+      # uv sync, mypy and ruff check
       - name: Run type checking and linting
         run: mise run lint:python
 
       - name: Check Python formatting
         if: ${{ !cancelled() }}
         run: mise run fmt:check:python
+
+      - name: Audit Python dependencies
+        if: ${{ !cancelled() }}
+        run: mise run audit:python
 
   # NodeJS format and quality in one job: format alone was ~20s, mostly setup
   nodejs-quality:
@@ -650,6 +686,11 @@ jobs:
       # test:nodejs builds fy, then the addon (pnpm install, napi build:test), then runs the tests
       - name: Build and run NodeJS tests
         run: mise run test:nodejs
+
+      # README examples and declarations as a consumer of the packed tarball sees them
+      - name: Check the packed package
+        if: matrix.os == 'ubuntu-latest' && matrix.node-version == '24'
+        run: mise run check:node-package
 
 
   # Python coverage (Linux only)
@@ -841,7 +882,7 @@ jobs:
   # All checks passed - required for branch protection
   ci-success:
     name: CI Success
-    needs: [changes, lint, unsafe-allow, clippy-powerset, security, test-rust, test-core-no-arena, coverage, msrv, test-python, python-quality, python-coverage, test-nodejs, nodejs-quality, nodejs-coverage]
+    needs: [changes, lint, unsafe-allow, secrets, clippy-powerset, security, test-rust, test-core-no-arena, coverage, msrv, test-python, python-quality, python-coverage, test-nodejs, nodejs-quality, nodejs-coverage]
     runs-on: ubuntu-latest
     if: always()
     steps:
@@ -850,6 +891,7 @@ jobs:
           echo "Detect Changes: ${{ needs.changes.result }}"
           echo "Lint (rust): ${{ needs.lint.result }}"
           echo "Unsafe Allowances: ${{ needs.unsafe-allow.result }}"
+          echo "Secret Scan: ${{ needs.secrets.result }}"
           echo "Clippy Feature Powerset: ${{ needs.clippy-powerset.result }}"
           echo "Security: ${{ needs.security.result }}"
           echo "Test Rust: ${{ needs.test-rust.result }}"
@@ -872,6 +914,11 @@ jobs:
           # Not behind Detect Changes, so a skipped result means the job never ran
           if [[ "${{ needs.unsafe-allow.result }}" != "success" ]]; then
             echo "❌ Unsafe Allowances did not succeed: ${{ needs.unsafe-allow.result }}"
+            exit 1
+          fi
+
+          if [[ "${{ needs.secrets.result }}" != "success" ]]; then
+            echo "❌ Secret Scan did not succeed: ${{ needs.secrets.result }}"
             exit 1
           fi
 

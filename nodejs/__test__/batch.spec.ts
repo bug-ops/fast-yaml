@@ -177,7 +177,10 @@ describe('Batch Processing', () => {
       }
 
       const targets = [...distinct, hardlink, symlink];
-      const result = formatFilesInPlace(targets);
+      const result = formatFilesInPlace(targets, undefined, {
+        hardLinks: 'write',
+        followSymlinks: true,
+      });
 
       expect(result.total).toBe(targets.length);
       expect(result.success).toBe(targets.length);

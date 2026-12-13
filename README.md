@@ -25,7 +25,7 @@ pip install fastyaml-rs
 npm install fastyaml-rs
 
 # CLI (prebuilt binary — no Rust toolchain required)
-curl -fsSL https://raw.githubusercontent.com/bug-ops/fast-yaml/main/scripts/install.sh | sh
+curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/bug-ops/fast-yaml/main/scripts/install.sh | sh
 
 # CLI (from source via cargo)
 cargo install fast-yaml-cli
@@ -141,12 +141,15 @@ fy lint --exclude "tests/**" . # Lint all except tests
 fy lint --max-input-bytes 10MiB big.yaml  # Reject inputs over 10 MiB (KiB/MiB/GiB suffixes)
 ```
 
-Every `fy` command rejects inputs over 100 MiB by default, like the library and bindings; `--max-input-bytes` (alias `--max-input-size`) raises or lowers it. `fy lint` also reads the limit from `max-input-bytes: <integer bytes>` in `.fast-yaml.yaml` (fast-yaml-only key, no size suffixes; leave it out of files shared with yamllint); the flag overrides the config key.
+Every `fy` command rejects inputs over 100 MiB by default, like the library and bindings; `--max-input-bytes` (alias `--max-input-size`) raises or lowers it. `fy lint` also reads the limit from `max-input-bytes: <integer bytes>` in `.fast-yaml.yaml` (fast-yaml-only key, no size suffixes; leave it out of files shared with yamllint); the flag overrides the config key. A config file that `fy lint` discovers on its own can only lower `max-input-bytes` and `max-scan-ahead`; raise them with `--config <FILE>` or the flag.
 
 `fy lint` reads yamllint-style configuration: `extends: default|relaxed|<file>`, yamllint rule names (`trailing-spaces`, `key-duplicates`, `anchors`), per-rule `ignore`/`ignore-from-file`, `locale: C` and the `indentation` options `spaces`, `indent-sequences` and `check-multi-line-strings`. `indentation`, `quoted-strings`, `key-ordering` and `empty-values` are checked against yamllint 1.38 output; remaining differences are listed in `specs/003-lint/spec.md`.
 
 > [!TIP]
 > Batch mode activates automatically for directories, globs, or multiple files. Supports parallel processing, include/exclude patterns, and respects `.gitignore`. A run that finds no YAML files exits 1.
+
+> [!IMPORTANT]
+> `fy` does not overwrite read-only files (`-i`, `-o`), and refuses a directory or glob base reached through a symlink: pass the resolved path. See the [CLI README](crates/fast-yaml-cli/README.md#symlinked-directories).
 
 > [!WARNING]
 > `fy format --dry-run` exits with code 5 when any file would change (1 = a file failed, takes precedence).

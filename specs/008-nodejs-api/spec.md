@@ -26,7 +26,7 @@ related:
 
 Give JavaScript/TypeScript users a js-yaml-shaped API (`safeLoad`, `safeDump`, `load`) backed by the Rust core, plus lint, multi-document parallel parsing and batch file formatting. Value: YAML 1.2.2 semantics and resource limits identical to the `fy` CLI, safe by construction (no custom types), typed options that reject out-of-range input instead of silently clamping.
 
-Exports (runtime): `safeLoad`, `safeLoadAll`, `load`, `loadAll`, `safeDump`, `safeDumpAll`, `lint`, `Linter`, `parseParallel`, `parseParallelAsync`, `processFiles`, `formatFiles`, `formatFilesInPlace`, `Mark`, `Schema`, `Severity`, `FileErrorKind`, `version`. Interfaces `LoadOptions`, `DumpOptions`, `LintConfig`, `ParallelConfig`, `BatchConfig`, `BatchResult`, `FormatResult`, `FileError`, `Diagnostic`, `Span`, `Location`, `Suggestion`, `ContextLine`, `DiagnosticContext` are type-only. `lint-rules.d.ts` types the per-rule `rules` patch.
+Exports (runtime): `safeLoad`, `safeLoadAll`, `load`, `loadAll`, `safeDump`, `safeDumpAll`, `lint`, `Linter`, `parseParallel`, `parseParallelAsync`, `processFiles`, `formatFiles`, `formatFilesInPlace`, `Mark`, `Schema`, `Severity`, `FileErrorKind`, `version`. Test-only panic hooks are never exported by published loaders or declarations. Interfaces `InPlaceOptions`, `LoadOptions`, `DumpOptions`, `LintConfig`, `ParallelConfig`, `BatchConfig`, `BatchResult`, `FormatResult`, `FileError`, `Diagnostic`, `Span`, `Location`, `Suggestion`, `ContextLine`, `DiagnosticContext` are type-only. `lint-rules.d.ts` types the per-rule `rules` patch.
 
 ## 2. User stories
 
@@ -133,21 +133,23 @@ AS A TypeScript user I WANT generated typings for every export and option SO THA
 | FR-005 | Limit options (`maxDepth` 1..=512 default 256; `maxAliasBytes` 1..=1 GiB default 64 MiB; `maxScanAhead` 1..=1 GiB default 4 MiB; `maxDocuments` 1..=10 000 000 default 100 000; `maxInputBytes` 1..=1 GiB default 100 MiB where offered) SHALL throw on out-of-range or non-integer values. `maxDocuments` is accepted by `LoadOptions` (`safeLoad*`, `load*`), `LintConfig`, `ParallelConfig` and `BatchConfig`; a stream over the limit throws `document count exceeds N` (plus ` (document K)`); `safeDump*` take none. | must |
 | FR-006 | `safeDump*` SHALL reject the removed `width` and `allowUnicode` keys (`InvalidArg`), and `BatchConfig` the removed `width` and `sortKeys`; it SHALL accept `sortKeys`, `indent` (1..=9, default 2), `defaultFlowStyle` (`true` writes flow collections, anything else block), `explicitStart`; invalid values throw `InvalidArg`. `sortKeys` orders keys and set members in core (`Value::sort_keys`): by kind, numbers by value, strings by code point. | must |
 | FR-007 | WHEN dumping strings that resolve to non-strings under YAML 1.1/1.2 (`yes`, `null`, `1`, `a: b`), THE SYSTEM SHALL quote them. | must |
-| FR-008 | WHEN a value cannot be represented (function, `Buffer`/typed array, circular reference, depth over 256), THE SYSTEM SHALL throw rather than emit lossy YAML. | must |
+| FR-008 | WHEN a value cannot be represented (function, `Buffer`, typed array, `DataView`, `ArrayBuffer`, `SharedArrayBuffer`, `RegExp`, `Error`, circular reference, depth over 256), THE SYSTEM SHALL throw rather than emit lossy YAML (`a JavaScript <kind> has no YAML representation`, recognized by built-in brand) (#798). | must |
 | FR-009 | `lint`/`Linter.lint` SHALL accept `LintConfig` (`maxLineLength` 1..=4294967295, `indentSize` within the typed indentation range; an out-of-range value throws `InvalidArg` with `<name> must be between N and M, got V`, `requireDocumentStart/End`, `allowDuplicateKeys`, `disabledRules`, `rules`, limits) and return `Diagnostic[]` sorted by location; unknown rule names or rule options in `rules` SHALL throw, yamllint rule names (`trailing-spaces`, `key-duplicates`, `anchors`) are accepted in `rules` and `disabledRules`, and `indentation` takes `spaces`, `indent-sequences` and `check-multi-line-strings`. `lint(source, config?, path?)` and `linter.lint(source, path?)` take an optional file path for per-rule `ignore` (relative to the process working directory; resolved only when a rule has `ignore`, through its parent when missing, and an unresolvable parent throws only then). The `rules` patch is applied first, then `maxLineLength`, `indentSize`, `requireDocument*`, `allowDuplicateKeys`, then `disabledRules`. `context` is filled from the BOM-free source. | must |
 | FR-010 | `Linter.withAllRules()` SHALL create a linter with the full default rule set. | should |
 | FR-011 | `parseParallel`/`parseParallelAsync` SHALL preserve document order, run on the shared per-process pool, honor `ParallelConfig` (`threadCount`: omitted is auto, `0` sequential, `1..=128` a fixed pool; `minChunkSize`, `maxInputBytes`, `maxDocuments`, limits) and fall back to sequential parsing for single documents. | must |
-| FR-012 | `processFiles`/`formatFiles`/`formatFilesInPlace` SHALL never throw for a per-file failure (including `document count exceeds N`); they SHALL report it in `errors` / per-file `error`. `formatFilesInPlace` SHALL write atomically. Files are read into memory; `BatchConfig.mmapThreshold` no longer exists and `BatchConfig.sequentialThreshold` is rejected with `InvalidArg` (the batch cut-offs are fixed, [[005-batch-parallel/spec]] FR-011, #696); `workers` takes the same `0..=128` range as `threadCount`. An explicit `maxScanAhead` is final (no scaling, no retry). `formatFilesInPlace` writes each distinct target once, in turn, even when several targets (hard link, symlink) name one file; it uses `HardLinkPolicy::WriteInPlace`, so hard-linked files are written (the CLI refuses them), and an atomic-write failure is reported as a `'write'` `FileError` (`batch.spec.ts`, hard-link and symlink names of one file). | must |
+| FR-012 | `processFiles`/`formatFiles`/`formatFilesInPlace` SHALL never throw for a per-file failure (including `document count exceeds N`); they SHALL report it in `errors` / per-file `error`. `formatFilesInPlace` SHALL write atomically, refuse read-only files, and take a third argument `InPlaceOptions { hardLinks?: 'refuse'|'write', followSymlinks?: boolean, comments?: 'reject'|'strip' }` whose omitted fields refuse hard links (Unix only), symlinks and commented files; refused files are listed in `errors`, and another choice value throws `InvalidArg` (#812). Files are read into memory; `BatchConfig.mmapThreshold` no longer exists and `BatchConfig.sequentialThreshold` is rejected with `InvalidArg` (the batch cut-offs are fixed, [[005-batch-parallel/spec]] FR-011, #696); `workers` takes the same `0..=128` range as `threadCount`. An explicit `maxScanAhead` is final (no scaling, no retry). `formatFilesInPlace` writes each distinct target once, in turn, even when several targets (hard link, symlink) name one file; with `hardLinks: 'write'` a hard-linked file is written through, and an atomic-write failure is reported as a `'write'` `FileError` (`batch.spec.ts`, hard-link and symlink names of one file). | must |
 | FR-013 | `BatchConfig`/`ParallelConfig` renamed option `maxInputSize` SHALL throw with a message pointing to `maxInputBytes`. | must |
 | FR-014 | `version()` SHALL return the package version string (`"0.8.0"`). | must |
-| FR-015 | The shipped `index.d.ts` SHALL describe the runtime: every option name, nullability, and return element type. | should |
-| FR-016 | The package SHALL load a prebuilt platform binary and fail with a clear error where none exists. | must |
+| FR-015 | The shipped `index.d.ts` SHALL describe the runtime: every option name, nullability, and return element type. Enums are regular `declare enum` (usable under `isolatedModules`, #778), `parseParallelAsync` returns `Promise<Array<unknown>>` (#779), removed options are typed `never` (#781), and lint declarations include `lint-directive` (#777) and every supported value (`quote-type: consistent`, `forbid: no`, severities and `enable`/`disable` in any letter case, #796). Rule names and option keys are drift-tested against the registry. CI type-checks and runs the README examples against the packed tarball (#820). | should |
+| FR-016 | The package SHALL load a prebuilt binary only from files bundled in the package (no fallback to another npm package name, #802) and fail with a clear error where none exists. | must |
 | FR-017 | `safeDump*` SHALL dump a `BigInt` as a YAML integer (`5n` is `5`, `2n ** 70n` is `1180591620717411303424`), `-0` as `-0.0`, a `Set` as `!!set` with null members and a `Map` as a mapping; a `Set` or `Map` subclass SHALL be recognized by its built-in brand (also across realms), not by an overridden `Symbol.toStringTag`; an object that only claims the tag SHALL fail with `incompatible receiver`. | must |
 | FR-018 | `safeLoad*` SHALL name a float mapping key like `String(number)` (`1e21` is `"1e+21"`, `.inf` is `"Infinity"`, `-0.0` is `"0"`), and key-collision errors SHALL spell it the same way. | must |
 | FR-020 | WHEN a numeric option (`indent`, `workers`, `threadCount`, limits, `maxLineLength`, `indentSize`) is `NaN`, infinite, fractional, negative or out of range, THE SYSTEM SHALL throw `InvalidArg` with the shared message `<name> must be between N and M, got V` instead of wrapping or clamping; `null` throws `NumberExpected`. | must |
 | FR-021 | WHEN Rust code panics inside an exported function (`safeLoad*`, `safeDump*`, `lint`, `Linter`, batch and parallel entry points), THE SYSTEM SHALL surface a catchable JavaScript error (`catch_unwind` at the N-API boundary) and not abort the process. | must |
 | FR-022 | `safeDump*` SHALL bound conversion of host values by a dump budget (100 MiB of emitted text and 16 Mi nodes per call), so a shared-reference expansion throws instead of exhausting memory; dump failures throw rather than return partial text. | must |
 | FR-019 | `safeDump*` SHALL escape U+0085, U+2028 and U+2029 in double-quoted output, write a flow-style key longer than 1024 characters as `? key` and quote a scalar containing `?` in flow context, and the output SHALL load back to the same data. | must |
+| FR-023 | `safeDumpAll` SHALL charge the document count against the dump node budget before converting any document (the first is free), so a huge or sparse array fails without being copied ([[009-limits-security/spec]] FR-005, #813). | must |
+| FR-024 | The npm package SHALL contain only the seven release binaries (linux x64 gnu and musl, linux arm64 gnu, darwin x64 and arm64, win32 x64 and arm64) and both license texts (#799, #814); a local `npm publish` SHALL fail when a bundled binary was built with test hooks. | must |
 
 ## 4. Key entities
 
@@ -175,7 +177,7 @@ AS A TypeScript user I WANT generated typings for every export and option SO THA
 | `safeDump(new (class extends Set { get [Symbol.toStringTag]() { return 'X' } })(['a']))` | `!!set\na: ~\n` (brand, not tag) |
 | `safeLoad('# only a comment')`, `safeLoad('')` | `null`; `safeLoadAll('')` is `[]` |
 | `safeDump(new Date(0))` | `{}\n` (no timestamp support) |
-| `safeDump(Buffer.from('x'))` | throws "cannot serialize JavaScript value of type Function" |
+| `safeDump(Buffer.from('x'))` | throws "cannot serialize to YAML: a JavaScript Buffer has no YAML representation" |
 | UTF-8 BOM prefix | stripped |
 | Options object with unknown keys | ignored (see open questions) |
 | `null` for numeric options (`workers`, `indent`) | throws `NumberExpected`; omit the key instead |
@@ -203,7 +205,7 @@ AS A TypeScript user I WANT generated typings for every export and option SO THA
 
 ### Always
 - Rebuild the `.node` binary (separate `CARGO_TARGET_DIR` when another build is running) before validating behavior.
-- Update `index.d.ts` and `lint-rules.d.ts` with every signature or rule change; keep `lint-rules.d.ts` aligned with the linter registry.
+- Build with `pnpm run build` (the scripts carry the loader and enum flags) and update `index.d.ts` and `lint-rules.d.ts` with every signature or rule change; keep `lint-rules.d.ts` aligned with the linter registry.
 - Reuse core limit types; keep binding code limited to translation.
 
 ### Ask first
@@ -219,21 +221,22 @@ AS A TypeScript user I WANT generated typings for every export and option SO THA
 | Topic | Current behavior (verified) | Question |
 |-------|------------------------------|----------|
 | Large integers (GAP-NODE-001) | Above 2^53 and within i64 silently rounded to a double; beyond i64 (any radix) returned as an exact decimal string | [NEEDS CLARIFICATION] `bigint`, string, or keep `number` with documentation? (X-14) **Proposed:** `bigint` for integers outside the safe range. |
-| Comment loss in `formatFiles*` (GAP-NODE-011) | Comments are silently stripped, also in place; the CLI refuses without `--strip-comments` | [NEEDS CLARIFICATION] Mirror CLI policy by default? (X-10) **Proposed:** mirror the CLI policy now (refuse unless explicitly allowed); preserve comments long term. |
+| Comment loss in `formatFiles` (GAP-NODE-011) | `formatFiles` returns content with comments stripped; `formatFilesInPlace` rejects commented files by default | [NEEDS CLARIFICATION] Also reject in `formatFiles`? (X-10) |
 | `allowDuplicateKeys`, `schema`, `filename` (GAP-NODE-006) | Accepted, ignored; duplicates always collapse (first position, last value) | Throw for `allowDuplicateKeys: false` (js-yaml-like), or remove the options? (X-11) **Proposed:** opt-in strict loader; keep lint as the default reporter. |
 | Error `code` and marks (GAP-NODE-005/008) | Loader/limit errors have no `code`; dump/lint use `GenericFailure`; option validation uses `InvalidArg`; `Mark` is never attached to errors | [NEEDS CLARIFICATION] Define an error contract (class, `code`, `line`, `column`) (X-13) **Proposed:** raise typed exceptions with marks; one error-code table for Node. |
 | `safeDumpAll` leading marker (GAP-NODE-004) | No leading `---` (`'a: 1\n---\nb: 2\n'`); JSDoc/README show one | Fix docs or output |
-| `load`/`dump` aliases (GAP-NODE-013) | README mentions `dump`/`dumpAll` and `SAFE_SCHEMA`; neither exists | Add aliases or fix README |
+| `load`/`dump` aliases (GAP-NODE-013) | No `dump`/`dumpAll` exports and the README no longer promises them (#795) | Add aliases? |
 | Uneven limits (GAP-NODE-017) | `safeLoad*` has no `maxInputBytes`; `safeDump*` have no `maxDocuments` | Add the missing keywords |
 | Unknown option keys (GAP-NODE-007) | Silently ignored on `LintConfig`, `BatchConfig`, `ParallelConfig` | Reject like `rules` entries? |
 | Sync batch API (GAP-NODE-021) | `processFiles`/`formatFiles*` block the event loop | Provide `*Async` variants? |
-| Typings drift (GAP-NODE-009/019/020) | `lint-rules.d.ts` lacks `lint-directive`; `parseParallelAsync` typed `Promise<unknown>`; `const enum` exports | Generate typings from the registry, fix types |
-| Test coverage (GAP-NODE-010/024) | `edge-cases.spec.ts` (92 tests) excluded from vitest; crate Rust unit tests excluded from CI | Re-enable or split the 100 MB cases |
+| Typings drift (GAP-NODE-009) | `lint-rules.d.ts` is hand-written; option value domains are not drift-checked and `Diagnostic.code` is `string` | open, #827 |
+| Lossy built-ins | Boxed primitives, `WeakMap`, `WeakSet` and `Promise` are dumped as mappings instead of being rejected | open, #824 |
+| Test coverage (GAP-NODE-024) | Crate Rust unit tests are excluded from CI (`edge-cases.spec.ts` runs again, #819) | Run the crate unit tests? |
 | Docs drift (GAP-NODE-018) | JSDoc package name `@fast-yaml/core`, README Node version and sample versions stale | Fix docs |
 | Performance claims (GAP-NODE-025) | README 5-10x vs js-yaml has no reproducible benchmark | Which claims are contractual? (X-15) **Proposed:** latest minor only; add a reproducible benchmark before keeping speed claims. |
 | ~~Core positions (#638)~~ | Resolved: core `SourcePosition` and linter `Location::new` take `OneBased`; the binding `Location` still checks with `try_new` and keeps `u32` getters | none, no binding API change |
 | `unsafe_code` scope (#678) | The `to_static` helper is an `unsafe fn` and, with `resolve`, carries the item-level allowance in `parallel.rs`; `rule_input.rs` keeps a module-level `#![allow(unsafe_code)]` for raw napi access, each block with a SAFETY comment; the `lint:unsafe-allow` CI task compares every occurrence with an exact allowlist | none |
-| Hard-link policy in batch | `formatFilesInPlace` always writes through hard links (`WriteInPlace`); the CLI refuses hard-linked files found by walk or glob | [NEEDS CLARIFICATION] Expose a policy option or mirror the CLI refusal? |
+| Symlinked parents in batch | `formatFilesInPlace` with `followSymlinks: false` still follows symlinked parent directories | open, #826 |
 | Prebuilt artifact | `nodejs/*.node` is an untracked build output and may predate HEAD | Rebuild before any parity check |
 
 ## 10. Parity with CLI / core
@@ -242,7 +245,7 @@ AS A TypeScript user I WANT generated typings for every export and option SO THA
 |------------|-----|------|------|
 | Parse, YAML 1.2.2, dup-key rule | `fy parse` | yes | `safeLoad*` yes (integers: double) |
 | Limits | flags + config (`--max-documents` is a flag only) | `ParseLimits` | options on every entry except `safeLoad*` input cap |
-| Format | `fy format`, refuses comments by default | emitter | `safeDump` (data), `formatFiles*` (strips comments) |
+| Format | `fy format`, refuses comments by default | emitter | `safeDump` (data), `formatFiles` (strips comments), `formatFilesInPlace` (rejects them by default) |
 | Lint output | text, json, github, sarif, parsable | n/a | structured `Diagnostic[]` only (no formatter) |
 | Lint config | `.fast-yaml.yaml` file | `LintConfig` | object, no discovery |
 | Batch | globs, discovery, `-j` | `fast-yaml-parallel` | explicit paths, `workers` |

@@ -11,7 +11,7 @@ mod valid_fixtures {
     #[test]
     fn test_valid_simple() {
         let yaml = include_str!("fixtures/valid/simple.yaml");
-        let linter = Linter::with_all_rules();
+        let linter = Linter::default();
         let diagnostics = linter.lint(yaml).unwrap();
 
         let has_errors = diagnostics.iter().any(|d| d.severity == Severity::Error);
@@ -22,7 +22,7 @@ mod valid_fixtures {
     #[test]
     fn test_valid_complex() {
         let yaml = include_str!("fixtures/valid/complex.yaml");
-        let linter = Linter::with_all_rules();
+        let linter = Linter::default();
         let diagnostics = linter.lint(yaml).unwrap();
 
         let has_errors = diagnostics.iter().any(|d| d.severity == Severity::Error);
@@ -33,7 +33,7 @@ mod valid_fixtures {
     #[test]
     fn test_valid_comments() {
         let yaml = include_str!("fixtures/valid/comments.yaml");
-        let linter = Linter::with_all_rules();
+        let linter = Linter::default();
         let diagnostics = linter.lint(yaml).unwrap();
 
         let has_errors = diagnostics.iter().any(|d| d.severity == Severity::Error);
@@ -66,7 +66,7 @@ mod invalid_fixtures {
     #[test]
     fn test_invalid_empty_values() {
         let yaml = include_str!("fixtures/invalid/empty_values.yaml");
-        let linter = Linter::with_all_rules();
+        let linter = Linter::default();
         let diagnostics = linter.lint(yaml).unwrap();
 
         let has_empty_values = diagnostics
@@ -79,7 +79,7 @@ mod invalid_fixtures {
     #[test]
     fn test_invalid_bad_comments() {
         let yaml = include_str!("fixtures/invalid/bad_comments.yaml");
-        let linter = Linter::with_all_rules();
+        let linter = Linter::default();
         let diagnostics = linter.lint(yaml).unwrap();
 
         let has_comment_errors = diagnostics.iter().any(|d| {
@@ -93,7 +93,7 @@ mod invalid_fixtures {
     #[test]
     fn test_invalid_octal_values() {
         let yaml = include_str!("fixtures/invalid/octal_values.yaml");
-        let linter = Linter::with_all_rules();
+        let linter = Linter::default();
         let diagnostics = linter.lint(yaml).unwrap();
 
         let has_octal_errors = diagnostics
@@ -106,7 +106,7 @@ mod invalid_fixtures {
     #[test]
     fn test_invalid_duplicate_merge_keys_is_a_diagnostic() {
         let yaml = include_str!("fixtures/invalid/duplicate_merge_keys.yaml");
-        let diagnostics = Linter::with_all_rules().lint(yaml).unwrap();
+        let diagnostics = Linter::default().lint(yaml).unwrap();
 
         let duplicate = diagnostics
             .iter()
@@ -118,7 +118,7 @@ mod invalid_fixtures {
     #[test]
     fn test_invalid_duplicate_merge_key_through_alias_is_a_diagnostic() {
         let yaml = include_str!("fixtures/invalid/duplicate_merge_keys_alias.yaml");
-        let diagnostics = Linter::with_all_rules().lint(yaml).unwrap();
+        let diagnostics = Linter::default().lint(yaml).unwrap();
 
         let duplicate = diagnostics
             .iter()
@@ -130,7 +130,7 @@ mod invalid_fixtures {
     #[test]
     fn test_invalid_set_member_values_report_every_member() {
         let yaml = include_str!("fixtures/invalid/set_member_values_many.yaml");
-        let diagnostics = Linter::with_all_rules().lint(yaml).unwrap();
+        let diagnostics = Linter::default().lint(yaml).unwrap();
 
         let lines: Vec<_> = diagnostics
             .iter()
@@ -143,7 +143,7 @@ mod invalid_fixtures {
     #[test]
     fn test_invalid_set_member_value_is_a_diagnostic() {
         let yaml = include_str!("fixtures/invalid/set_member_value.yaml");
-        let diagnostics = Linter::with_all_rules().lint(yaml).unwrap();
+        let diagnostics = Linter::default().lint(yaml).unwrap();
 
         let set_values: Vec<_> = diagnostics
             .iter()
@@ -162,7 +162,7 @@ mod edge_case_fixtures {
     #[test]
     fn test_edge_case_empty() {
         let yaml = include_str!("fixtures/edge_cases/empty.yaml");
-        let linter = Linter::with_all_rules();
+        let linter = Linter::default();
         let result = linter.lint(yaml);
 
         assert!(result.is_ok(), "Should parse empty/comment YAML");
@@ -171,7 +171,7 @@ mod edge_case_fixtures {
     #[test]
     fn test_edge_case_unicode() {
         let yaml = include_str!("fixtures/edge_cases/unicode.yaml");
-        let linter = Linter::with_all_rules();
+        let linter = Linter::default();
         let diagnostics = linter.lint(yaml).unwrap();
 
         let has_errors = diagnostics.iter().any(|d| d.severity == Severity::Error);
@@ -182,7 +182,7 @@ mod edge_case_fixtures {
     #[test]
     fn test_edge_case_multiline() {
         let yaml = include_str!("fixtures/edge_cases/multiline.yaml");
-        let linter = Linter::with_all_rules();
+        let linter = Linter::default();
         let diagnostics = linter.lint(yaml).unwrap();
 
         let has_errors = diagnostics.iter().any(|d| d.severity == Severity::Error);
@@ -193,7 +193,7 @@ mod edge_case_fixtures {
     #[test]
     fn test_edge_case_non_ascii_block_scalar_braces() {
         let yaml = include_str!("fixtures/edge_cases/non_ascii_block_scalar_braces.yaml");
-        let linter = Linter::with_all_rules();
+        let linter = Linter::default();
         let diagnostics = linter.lint(yaml).unwrap();
 
         let has_errors = diagnostics.iter().any(|d| d.severity == Severity::Error);
@@ -209,7 +209,7 @@ mod edge_case_fixtures {
     }
 
     fn assert_offsets_consistent(yaml: &str) {
-        let linter = Linter::with_all_rules();
+        let linter = Linter::default();
         let diagnostics = linter.lint(yaml).unwrap();
         assert_ne!(diagnostics, []);
 
@@ -237,7 +237,7 @@ mod edge_case_fixtures {
 
     #[test]
     fn test_edge_case_stray_bracket_in_comment_no_panic() {
-        let linter = Linter::with_all_rules();
+        let linter = Linter::default();
         assert!(linter.lint("k: [a,\n  b]\n# x ]\nz: [ 1 ]\n").is_ok());
     }
 }
@@ -298,7 +298,7 @@ mod integration_tests {
             ),
         ];
 
-        let linter = Linter::with_all_rules();
+        let linter = Linter::default();
 
         for (name, yaml) in fixtures {
             let diagnostics = linter.lint(yaml).unwrap();

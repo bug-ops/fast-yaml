@@ -9,6 +9,10 @@ use std::path::{Path, PathBuf};
 
 mod error;
 #[cfg(windows)]
+#[expect(
+    clippy::allow_attributes,
+    reason = "the attribute below is pinned verbatim by the allowlist in scripts/"
+)]
 #[allow(unsafe_code, reason = "Win32 calls; SAFETY at each block")]
 mod win_acl;
 
@@ -193,6 +197,54 @@ impl std::fmt::Display for TargetChanged {
 
 impl std::error::Error for TargetChanged {}
 
+/// What a batch format does with a target whose last path component is a symlink.
+///
+/// The writer resolves symlinks, so following one rewrites a file that may lie outside the tree
+/// the caller meant to format. Links in parent directories are not covered.
+///
+/// # Examples
+///
+/// ```
+/// use fast_yaml_parallel::{HardLinkPolicy, InPlaceTarget, SymlinkPolicy};
+///
+/// let target = InPlaceTarget::new("a.yaml".into(), HardLinkPolicy::Refuse)
+///     .with_symlinks(SymlinkPolicy::Refuse);
+/// assert_eq!(target.symlinks(), SymlinkPolicy::Refuse);
+/// ```
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum SymlinkPolicy {
+    /// Read and write the file the link points to.
+    #[default]
+    Follow,
+    /// Fail the file with [`SymlinkRefused`] without reading or writing what the link names.
+    Refuse,
+}
+
+/// The payload of the [`io::ErrorKind::InvalidInput`] error returned for
+/// [`SymlinkPolicy::Refuse`], found with [`io::Error::get_ref`] and `downcast_ref`.
+///
+/// # Examples
+///
+/// ```
+/// use fast_yaml_parallel::SymlinkRefused;
+///
+/// assert_eq!(SymlinkRefused.to_string(), "refused: symbolic link");
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("refused: symbolic link")]
+pub struct SymlinkRefused;
+
+impl SymlinkRefused {
+    /// Fails when `path` itself is a symlink; a path that cannot be examined passes, so the
+    /// following open reports why.
+    pub(crate) fn check(path: &Path) -> io::Result<()> {
+        if fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_symlink()) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, Self));
+        }
+        Ok(())
+    }
+}
+
 /// What [`write_atomic`] does with a target that has several hard links.
 ///
 /// The policy only has an effect on Unix; on other platforms every target is replaced by rename
@@ -278,9 +330,9 @@ impl std::error::Error for HardLinkRefused {}
 ///   process umask on Unix.
 /// - The data is `fsync`ed before the rename and, on Unix, the directory entry afterwards, so a
 ///   crash leaves either the old or the new content.
-/// - On Unix, a read-only (`0o444`) target is still replaced when its directory is writable,
-///   and stays read-only afterwards; on Windows the read-only attribute is cleared for the
-///   rename and set again.
+/// - A read-only target is refused with [`AtomicWriteError::ReadOnly`] and left untouched: on
+///   Unix a mode without the owner write bit, elsewhere the read-only attribute. The writable
+///   directory would allow the rename, but the mode is how files are marked as not to change.
 /// - If the owner or group cannot be restored, the replacement never becomes more readable
 ///   than the original: without the group, the group and other permission bits are dropped.
 ///
@@ -290,7 +342,7 @@ impl std::error::Error for HardLinkRefused {}
 /// - With [`HardLinkPolicy::WriteInPlace`], a Unix target with several hard links that the caller
 ///   owns is **not** replaced atomically: the content is written in place so every link sees it. The file is opened
 ///   with `O_NOFOLLOW` and must still be the inode that was resolved; a crash or error
-///   mid-write can leave it truncated or partial, and a read-only hard-linked file is refused.
+///   mid-write can leave it truncated or partial.
 ///   A hard-linked target owned by someone else is replaced through the rename instead, which
 ///   breaks the link rather than writing into a file the caller may not control.
 /// - On Unix, the extended attributes of the old file are copied to the replacement, through
@@ -464,6 +516,12 @@ impl AtomicFile {
     /// [`create`](Self::create) that, given `expected`, fails unless the target is that file.
     fn create_bound(path: &Path, expected: Option<FileId>) -> io::Result<Self> {
         let (target, existing) = resolve_target(path, expected)?;
+        if existing.as_ref().is_some_and(Existing::read_only) {
+            return Err(AtomicWriteError::ReadOnly {
+                path: path.to_path_buf(),
+            }
+            .into());
+        }
         let dir = parent_dir(&target);
         let temp =
             create_temp(dir, existing.is_none()).map_err(|source| AtomicWriteError::TempFile {
@@ -485,19 +543,7 @@ impl AtomicFile {
     /// Returns an I/O error if the owner, permissions or data cannot be set, or the rename
     /// fails. The temporary file is removed on failure; when it cannot be removed the error is
     /// [`AtomicWriteError::TempFileLeft`], which names it.
-    ///
-    /// On Windows, when the target was read-only and the attribute cannot be restored after the
-    /// rename, the data is already in place and the error is
-    /// [`AtomicWriteError::ReadOnlyNotRestored`]; there is no temporary file to clean up then.
     pub fn commit(self) -> io::Result<()> {
-        self.commit_with(replace)
-    }
-
-    /// [`commit`](Self::commit) with the final rename injected, so tests can drive its outcomes.
-    fn commit_with(
-        self,
-        replace: impl FnOnce(&Path, &Path, bool) -> io::Result<Option<io::Error>>,
-    ) -> io::Result<()> {
         let Self {
             temp,
             target,
@@ -506,18 +552,12 @@ impl AtomicFile {
         } = self;
         let (file, temp_path) = temp.into_parts();
         let mut file = Some(file);
-        match install(&mut file, &temp_path, &target, existing, expected, replace) {
-            Ok(unrestored) => {
+        match install(&mut file, &temp_path, &target, existing, expected) {
+            Ok(()) => {
                 // The rename moved the file: dropping the path would unlink the new target's name
                 let _ = temp_path.keep();
                 sync_dir(parent_dir(&target));
-                unrestored.map_or(Ok(()), |source| {
-                    Err(AtomicWriteError::ReadOnlyNotRestored {
-                        path: target,
-                        source,
-                    }
-                    .into())
-                })
+                Ok(())
             }
             Err(cause) => Err(discard(temp_path, file.as_ref(), cause)),
         }
@@ -527,8 +567,7 @@ impl AtomicFile {
 /// Gives the written temporary file what the old target had and renames it over `target`.
 ///
 /// `file` is the temporary file's handle; it stays open for [`discard`] unless a Windows rename
-/// needs it closed. `Ok(Some(error))` means the rename happened but the read-only attribute of
-/// the old target could not be restored.
+/// needs it closed.
 #[cfg_attr(
     not(windows),
     expect(
@@ -542,11 +581,7 @@ fn install(
     target: &Path,
     existing: Option<Existing>,
     expected: Option<FileId>,
-    replace: impl FnOnce(&Path, &Path, bool) -> io::Result<Option<io::Error>>,
-) -> io::Result<Option<io::Error>> {
-    let read_only = existing
-        .as_ref()
-        .is_some_and(|old| old.permissions.readonly());
+) -> io::Result<()> {
     if let Some(handle) = file.as_ref() {
         stage(handle, temp, target, existing.as_ref())?;
     }
@@ -563,7 +598,7 @@ fn install(
     #[cfg(windows)]
     drop(file.take());
     ensure_still_expected(target, expected)?;
-    replace(temp, target, read_only)
+    fs::rename(temp, target)
 }
 
 /// Copies what the old target had onto the temporary file `file` and flushes it to disk.
@@ -652,53 +687,6 @@ fn parent_dir(target: &Path) -> &Path {
     }
 }
 
-/// Renames `from` over `to`; on Windows a read-only `to` is made writable first and restored.
-///
-/// When the rename succeeds but the read-only attribute cannot be restored, the data is already
-/// replaced and the restore error comes back as `Ok(Some(_))`; [`AtomicFile::commit`] reports it
-/// as [`AtomicWriteError::ReadOnlyNotRestored`], a hard error, because a silently writable file
-/// is a permission change the caller never asked for. A rename failure wins over a restore
-/// failure, since the old file is then still in place.
-fn replace(from: &Path, to: &Path, read_only: bool) -> io::Result<Option<io::Error>> {
-    #[cfg(windows)]
-    if read_only {
-        set_read_only(to, false)?;
-        let renamed = fs::rename(from, to);
-        return after_read_only_restore(to, renamed, set_read_only(to, true));
-    }
-    #[cfg(not(windows))]
-    let _ = read_only;
-    fs::rename(from, to).map(|()| None)
-}
-
-/// Combines the rename outcome with the outcome of restoring the read-only attribute.
-#[cfg(any(windows, test))]
-fn after_read_only_restore(
-    to: &Path,
-    renamed: io::Result<()>,
-    restored: io::Result<()>,
-) -> io::Result<Option<io::Error>> {
-    match (renamed, restored) {
-        (Err(rename_error), restored) => {
-            if let Err(e) = restored {
-                debug_event!(
-                    "could not restore read-only on {}: {e}",
-                    DisplayPath::new(to)
-                );
-            }
-            Err(rename_error)
-        }
-        (Ok(()), restored) => Ok(restored.err()),
-    }
-}
-
-#[cfg(windows)]
-fn set_read_only(path: &Path, read_only: bool) -> io::Result<()> {
-    let mut permissions = fs::metadata(path)?.permissions();
-    permissions.set_readonly(read_only);
-    fs::set_permissions(path, permissions)
-}
-
 /// Flushes the directory entry created by the rename; best effort, since the data is already
 /// committed and not every file system supports syncing a directory.
 #[cfg(unix)]
@@ -720,7 +708,7 @@ const fn sync_dir(_dir: &Path) {}
 ///
 /// `NONBLOCK` keeps a FIFO from blocking the open; callers that write clear it afterwards.
 #[cfg(unix)]
-const NO_FOLLOW_OPEN: rustix::fs::OFlags = rustix::fs::OFlags::NOFOLLOW
+pub const NO_FOLLOW_OPEN: rustix::fs::OFlags = rustix::fs::OFlags::NOFOLLOW
     .union(rustix::fs::OFlags::NONBLOCK)
     .union(rustix::fs::OFlags::NOCTTY);
 
@@ -1068,6 +1056,21 @@ struct Existing {
 }
 
 impl Existing {
+    /// Whether the target is marked as not to be written.
+    fn read_only(&self) -> bool {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            self.permissions.mode() & 0o200 == 0
+        }
+        #[cfg(not(unix))]
+        {
+            self.permissions.readonly()
+        }
+    }
+}
+
+impl Existing {
     fn of(metadata: &fs::Metadata, id: Option<FileId>) -> Self {
         #[cfg(unix)]
         use std::os::unix::fs::MetadataExt;
@@ -1171,69 +1174,6 @@ fn resolve_unbound(path: &Path) -> io::Result<(PathBuf, Option<Existing>)> {
 mod tests {
     use super::*;
     use std::assert_matches;
-
-    fn restore_error() -> io::Error {
-        io::Error::new(io::ErrorKind::PermissionDenied, "denied")
-    }
-
-    #[test]
-    fn lost_read_only_flag_after_rename_is_reported_not_swallowed() {
-        let outcome = after_read_only_restore(Path::new("a"), Ok(()), Err(restore_error()));
-        assert_eq!(
-            outcome.unwrap().map(|e| e.kind()),
-            Some(io::ErrorKind::PermissionDenied)
-        );
-    }
-
-    #[test]
-    fn rename_failure_wins_over_a_restore_failure() {
-        let rename = io::Error::new(io::ErrorKind::NotFound, "gone");
-        let err =
-            after_read_only_restore(Path::new("a"), Err(rename), Err(restore_error())).unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::NotFound);
-        assert!(
-            err.get_ref()
-                .is_some_and(|e| e.downcast_ref::<AtomicWriteError>().is_none())
-        );
-    }
-
-    #[test]
-    fn restored_read_only_flag_is_success() {
-        assert!(
-            after_read_only_restore(Path::new("a"), Ok(()), Ok(()))
-                .unwrap()
-                .is_none()
-        );
-    }
-
-    #[test]
-    fn commit_reports_a_lost_read_only_flag_without_a_phantom_temp_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("a.yaml");
-        fs::write(&path, "a: 1\n").unwrap();
-        let mut file = AtomicFile::create(&path).unwrap();
-        file.write_all(b"a: 2\n").unwrap();
-
-        let err = file
-            .commit_with(|from, to, _| {
-                fs::rename(from, to)?;
-                Ok(Some(restore_error()))
-            })
-            .unwrap_err();
-
-        let payload = err
-            .get_ref()
-            .and_then(|e| e.downcast_ref::<AtomicWriteError>());
-        let Some(AtomicWriteError::ReadOnlyNotRestored { path: reported, .. }) = payload else {
-            panic!("unexpected error: {err}");
-        };
-        // The target is resolved, so a symlinked temp dir (macOS `/var`) changes the prefix
-        assert_eq!(reported.file_name(), path.file_name());
-        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
-        assert!(err.to_string().contains("was replaced"), "{err}");
-        assert_eq!(fs::read_to_string(&path).unwrap(), "a: 2\n");
-        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
-    }
 
     fn write_atomic(path: &Path, content: &[u8]) -> io::Result<()> {
         super::write_atomic(path, content, HardLinkPolicy::WriteInPlace)
@@ -1418,15 +1358,22 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn read_only_target_is_replaced_and_stays_read_only() {
+    fn read_only_target_is_refused_and_untouched() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("ro.yaml");
         fs::write(&path, "old").unwrap();
-        set_read_only(&path, true).unwrap();
-        write_atomic(&path, b"new").unwrap();
-        assert_eq!(fs::read_to_string(&path).unwrap(), "new");
-        assert!(fs::metadata(&path).unwrap().permissions().readonly());
-        set_read_only(&path, false).unwrap();
+        set_read_only(&path, true);
+        let err = write_atomic(&path, b"new").unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "old");
+        set_read_only(&path, false);
+    }
+
+    #[cfg(windows)]
+    fn set_read_only(path: &Path, read_only: bool) {
+        let mut permissions = fs::metadata(path).unwrap().permissions();
+        permissions.set_readonly(read_only);
+        fs::set_permissions(path, permissions).unwrap();
     }
 
     #[cfg(unix)]
@@ -1545,23 +1492,6 @@ mod tests {
         }
 
         #[test]
-        fn xattrs_survive_read_only_replacement() {
-            let dir = tempfile::tempdir().unwrap();
-            let path = dir.path().join("ro.yaml");
-            fs::write(&path, "a: 1\n").unwrap();
-            if xattr::set(&path, XATTR, b"kept").is_err() {
-                return;
-            }
-            fs::set_permissions(&path, Permissions::from_mode(0o444)).unwrap();
-            write_atomic(&path, b"a: 2\n").unwrap();
-            assert_eq!(mode(&path), 0o444);
-            assert_eq!(
-                xattr::get(&path, XATTR).unwrap().as_deref(),
-                Some(&b"kept"[..])
-            );
-        }
-
-        #[test]
         fn refuses_dangling_symlink() {
             let dir = tempfile::tempdir().unwrap();
             let link = dir.path().join("link.yaml");
@@ -1602,14 +1532,24 @@ mod tests {
         }
 
         #[test]
-        fn read_only_target_is_replaced_and_stays_read_only() {
+        fn read_only_target_is_refused_and_untouched() {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("ro.yaml");
             fs::write(&path, "old").unwrap();
-            fs::set_permissions(&path, Permissions::from_mode(0o444)).unwrap();
-            write_atomic(&path, b"new").unwrap();
-            assert_eq!(fs::read_to_string(&path).unwrap(), "new");
-            assert_eq!(mode(&path), 0o444);
+            // Only the owner bit decides: group and other may still write
+            for read_only in [0o444, 0o466] {
+                fs::set_permissions(&path, Permissions::from_mode(read_only)).unwrap();
+                let err = write_atomic(&path, b"new").unwrap_err();
+                assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+                assert_matches!(
+                    err.get_ref()
+                        .and_then(|e| e.downcast_ref::<AtomicWriteError>()),
+                    Some(AtomicWriteError::ReadOnly { .. })
+                );
+                assert_eq!(fs::read_to_string(&path).unwrap(), "old");
+                assert_eq!(mode(&path), read_only);
+            }
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
         }
 
         #[test]
@@ -2018,19 +1958,6 @@ mod dacl_tests {
         assert_sddl_survives(&path);
     }
 
-    #[test]
-    fn read_only_file_with_an_explicit_grant_survives_replacement() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = file_in(&dir);
-        icacls(&path, &["/grant", "*S-1-1-0:(R)"]);
-        set_read_only(&path, true).unwrap();
-        let before = sddl(&path);
-        write_atomic(&path, b"a: 2\n").unwrap();
-        assert_eq!(sddl(&path), before);
-        assert!(fs::metadata(&path).unwrap().permissions().readonly());
-        set_read_only(&path, false).unwrap();
-    }
-
     fn is_target_changed_error(error: &io::Error) -> bool {
         matches!(
             error
@@ -2081,19 +2008,6 @@ mod dacl_tests {
         assert_eq!(stream_of(&path).unwrap(), ZONE);
         assert_eq!(fs::read_to_string(&path).unwrap(), "a: 2\n");
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
-    }
-
-    #[test]
-    fn zone_identifier_survives_replacement_of_a_read_only_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = file_in(&dir);
-        fs::write(zone_identifier_path(&path), ZONE).unwrap();
-        set_read_only(&path, true).unwrap();
-
-        write_atomic(&path, b"a: 2\n").unwrap();
-
-        assert_eq!(stream_of(&path).unwrap(), ZONE);
-        assert!(fs::metadata(&path).unwrap().permissions().readonly());
     }
 
     #[test]

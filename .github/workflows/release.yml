@@ -55,11 +55,6 @@ jobs:
         with:
           toolchain: stable
 
-      - name: Cache Cargo
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: "release-verify"
-
       - name: Install nextest
         uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
         with:
@@ -147,13 +142,10 @@ jobs:
         with:
           toolchain: stable
 
-      - name: Cache Cargo
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: "python-linux-${{ matrix.target }}"
-
       - name: Install uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
 
       - name: Build wheels
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
@@ -194,13 +186,10 @@ jobs:
         with:
           toolchain: stable
 
-      - name: Cache Cargo
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: "python-linux-musl-${{ matrix.target }}"
-
       - name: Install uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
 
       - name: Build wheels
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
@@ -241,13 +230,10 @@ jobs:
         with:
           toolchain: stable
 
-      - name: Cache Cargo
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: "python-macos-${{ matrix.target }}"
-
       - name: Install uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
 
       - name: Build wheels
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
@@ -287,13 +273,10 @@ jobs:
         with:
           toolchain: stable
 
-      - name: Cache Cargo
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: "python-windows-${{ matrix.target }}"
-
       - name: Install uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
 
       - name: Build wheels
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
@@ -326,6 +309,8 @@ jobs:
 
       - name: Install uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
 
       - name: Build sdist
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
@@ -472,11 +457,6 @@ jobs:
           toolchain: stable
           targets: ${{ matrix.settings.target }}
 
-      - name: Cache Cargo
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: "cli-${{ matrix.settings.target }}"
-
       - name: Setup cross-compilation (Linux aarch64)
         if: matrix.settings.target == 'aarch64-unknown-linux-gnu'
         run: |
@@ -581,19 +561,13 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "24"
-          cache: "pnpm"
-          cache-dependency-path: nodejs/pnpm-lock.yaml
+          package-manager-cache: false
 
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: stable
           targets: ${{ matrix.settings.target }}
-
-      - name: Cache Cargo
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: "nodejs-${{ matrix.settings.target }}"
 
       - name: Setup cross-compilation (Linux ARM64)
         if: matrix.settings.target == 'aarch64-unknown-linux-gnu'
@@ -609,7 +583,7 @@ jobs:
           sudo apt-get install -y musl-tools
 
       - name: Install dependencies
-        run: cd nodejs && pnpm install --no-frozen-lockfile
+        run: cd nodejs && pnpm install --frozen-lockfile
 
       - name: Build
         run: cd nodejs && pnpm run build --target ${{ matrix.settings.target }}
@@ -658,8 +632,7 @@ jobs:
         with:
           node-version: "24"
           registry-url: "https://registry.npmjs.org"
-          cache: "pnpm"
-          cache-dependency-path: nodejs/pnpm-lock.yaml
+          package-manager-cache: false
 
       - name: Download all binary artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -688,24 +661,26 @@ jobs:
         working-directory: nodejs
 
       - name: Install dependencies
-        run: pnpm install --no-frozen-lockfile
+        run: pnpm install --frozen-lockfile
         working-directory: nodejs
 
       - name: Pack and verify Node.js package
         # zizmor: ignore[adhoc-packages] -- The locally packed artifact is the subject of the smoke test.
         run: |
+          cp ../LICENSE-MIT ../LICENSE-APACHE .
           node --test __test__/check-examples.cjs
           npm pack --ignore-scripts --json > pack.json
           TARBALL="$(node -p "require('./pack.json')[0].filename")"
-          for target in linux-x64-gnu linux-x64-musl linux-arm64-gnu darwin-x64 darwin-arm64 win32-x64-msvc win32-arm64-msvc; do
-            tar -tzf "$TARBALL" | grep -Fx "package/fastyaml-rs.$target.node"
-          done
+          EXPECTED="$(printf 'package/fastyaml-rs.%s.node\n' linux-x64-gnu linux-x64-musl linux-arm64-gnu darwin-x64 darwin-arm64 win32-x64-msvc win32-arm64-msvc | sort)"
+          diff <(echo "$EXPECTED") <(tar -tzf "$TARBALL" | grep '\.node$' | sort)
+          tar -tzf "$TARBALL" | grep -Fx package/LICENSE-MIT
+          tar -tzf "$TARBALL" | grep -Fx package/LICENSE-APACHE
           PACKAGE_PATH="$PWD/$TARBALL"
           TEST_DIR="$(mktemp -d)"
           cd "$TEST_DIR"
           npm init -y
           npm install --ignore-scripts "$PACKAGE_PATH"
-          node -e "if (require('fastyaml-rs').safeLoad('name: test').name !== 'test') process.exit(1)"
+          node -e "const m = require('fastyaml-rs'); if (m.safeLoad('name: test').name !== 'test') process.exit(1); if ('testPanic' in m || 'testPanicAsync' in m) process.exit(1)"
           echo "NODE_PACKAGE=$PACKAGE_PATH" >> "$GITHUB_ENV"
         working-directory: nodejs
 
@@ -777,7 +752,7 @@ jobs:
 
           Or download a prebuilt binary and install it with the install script:
           ```bash
-          curl -fsSL https://raw.githubusercontent.com/${{ github.repository }}/main/scripts/install.sh | sh
+          curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/${{ github.repository }}/main/scripts/install.sh | sh
           ```
 
           Or download the archive for your platform directly from this release's assets

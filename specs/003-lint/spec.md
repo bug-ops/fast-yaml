@@ -117,11 +117,11 @@ THEN  w.yaml:1:3: [warning] too many spaces after colon (expected at most 1, fou
 
 ### US-6 (P2): Use the linter as a library
 
-AS A Rust/Python/Node developer I WANT `Linter::with_all_rules().lint(src)` returning `Vec<Diagnostic>` SO THAT I can embed linting (editors, pre-commit, services).
+AS A Rust/Python/Node developer I WANT `Linter::default().lint(src)` returning `Vec<Diagnostic>` SO THAT I can embed linting (editors, pre-commit, services).
 
 ```
 GIVEN "!!set {a: 1, b}\n"
-WHEN  Linter::with_all_rules().lint(..)
+WHEN  Linter::default().lint(..)
 THEN  Ok(diagnostics) contains code "set-values"
 ```
 
@@ -269,6 +269,10 @@ THEN  a file without --- is reported at the preset's level (warning), as in yaml
 | FR-084 | A diagnostic's context SHALL cover only lines that exist: the empty line after a final line terminator is not a line, so a source ending in a newline yields the same context lines (text rows, JSON `context.lines`, Python and Node.js `DiagnosticContext.lines`) as one without it (`a:   1\n` -> line 1 only). The empty line is kept only when the span itself points at it (a diagnostic located at end of file after a final newline, e.g. `document-end`), together with its caret, also with 0 context lines. An empty source keeps its single empty line (#704). | must |
 | FR-085 | `colons` SHALL NOT report "too many spaces before colon" for a colon that opens its line (the `:` of an indented explicit-key entry `? k` / `: v`, also in a sequence entry, with a flow key, at any depth): indentation is not a gap. The gap after that colon is still checked (`:   y` -> too many spaces after colon) (#702). | must |
 | FR-086 | `colons`, `commas`, `hyphens`, `braces` and `brackets` SHALL place a spacing finding at yamllint's column and as a zero-width span: "too many spaces" at the last space of the gap, "too few" at the token that ends it (`[x,   y]` reports at the third space; one reported column per gap). `colons` SHALL NOT report exactly one space between an alias key and its `:` (`*k : v`, `{*k : 1}`); two or more are still reported (#602, #644, #674). | must |
+| FR-087 | THE SYSTEM SHALL provide `Linter::default()` (built-in rules, default configuration), `Linter::with_config(config)` (built-in rules with `config`) and `Linter::empty(config)` (no rules; only those added with `add_rule` run). There is no `Linter::new`, `with_all_rules` or `with_all_rules_and_config` (#782). | must |
+| FR-088 | `octal-values` SHALL inspect parsed scalars, not source lines: it SHALL report every plain, untagged scalar spelled as an implicit (`0755`) or explicit (`0o17`) octal, as key or value, in block or flow context, and SHALL NOT report quoted or block-scalar text (#775). | must |
+| FR-089 | WHEN the config file was found by discovery (not named with `--config`), THE CLI SHALL honour its `max-input-bytes` and `max-scan-ahead` only when they lower the default; a value equal to the default is ignored silently, a higher value is ignored with a `warning:` on stderr that names the key and `--config` or the matching flag (`ConfigFile::restrict_to_default_limits`, [[009-limits-security/spec]] FR-037). `max-diagnostics` is not restricted. | must |
+| FR-090 | `TextFormatter` SHALL take source excerpts as `Excerpts::{Shown, Hidden}` (`with_context`, field `excerpts`, default `Shown`) and color as `Coloring` (#794). | should |
 
 ## 4. Key entities and types
 
@@ -438,8 +442,6 @@ Code `undefined-alias` is a recognised name in directives but is not emitted (an
 | D-4 | Text format file name | Location line is always the literal `input:L:C`; the file name appears only as batch header. JSON has `file` only in multi-file mode. | [NEEDS CLARIFICATION: print path in single-file text, add `file` always] **Proposed:** paths as given on the command line; file name in every format. |
 | D-5 | CI paths | `github` and `sarif` print absolute paths, which may not attach to PR files on runners. | [NEEDS CLARIFICATION: repo-relative paths when under CWD or git root?] **Proposed:** paths as given on the command line; file name in every format. |
 | D-6 | No-config rule set | With no config all 25 rules run with fast-yaml defaults (e.g. `key-ordering`, `quoted-strings`, `octal-values`), unlike the yamllint `default` preset. | [NEEDS CLARIFICATION: is this the intended default, or should no-config equal `extends: default`?] **Proposed:** default preset closer to yamllint. |
-| D-7 | `Linter::new()` / `Default` | Empty registry: `lint` always returns no diagnostics; `with_all_rules()` is the working constructor (`with_config` equals `with_all_rules_and_config`). | [NEEDS CLARIFICATION: make `new()` load rules or remove `Default`] **Proposed:** `new()` registers all rules. |
-| D-9 | Text-scan rules vs yamllint | `octal-values` flags `0755` inside a block scalar, `indentation` flags block-scalar content (`a: \|\n   text`), `empty-lines` counts whitespace-only lines. | [NEEDS CLARIFICATION: move to event-based parity, or document as accepted] |
 | D-10 | `--no-allow-duplicate-keys` | It does not re-enable a rule disabled in config; it only cancels an earlier `--allow-duplicate-keys`. | minor; clarify flag semantics |
 | D-11 | `braces`/`brackets` on empty collection | `a: {  }` reports twice (`1:4` and `1:7`) with "inside braces"; yamllint reports once, "inside empty braces". | minor |
 | D-12 | Zero-width spans | GitHub `endColumn` equals `col` for a zero-width span (`colons`, `empty-values`); text output prints a one-column caret. | minor |
@@ -471,7 +473,7 @@ Code `undefined-alias` is a recognised name in directives but is not emitted (an
 | D-46 | ~~Raw `usize` positions~~ | Resolved by #638, #666 and #672: `Location::new`, `LintDocument::first_line`, core `SourcePosition`, `SourceContext::get_line*` and `ContextLine::line_number` take `OneBased`; `Location::line()` / `column()` return `OneBased` (`line_number()` is removed) and output boundaries (JSON, SARIF, bindings, formatters) read `.get()`. Core `SourcePosition::from_parsed_marker` / `from_parsed_span` assert line 1 or more for scanner and parser positions; emitter spans, which legitimately carry line 0, keep the saturating `from_marker`. | resolved (#638, #666, #672) |
 | D-47 | Raw paths in debug logs (#624) | `RUST_LOG=debug` events in CLI discovery print paths with `Path::display()`, so a file name with a newline forges a log line; every other CLI path goes through `DisplayPath`. Config pattern amplification through per-rule `ignore-from-file` and `extends` is bounded by the per-load pattern budget and matcher cache (FR-015, #608). | follow-up issue (#624); #608 resolved |
 
-Resolved and removed: D-42 (the remaining yamllint parity gaps, #602), D-37 (a plain scalar before `}` on a continuation line, FR-077, #620), D-2 (`fy lint -o` writes the report, FR-050), D-31 and X-2 (`format -o` and `convert -o` refuse an input file like `lint -o`, [[006-cli-contract/spec]] FR-043), the `## ok` and `hyphens` items of D-9 (FR-073), and with #588 D-8 (`forbid-in-block-sequences` is implemented, FR-070), D-19 (`key-ordering` covers nested flow and explicit keys, FR-069), D-20 (`empty-values` columns match yamllint, FR-070) D-24 (the `Preset` rustdoc divergence list was refreshed) and D-22 (yamllint rule names are accepted in `rules:`, FR-014). #374 is out of scope; #540 (merge-key validation cost) did not reproduce, so the core change was reverted.
+Resolved and removed: D-7 (constructors, FR-087, #782), D-9 (`octal-values` is node-based, FR-088, #775; its `indentation` and `empty-lines` items no longer reproduce), D-42 (the remaining yamllint parity gaps, #602), D-37 (a plain scalar before `}` on a continuation line, FR-077, #620), D-2 (`fy lint -o` writes the report, FR-050), D-31 and X-2 (`format -o` and `convert -o` refuse an input file like `lint -o`, [[006-cli-contract/spec]] FR-043), the `## ok` and `hyphens` items of D-9 (FR-073), and with #588 D-8 (`forbid-in-block-sequences` is implemented, FR-070), D-19 (`key-ordering` covers nested flow and explicit keys, FR-069), D-20 (`empty-values` columns match yamllint, FR-070) D-24 (the `Preset` rustdoc divergence list was refreshed) and D-22 (yamllint rule names are accepted in `rules:`, FR-014). #374 is out of scope; #540 (merge-key validation cost) did not reproduce, so the core change was reverted.
 
 ## 12. See also
 

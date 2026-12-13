@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::io::BufRead;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -361,7 +361,7 @@ impl FileDiscovery {
                 InputPath::File(file) => {
                     self.discover_file(file, DiscoveryOrigin::DirectPath, &mut found)?;
                 }
-                InputPath::Dir(dir) => self.discover_directory(dir, &mut found),
+                InputPath::Dir(dir) => self.discover_directory(dir, &mut found)?,
                 InputPath::Glob(pattern) => self.discover_glob(pattern, &mut found)?,
             }
         }
@@ -529,7 +529,24 @@ impl FileDiscovery {
         Ok(())
     }
 
-    fn discover_directory(&self, dir: &Path, found: &mut Found) {
+    /// Refuses a walk root that a symlink leads to, unless symlinks are followed.
+    fn check_root(&self, root: &Path) -> Result<(), DiscoveryError> {
+        if self.config.follow_symlinks {
+            return Ok(());
+        }
+        let cwd = std::env::current_dir().ok();
+        let logical = cwd.as_deref().and_then(logical_cwd);
+        let cwds: Vec<&Path> = cwd.iter().chain(&logical).map(PathBuf::as_path).collect();
+        linked_component(root, &cwds).map_or(Ok(()), |link| {
+            Err(DiscoveryError::SymlinkedRoot {
+                root: root.to_path_buf(),
+                link,
+            })
+        })
+    }
+
+    fn discover_directory(&self, dir: &Path, found: &mut Found) -> Result<(), DiscoveryError> {
+        self.check_root(dir)?;
         let mut builder = ignore::WalkBuilder::new(dir);
         builder
             .hidden(false)
@@ -612,6 +629,7 @@ impl FileDiscovery {
             }
         }
         found.dropped_by_config |= dropped_dir.load(Ordering::Relaxed);
+        Ok(())
     }
 
     fn discover_glob(&self, pattern: &str, found: &mut Found) -> Result<(), DiscoveryError> {
@@ -630,6 +648,7 @@ impl FileDiscovery {
                 pattern: pattern.to_owned(),
                 source,
             })?;
+        self.check_root(&split.base)?;
 
         let mut walk = ignore::WalkBuilder::new(&split.base);
         walk.standard_filters(false)
@@ -696,6 +715,46 @@ impl FileDiscovery {
         }
         Ok(())
     }
+}
+
+/// `$PWD`, when it names the current directory through links the user followed to get there.
+fn logical_cwd(cwd: &Path) -> Option<PathBuf> {
+    let pwd = PathBuf::from(std::env::var_os("PWD")?);
+    (pwd.is_absolute() && pwd.canonicalize().is_ok_and(|real| real == cwd)).then_some(pwd)
+}
+
+/// The first symlink on the way to `root`, `root` included.
+///
+/// The leading components `root` shares with the current directory, physical or logical, are
+/// trusted: the user is already there. Everything below them counts, as a checkout can put a link
+/// anywhere, including one that leads back up. A link directly under the filesystem root is a
+/// system alias (`/tmp`, `/var`) and is allowed outside the current directory.
+fn linked_component(root: &Path, cwds: &[&Path]) -> Option<PathBuf> {
+    let trusted = cwds
+        .iter()
+        .map(|cwd| {
+            root.components()
+                .zip(cwd.components())
+                .take_while(|(a, b)| a == b)
+                .count()
+        })
+        .max()
+        .unwrap_or(0);
+    let mut current = PathBuf::new();
+    for (index, component) in root.components().enumerate() {
+        current.push(component);
+        if index < trusted || !matches!(component, Component::Normal(_)) {
+            continue;
+        }
+        let system_alias = trusted <= 1
+            && current
+                .parent()
+                .is_some_and(|parent| parent.has_root() && parent.parent().is_none());
+        if !system_alias && current.is_symlink() {
+            return Some(current);
+        }
+    }
+    None
 }
 
 /// A glob pattern split into the literal directory it starts from and the part to match below it.

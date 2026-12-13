@@ -24,7 +24,7 @@
 //! age: 30
 //! "#;
 //!
-//! let linter = Linter::with_all_rules();
+//! let linter = Linter::default();
 //! let source = linter.source(yaml).unwrap();
 //! let diagnostics = linter.lint_source(&source).unwrap();
 //!
@@ -63,7 +63,7 @@ pub use diagnostic::{
     ContextLine, Diagnostic, DiagnosticBuilder, DiagnosticCode, DiagnosticContext, Excerpt,
     Finding, Suggestion,
 };
-pub use formatter::{Coloring, Formatter, TextFormatter};
+pub use formatter::{Coloring, Excerpts, Formatter, TextFormatter};
 pub use lint_source::LintSource;
 pub use linter::{LintConfig, LintError, Linter};
 pub use location::{Location, OneBased, Span};

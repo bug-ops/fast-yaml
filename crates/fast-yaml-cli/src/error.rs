@@ -1,3 +1,4 @@
+use crate::color::ColorMode;
 use std::path::PathBuf;
 
 use fast_yaml_core::fs::{DisplayPath, EscapedText};
@@ -112,6 +113,7 @@ impl DiscoveryError {
     pub fn path(&self) -> Option<&std::path::Path> {
         match self {
             Self::Path(error) => Some(error.path()),
+            Self::SymlinkedRoot { root, .. } => Some(root),
             _ => None,
         }
     }
@@ -142,6 +144,19 @@ pub enum DiscoveryError {
         /// Why the line was rejected
         #[source]
         cause: StdinLineCause,
+    },
+
+    /// A directory argument or the literal base of a glob goes through a symbolic link
+    #[error(
+        "refusing to search '{}': '{}' is a symbolic link; pass the directory it points to",
+        DisplayPath::new(.root),
+        DisplayPath::new(.link)
+    )]
+    SymlinkedRoot {
+        /// The directory the search would start from
+        root: PathBuf,
+        /// The link on the way to it
+        link: PathBuf,
     },
 
     /// Glob pattern matched nothing
@@ -295,15 +310,15 @@ impl RaiseHint {
 /// Format error with colored output (if enabled)
 #[cfg_attr(
     not(feature = "colors"),
-    expect(unused_variables, reason = "only the colors feature reads use_color")
+    expect(unused_variables, reason = "only the colors feature reads color")
 )]
-pub fn format_error(err: &anyhow::Error, use_color: bool) -> String {
+pub fn format_error(err: &anyhow::Error, color: ColorMode) -> String {
     use std::fmt::Write;
     let mut output = String::new();
     let hint = RaiseHint::of(err.as_ref());
 
     #[cfg(feature = "colors")]
-    if use_color {
+    if color == ColorMode::Ansi {
         use colored::Colorize;
         let _ = writeln!(output, "{} {}", "error:".red().bold(), err);
 
@@ -459,7 +474,7 @@ mod tests {
     #[test]
     fn test_format_error_no_color() {
         let err = anyhow::anyhow!("test error");
-        let formatted = format_error(&err, false);
+        let formatted = format_error(&err, ColorMode::Plain);
         assert!(formatted.contains("error: test error"));
     }
 
@@ -471,8 +486,32 @@ mod tests {
         let err: anyhow::Error = Err::<(), _>(io_err)
             .context("Failed to read config")
             .unwrap_err();
-        let formatted = format_error(&err, false);
+        let formatted = format_error(&err, ColorMode::Plain);
         assert!(formatted.contains("Failed to read config"));
         assert!(formatted.contains("caused by"));
+    }
+
+    #[test]
+    #[cfg(feature = "colors")]
+    fn test_format_error_colors_only_in_ansi_mode() {
+        use fast_yaml_core::limits::MaxDocuments;
+        use fast_yaml_core::{LimitKind, ParseError};
+        let err = anyhow::Error::new(ParseError::LimitExceeded {
+            kind: LimitKind::Documents(MaxDocuments::DEFAULT),
+            at: fast_yaml_core::SourcePosition::START,
+            document: fast_yaml_core::DocumentIndex::FIRST,
+        })
+        .context("outer");
+
+        colored::control::set_override(true);
+        let ansi = format_error(&err, ColorMode::Ansi);
+        let plain = format_error(&err, ColorMode::Plain);
+        colored::control::unset_override();
+
+        assert!(ansi.contains("\x1b["), "{ansi:?}");
+        assert!(!plain.contains('\x1b'), "{plain:?}");
+        for part in ["outer", "caused by", "--max-documents"] {
+            assert!(ansi.contains(part) && plain.contains(part), "{part}");
+        }
     }
 }

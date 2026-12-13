@@ -61,7 +61,7 @@ fn the_option_switches_the_check_off() {
 
 #[test]
 fn the_message_matches_yamllint() {
-    let linter = Linter::with_all_rules();
+    let linter = Linter::default();
     let found = linter.lint("- a\n-\n").unwrap();
     assert!(
         found

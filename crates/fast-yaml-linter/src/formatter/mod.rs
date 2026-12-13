@@ -21,7 +21,7 @@ const WRITE_BUFFER: usize = 64 * 1024;
 pub use findings::{DiagnosticView, Findings};
 pub use report::{FileReport, NotAbsolute, ReportFormat, ReportPath, ReportSource};
 pub use syntax::{input_error_diagnostic, syntax_diagnostic};
-pub use text::{Coloring, TextFormatter};
+pub use text::{Coloring, Excerpts, TextFormatter};
 
 #[cfg(feature = "json-output")]
 pub use json::{JsonDiagnostic, JsonFormatter, JsonLayout};

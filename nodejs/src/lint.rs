@@ -3,6 +3,11 @@
 //! Exposes the YAML linter API to Node.js with comprehensive diagnostics,
 //! rich error reporting, and configurable linting rules.
 
+#![expect(
+    clippy::needless_pass_by_value,
+    reason = "napi hands arguments over by value, and it copies item attributes onto its glue, where a per-function expectation stays unfulfilled"
+)]
+
 use crate::limits::{max_input_bytes, parse_limits};
 use crate::options::{U32_MAX, checked_uint};
 use fast_yaml_linter::{
@@ -344,7 +349,7 @@ impl Linter {
     #[napi(factory, catch_unwind)]
     pub fn with_all_rules() -> Self {
         Self {
-            inner: RustLinter::with_all_rules(),
+            inner: RustLinter::default(),
         }
     }
 
@@ -358,10 +363,6 @@ impl Linter {
     /// Returns an error if the YAML cannot be parsed, the source exceeds `maxInputBytes`
     /// (default 100 MiB), or the directory of `path` does not exist.
     #[napi(catch_unwind)]
-    #[allow(
-        clippy::needless_pass_by_value,
-        reason = "the binding layer hands arguments over by value"
-    )]
     pub fn lint(&self, source: String, path: Option<String>) -> napi::Result<Vec<Diagnostic>> {
         lint_diagnostics(&self.inner, &source, path.as_deref())
     }
@@ -383,18 +384,14 @@ impl Linter {
 /// const diagnostics = lint(['key: value', 'key: duplicate'].join(String.fromCharCode(10)));
 /// ```
 #[napi(catch_unwind)]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "the binding layer hands arguments over by value"
-)]
 pub fn lint(
     source: String,
     config: Option<LintConfig>,
     path: Option<String>,
 ) -> napi::Result<Vec<Diagnostic>> {
     let linter = match config {
-        Some(cfg) => RustLinter::with_all_rules_and_config(to_rust_lint_config(&cfg)?),
-        None => RustLinter::with_all_rules(),
+        Some(cfg) => RustLinter::with_config(to_rust_lint_config(&cfg)?),
+        None => RustLinter::default(),
     };
     lint_diagnostics(&linter, &source, path.as_deref())
 }

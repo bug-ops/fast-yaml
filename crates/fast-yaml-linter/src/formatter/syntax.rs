@@ -23,7 +23,7 @@ use crate::{
 /// use fast_yaml_linter::Linter;
 ///
 /// let source = "a: [";
-/// let err = Linter::with_all_rules().lint(source).unwrap_err();
+/// let err = Linter::default().lint(source).unwrap_err();
 /// let diagnostic = syntax_diagnostic(&err, source);
 /// assert_eq!(diagnostic.code.as_str(), "syntax");
 /// assert_eq!(diagnostic.span.start.line().get(), 1);
@@ -78,7 +78,7 @@ mod tests {
     use crate::Linter;
 
     fn diagnostic_of(source: &str) -> Diagnostic {
-        let err = Linter::with_all_rules().lint(source).unwrap_err();
+        let err = Linter::default().lint(source).unwrap_err();
         syntax_diagnostic(&err, source)
     }
 

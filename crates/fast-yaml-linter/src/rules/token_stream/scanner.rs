@@ -4,6 +4,7 @@
 //! comments, indicators and node properties, which [`lex_gap`] reads. [`Synth`] then applies the
 //! scanner's indent and simple-key rules to place the implicit block and key tokens.
 
+use crate::scan::ScanCompleteness;
 use std::collections::VecDeque;
 
 use fast_yaml_core::ScalarStyle;
@@ -132,7 +133,7 @@ fn lex_gap(source: &str, from: usize, to: usize, emit: &mut impl FnMut(Lexeme)) 
 fn lex(
     source: &str,
     nodes: &NodeIndex<'_>,
-    complete: bool,
+    completeness: ScanCompleteness,
     synth: &mut Synth<'_>,
     out: &mut impl FnMut(&Token),
 ) {
@@ -170,7 +171,7 @@ fn lex(
         synth.feed(lexeme, out);
         done = end;
     }
-    if complete {
+    if completeness == ScanCompleteness::Complete {
         lex_gap(source, done, source.len(), &mut |l| synth.feed(l, out));
     }
 }
@@ -496,11 +497,16 @@ impl<'a> Synth<'a> {
 /// Streams the tokens `PyYAML` would scan from `source`, whose scalars and aliases `nodes` lists.
 ///
 /// Stops where `PyYAML`'s scanner would report an error. When the parser stopped early
-/// (`complete` is false) the text after its last node is not read, since where it failed is
+/// (`completeness` is [`ScanCompleteness::Partial`]) the text after its last node is not read, since where it failed is
 /// unknown.
-pub fn scan(source: &str, nodes: &NodeIndex<'_>, complete: bool, mut out: impl FnMut(&Token)) {
+pub fn scan(
+    source: &str,
+    nodes: &NodeIndex<'_>,
+    completeness: ScanCompleteness,
+    mut out: impl FnMut(&Token),
+) {
     let mut synth = Synth::new(source);
     synth.release(&mut out);
-    lex(source, nodes, complete, &mut synth, &mut out);
+    lex(source, nodes, completeness, &mut synth, &mut out);
     synth.finish(&mut out);
 }

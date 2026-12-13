@@ -104,7 +104,7 @@ Add a test function in `fixture_tests.rs`:
 #[test]
 fn test_new_rule() {
     let yaml = include_str!("fixtures/invalid/new_rule.yaml");
-    let linter = Linter::new(LinterConfig::default());
+    let linter = Linter::default();
     let diagnostics = linter.lint(yaml).unwrap();
 
     let rule_errors: Vec<_> = diagnostics
@@ -189,18 +189,18 @@ Each test should be independent:
 // Good: Each test creates its own linter
 #[test]
 fn test_rule_a() {
-    let linter = Linter::new(LinterConfig::default());
+    let linter = Linter::default();
     // test implementation
 }
 
 #[test]
 fn test_rule_b() {
-    let linter = Linter::new(LinterConfig::default());
+    let linter = Linter::default();
     // test implementation
 }
 
 // Bad: Shared state between tests
-static LINTER: Lazy<Linter> = Lazy::new(|| Linter::new(LinterConfig::default()));
+static LINTER: Lazy<Linter> = Lazy::new(|| Linter::default());
 ```
 
 ### Fixture Quality

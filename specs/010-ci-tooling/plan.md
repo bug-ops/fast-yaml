@@ -46,21 +46,22 @@ related:
 |--------|---------|----------------|
 | Lint (rust) | `fmt:check:rust`, `lint:clippy`, `lint:clippy-wasm`, `doc` | none (`install: false`; no mise tools) |
 | Unsafe Allowances | `lint:unsafe-allow` (no `changes` filter) | none (`install: false`) |
-| Clippy Feature Powerset | `lint:clippy-hack` | `github:taiki-e/cargo-hack` |
+| Secret Scan | `secrets` (no `changes` filter, full history) | `aqua:gitleaks/gitleaks` |
+| Clippy Feature Powerset | `lint:clippy-hack` (clippy, then `cargo hack check --locked`) | `github:taiki-e/cargo-hack` |
 | Security Audit | `deny`, `semver` | `aqua:EmbarkStudios/cargo-deny`, `github:obi1kenobi/cargo-semver-checks` |
 | Test Rust | `test:rust`; Windows leg also `lint:clippy-windows` | `github:nextest-rs/nextest[version_prefix=cargo-nextest-]` |
 | Test Core (no arena) | `test:core-no-arena` | `github:nextest-rs/nextest[version_prefix=cargo-nextest-]` |
 | Code Coverage | `coverage:rust` | `aqua:taiki-e/cargo-llvm-cov`, `github:nextest-rs/nextest[version_prefix=cargo-nextest-]` |
-| Python Quality Checks | `lint:python`, `fmt:check:python` | `python uv` |
+| Python Quality Checks | `lint:python`, `fmt:check:python`, `audit:python` | `python uv` |
 | NodeJS Quality Checks | `fmt:check:nodejs`, `audit:nodejs`, `lint:nodejs` | `node pnpm` |
 | Test Python | `test:python` (`MISE_ENV` py310 / py314) | `python uv` |
-| Test NodeJS | `test:nodejs` (`MISE_ENV=node22` on the Node 22 leg; unset otherwise) | `node pnpm` |
+| Test NodeJS | `test:nodejs` (`MISE_ENV=node22` on the Node 22 leg; unset otherwise); Node 24 on Linux also `check:node-package` | `node pnpm` |
 | Python / NodeJS Coverage | `coverage:python` / `coverage:nodejs` | per job |
 | NodeJS Build | `release:nodejs` | `node pnpm` |
 | Check MSRV (1.99.0) | `msrv` (toolchain from rustup, `install: false` mise step) | not applicable |
 | Release Build Check | unchanged (rustup only) | not applicable |
 
-The workflow has no `mise-ci` job and CI never calls the `ci` task; it is the local aggregate only. `ci-success` ("CI Success") is the only required check (ruleset `master`), so other job names may change; it needs `changes` and `unsafe-allow` (both must be `success`), `lint`, `clippy-powerset`, `security`, `test-rust`, `test-core-no-arena`, `coverage`, `msrv`, `test-python`, `python-quality`, `python-coverage`, `test-nodejs`, `nodejs-quality` and `nodejs-coverage`. Test jobs wait for `lint` (and for the matching quality job). The `Test Rust (windows-latest)` leg also runs `lint:clippy-windows` (FR-029), and `Lint (rust)` runs `lint:clippy-wasm` (FR-036). Issue #665's proposed layout, lock platforms and `mise-ci` job differ from this implementation: see the deviations table in [[spec]] section 8.
+The workflow has no `mise-ci` job and CI never calls the `ci` task; it is the local aggregate only. `ci-success` ("CI Success") is the only required check (ruleset `master`), so other job names may change; it needs `changes`, `unsafe-allow` and `secrets` (all must be `success`), `lint`, `clippy-powerset`, `security`, `test-rust`, `test-core-no-arena`, `coverage`, `msrv`, `test-python`, `python-quality`, `python-coverage`, `test-nodejs`, `nodejs-quality` and `nodejs-coverage`. Test jobs wait for `lint` (and for the matching quality job). The `Test Rust (windows-latest)` leg also runs `lint:clippy-windows` (FR-029), and `Lint (rust)` runs `lint:clippy-wasm` (FR-036). Issue #665's proposed layout, lock platforms and `mise-ci` job differ from this implementation: see the deviations table in [[spec]] section 8.
 
 Install ids are load-bearing: `MISE_TASK_RUN_AUTO_INSTALL=false` makes a mismatch between `install_args` and the config fail the job. The Python and Node.js assertion steps (`uv python find` in `python/`; `node --version`) follow each setup step in `test-python` and `test-nodejs`.
 
@@ -115,7 +116,7 @@ The quality gate (constitution principle 9) is unchanged: tasks keep `-D warning
 | Risk | Mitigation |
 |------|------------|
 | Lock drift or a lock diff nobody reads | FR-033: review lock diffs; `--locked` in CI |
-| Pinned mise version goes stale (Dependabot does not bump it) | FR-020: change all 13 `version:` occurrences together and keep them equal to the lock-generating release |
+| Pinned mise version goes stale (Dependabot does not bump it) | FR-020: change all `version:` occurrences together and keep them equal to the lock-generating release |
 | Windows shell differences | Per-task `shell` or `run` only if the first run fails |
 | Cold downloads with `cache: false` | Measure in #668 |
 | Wrong interpreter on a version leg | Assertion steps (FR-027) |

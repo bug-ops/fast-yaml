@@ -8,6 +8,10 @@
 #![cfg_attr(not(test), deny(clippy::panic))]
 #![warn(dead_code)]
 
+/// Color settings of terminal output
+pub mod color;
+/// JSON to YAML conversion
+pub mod convert;
 pub mod discovery;
 /// Error types and exit codes for CLI operations
 pub mod error;

@@ -26,11 +26,24 @@ pub enum Position {
 /// A scalar's text and the style it is written in.
 pub type Presented<'a> = (Cow<'a, str>, ScalarStyle);
 
+/// How a string holding line breaks is written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MultilineStrings {
+    /// As a literal block where one can hold it.
+    Literal,
+    /// Quoted, with escaped line breaks.
+    Quoted,
+}
+
 /// Returns how `value` is written, or `None` when it is a collection.
 ///
 /// Strings are plain unless quoting is needed to read them back as the same string, and a
-/// multiline string is a literal block when `multiline` asks for it and a block can hold it.
-pub fn present(value: &Value, position: Position, multiline: bool) -> Option<Presented<'_>> {
+/// multiline string is a literal block when `multiline` is [`MultilineStrings::Literal`] and a block can hold it.
+pub fn present(
+    value: &Value,
+    position: Position,
+    multiline: MultilineStrings,
+) -> Option<Presented<'_>> {
     Some(match value {
         Value::Null => plain(Cow::Borrowed("~")),
         Value::Bool(true) => plain(Cow::Borrowed("true")),
@@ -50,8 +63,8 @@ const fn plain(text: Cow<'_, str>) -> Presented<'_> {
     (text, ScalarStyle::Plain)
 }
 
-fn present_string(s: &str, position: Position, multiline: bool) -> Presented<'_> {
-    let literal = multiline
+fn present_string(s: &str, position: Position, multiline: MultilineStrings) -> Presented<'_> {
+    let literal = multiline == MultilineStrings::Literal
         && position == Position::Block
         && s.contains('\n')
         && !has_reason_to_escape(s)
@@ -183,6 +196,11 @@ mod tests {
     use super::*;
 
     fn style(s: &str, position: Position, multiline: bool) -> ScalarStyle {
+        let multiline = if multiline {
+            MultilineStrings::Literal
+        } else {
+            MultilineStrings::Quoted
+        };
         present(&Value::String(s.into()), position, multiline)
             .unwrap()
             .1
@@ -313,6 +331,13 @@ mod tests {
 
     #[test]
     fn collections_have_no_scalar_presentation() {
-        assert!(present(&Value::Sequence(Vec::new()), Position::Block, false).is_none());
+        assert!(
+            present(
+                &Value::Sequence(Vec::new()),
+                Position::Block,
+                MultilineStrings::Quoted
+            )
+            .is_none()
+        );
     }
 }

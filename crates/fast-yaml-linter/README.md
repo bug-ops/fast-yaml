@@ -60,7 +60,7 @@ name: duplicate  # Error: duplicate key
 "#;
 
 // Step 1: Create linter with rules
-let linter = Linter::with_all_rules();
+let linter = Linter::default();
 
 // Step 2: Run linter (YAML → Vec<Diagnostic>)
 let source = linter.source(yaml)?;
@@ -110,7 +110,7 @@ impl SourceRule for NoTodo {
     }
 }
 
-let mut linter = Linter::with_all_rules();
+let mut linter = Linter::default();
 linter.add_rule(Rule::Source(Box::new(NoTodo(CustomRuleCode::new("no-todo")?))))?;
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
@@ -141,7 +141,7 @@ diagnostics = linter.lint(yaml_source)
 
 # Format output
 formatter = TextFormatter(use_colors=True)
-print(formatter.format(diagnostics, yaml_source))
+print(formatter.format(diagnostics))
 
 # Access severity levels
 Severity.ERROR    # Critical errors

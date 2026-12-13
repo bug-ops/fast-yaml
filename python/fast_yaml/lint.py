@@ -14,9 +14,12 @@ Example:
 
 from __future__ import annotations
 
-import os
+from typing import TYPE_CHECKING
 
 from ._core import lint as _lint_module
+
+if TYPE_CHECKING:
+    import os
 
 # Re-export from the submodule
 ContextLine = _lint_module.ContextLine
@@ -33,18 +36,18 @@ _format_diagnostics = _lint_module.format_diagnostics
 _lint = _lint_module.lint
 
 __all__ = [
-    "Severity",
-    "Location",
-    "Span",
     "ContextLine",
-    "DiagnosticContext",
-    "Suggestion",
     "Diagnostic",
+    "DiagnosticContext",
     "LintConfig",
     "Linter",
+    "Location",
+    "Severity",
+    "Span",
+    "Suggestion",
     "TextFormatter",
-    "lint",
     "format_diagnostics",
+    "lint",
 ]
 
 
@@ -87,8 +90,8 @@ def lint(
 
 def format_diagnostics(
     diagnostics: list[Diagnostic],
-    source: str,
     format: str = "text",
+    *,
     use_colors: bool = True,
 ) -> str:
     """
@@ -96,7 +99,6 @@ def format_diagnostics(
 
     Args:
         diagnostics: List of diagnostics to format
-        source: Original YAML source code
         format: Output format ("text" or "json")
         use_colors: Use ANSI colors for text format
 
@@ -104,7 +106,7 @@ def format_diagnostics(
         Formatted diagnostic output
 
     Example:
-        >>> output = format_diagnostics(diagnostics, source, format="text")
+        >>> output = format_diagnostics(diagnostics, format="text")
         >>> print(output)
         Error: duplicate key 'key' found
           --> input.yaml:2:1
@@ -113,4 +115,4 @@ def format_diagnostics(
          2 | key: duplicate
            | ^^^ duplicate key
     """
-    return _format_diagnostics(diagnostics, source, format, use_colors)
+    return _format_diagnostics(diagnostics, format, use_colors=use_colors)

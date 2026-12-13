@@ -1,4 +1,4 @@
-//! Glob expansion does not follow symlinks below the pattern's base (#692).
+//! Discovery does not follow symlinks to or below its starting directory (#692, #803).
 
 #![cfg(unix)]
 use assert_cmd::{Command, cargo_bin_cmd};
@@ -108,16 +108,59 @@ fn a_real_file_is_still_found_next_to_links() {
 }
 
 #[test]
-fn a_symlink_given_as_the_base_is_followed() {
+fn a_symlinked_base_or_directory_argument_is_refused() {
     let temp = tree();
-    fs::write(temp.path().join("outside/a.yaml"), "a: 1\n").unwrap();
-    symlink("outside", temp.path().join("linked")).unwrap();
+    let target = temp.path().join("outside/a.yaml");
+    fs::write(&target, "a:   1\n").unwrap();
+    fs::create_dir(temp.path().join("repo/sub")).unwrap();
+    symlink("../../outside", temp.path().join("repo/sub/dirl")).unwrap();
 
+    let absolute = temp.path().canonicalize().unwrap().join("repo/sub/dirl");
+    for input in [
+        "repo/sub/dirl/*.yaml",
+        "repo/sub/dirl",
+        "repo/sub/dirl/",
+        absolute.to_str().unwrap(),
+    ] {
+        fy(temp.path())
+            .args(["format", "-i", input])
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("is a symbolic link"));
+    }
     fy(temp.path())
-        .args(["format", "-n", "linked/*.yaml"])
+        .args(["lint", "repo/sub/dirl/*.yaml"])
         .assert()
-        .success()
-        .stderr(predicate::str::contains("1 unchanged"));
+        .failure()
+        .stderr(predicate::str::contains("is a symbolic link"));
+
+    assert_eq!(fs::read_to_string(target).unwrap(), "a:   1\n");
+}
+
+#[test]
+fn a_link_above_the_logical_working_directory_is_trusted() {
+    let temp = tree();
+    fs::create_dir_all(temp.path().join("repo/proj/conf")).unwrap();
+    fs::write(temp.path().join("repo/proj/conf/a.yaml"), "a: 1\n").unwrap();
+    symlink("repo", temp.path().join("linkdir")).unwrap();
+    symlink("../../outside", temp.path().join("repo/proj/dirl")).unwrap();
+    symlink("..", temp.path().join("repo/proj/up")).unwrap();
+
+    let logical = temp.path().canonicalize().unwrap().join("linkdir/proj");
+    let lint = |input: &str| {
+        let mut cmd = fy(&logical);
+        cmd.env("PWD", &logical)
+            .args(["lint", "--no-config"])
+            .arg(logical.join(input));
+        cmd.assert()
+    };
+    lint("conf").success();
+    lint("conf/*.yaml").success();
+    for input in ["dirl", "up", "up/proj/conf"] {
+        lint(input)
+            .failure()
+            .stderr(predicate::str::contains("is a symbolic link"));
+    }
 }
 
 #[test]

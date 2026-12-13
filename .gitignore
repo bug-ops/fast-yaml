@@ -57,3 +57,20 @@ fuzz/target/
 fuzz/corpus/
 fuzz/artifacts/
 fuzz/coverage/
+
+# Credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+.npmrc
+.netrc
+id_rsa
+.pypirc
+credentials*.json
+secrets/
+
+# License copies made at publish time
+nodejs/LICENSE-MIT
+nodejs/LICENSE-APACHE

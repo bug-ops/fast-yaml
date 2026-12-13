@@ -1,14 +1,17 @@
 //! NAPI-RS bindings for batch file processing.
 
+#![expect(
+    clippy::needless_pass_by_value,
+    reason = "napi hands arguments over by value, and it copies item attributes onto its glue, where a per-function expectation stays unfulfilled"
+)]
+
 use std::path::PathBuf;
 
-use crate::limits::{
-    max_input_bytes, parse_limits, reject_legacy_max_input_size, reject_removed_option, workers,
-};
+use crate::limits::{Removal, max_input_bytes, parse_limits, reject_removed_option, workers};
 use fast_yaml_core::emitter::EmitterConfig;
 use fast_yaml_parallel::{
     BatchResult as RustBatchResult, CommentPolicy, Config as RustConfig, Error, ErrorKind,
-    FileProcessor, HardLinkPolicy, InPlaceTarget,
+    FileProcessor, HardLinkPolicy, InPlaceTarget, SymlinkPolicy,
 };
 use napi_derive::napi;
 
@@ -134,14 +137,18 @@ pub struct BatchConfig {
     /// Maximum input size in bytes per file (integer, 1..=1073741824, default: 104857600)
     pub max_input_bytes: Option<f64>,
     /// Removed: renamed to `maxInputBytes`; passing it throws.
+    #[napi(ts_type = "never")]
     pub max_input_size: Option<f64>,
     /// Removed: batch processing decides by file count and size; passing it throws.
+    #[napi(ts_type = "never")]
     pub sequential_threshold: Option<f64>,
     /// Indentation width in spaces (integer, 1..=9, default: 2)
     pub indent: Option<f64>,
     /// Removed: batch formatting never wrapped lines; passing it throws.
+    #[napi(ts_type = "never")]
     pub width: Option<f64>,
     /// Removed: batch formatting never reorders keys; passing it throws.
+    #[napi(ts_type = "never")]
     pub sort_keys: Option<bool>,
     /// Maximum collection nesting depth (integer, 1..=512, default: 256); flow collections stop at 255 levels;
     /// applies to `processFiles` and `formatFiles`.
@@ -163,10 +170,18 @@ pub struct BatchConfig {
 impl BatchConfig {
     fn to_rust_config(&self) -> napi::Result<RustConfig> {
         let mut config = RustConfig::new().with_workers(workers("workers", self.workers)?);
-        reject_legacy_max_input_size(self.max_input_size)?;
-        reject_removed_option("width", self.width.is_some())?;
-        reject_removed_option("sortKeys", self.sort_keys.is_some())?;
-        reject_removed_option("sequentialThreshold", self.sequential_threshold.is_some())?;
+        reject_removed_option(
+            "maxInputSize",
+            self.max_input_size.is_some(),
+            Removal::RenamedTo("maxInputBytes"),
+        )?;
+        reject_removed_option("width", self.width.is_some(), Removal::Dropped)?;
+        reject_removed_option("sortKeys", self.sort_keys.is_some(), Removal::Dropped)?;
+        reject_removed_option(
+            "sequentialThreshold",
+            self.sequential_threshold.is_some(),
+            Removal::Dropped,
+        )?;
         config = config.with_max_input_bytes(max_input_bytes(self.max_input_bytes)?);
         Ok(config.with_parse_limits(parse_limits(
             self.max_depth,
@@ -230,10 +245,6 @@ pub enum FormatResult {
 /// console.log(`Processed ${result.total} files, ${result.failed} failed`);
 /// ```
 #[napi(catch_unwind)]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "the binding layer hands arguments over by value"
-)]
 pub fn process_files(paths: Vec<String>, config: Option<BatchConfig>) -> napi::Result<BatchResult> {
     let config = config.unwrap_or_default();
     let rust_config = config.to_rust_config()?;
@@ -268,10 +279,6 @@ pub fn process_files(paths: Vec<String>, config: Option<BatchConfig>) -> napi::R
 /// });
 /// ```
 #[napi(catch_unwind)]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "the binding layer hands arguments over by value"
-)]
 pub fn format_files(
     paths: Vec<String>,
     config: Option<BatchConfig>,
@@ -302,6 +309,56 @@ pub fn format_files(
         .collect())
 }
 
+/// What `formatFilesInPlace` may overwrite. Every omitted field refuses.
+#[napi(object)]
+#[derive(Debug, Clone, Default)]
+pub struct InPlaceOptions {
+    /// `'refuse'` (default) fails a file that has several hard links, `'write'` writes through
+    /// them; hard links are detected on Unix only.
+    #[napi(ts_type = "'refuse' | 'write'")]
+    pub hard_links: Option<String>,
+    /// If false (default), a path that is itself a symlink fails instead of rewriting its
+    /// target; symlinked parent directories are still followed.
+    pub follow_symlinks: Option<bool>,
+    /// `'reject'` (default) fails a file that has comments, since formatting drops them,
+    /// `'strip'` drops them.
+    #[napi(ts_type = "'reject' | 'strip'")]
+    pub comments: Option<String>,
+}
+
+impl InPlaceOptions {
+    fn hard_links(&self) -> napi::Result<HardLinkPolicy> {
+        match self.hard_links.as_deref() {
+            None | Some("refuse") => Ok(HardLinkPolicy::Refuse),
+            Some("write") => Ok(HardLinkPolicy::WriteInPlace),
+            Some(other) => Err(invalid_choice("hardLinks", "'refuse' or 'write'", other)),
+        }
+    }
+
+    fn comments(&self) -> napi::Result<CommentPolicy> {
+        match self.comments.as_deref() {
+            None | Some("reject") => Ok(CommentPolicy::Reject),
+            Some("strip") => Ok(CommentPolicy::Strip),
+            Some(other) => Err(invalid_choice("comments", "'reject' or 'strip'", other)),
+        }
+    }
+
+    fn symlinks(&self) -> SymlinkPolicy {
+        if self.follow_symlinks == Some(true) {
+            SymlinkPolicy::Follow
+        } else {
+            SymlinkPolicy::Refuse
+        }
+    }
+}
+
+fn invalid_choice(option: &str, expected: &str, got: &str) -> napi::Error {
+    napi::Error::new(
+        napi::Status::InvalidArg,
+        format!("{option} must be {expected}, got {got:?}"),
+    )
+}
+
 /// Format files in place (write changes back).
 ///
 /// Formats YAML files and writes changes atomically.
@@ -311,10 +368,12 @@ pub fn format_files(
 ///
 /// * `paths` - Array of file paths to format
 /// * `config` - Optional batch processing configuration
+/// * `options` - What may be overwritten: files with hard links, symlinks and files with
+///   comments are refused unless allowed here
 ///
 /// # Returns
 ///
-/// `BatchResult` with changed/unchanged counts
+/// `BatchResult` with changed/unchanged counts; refused files are listed in its errors
 ///
 /// # Example
 ///
@@ -324,24 +383,24 @@ pub fn format_files(
 /// console.log(`Changed ${result.changed} files`);
 /// ```
 #[napi(catch_unwind)]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "the binding layer hands arguments over by value"
-)]
 pub fn format_files_in_place(
     paths: Vec<String>,
     config: Option<BatchConfig>,
+    options: Option<InPlaceOptions>,
 ) -> napi::Result<BatchResult> {
     let config = config.unwrap_or_default();
     let rust_config = config.to_rust_config()?;
     let emitter_config = config.to_emitter_config()?;
+    let options = options.unwrap_or_default();
+    let (hard_links, symlinks) = (options.hard_links()?, options.symlinks());
+    let comments = options.comments()?;
     let targets: Vec<InPlaceTarget> = paths
         .iter()
-        .map(|path| InPlaceTarget::new(PathBuf::from(path), HardLinkPolicy::WriteInPlace))
+        .map(|path| InPlaceTarget::new(PathBuf::from(path), hard_links).with_symlinks(symlinks))
         .collect();
 
     let processor = FileProcessor::with_config(rust_config);
-    let result = processor.format_in_place(&targets, &emitter_config, CommentPolicy::Strip);
+    let result = processor.format_in_place(&targets, &emitter_config, comments);
 
     Ok(result.into())
 }

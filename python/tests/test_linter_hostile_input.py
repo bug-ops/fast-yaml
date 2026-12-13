@@ -11,7 +11,7 @@ from fast_yaml._core import lint
 
 
 def test_deeply_nested_input():
-    inner: list = []
+    inner: list[object] = []
     for _ in range(3000):
         inner = [inner]
     nested = {"truthy": {"allowed-values": inner}}
@@ -20,14 +20,14 @@ def test_deeply_nested_input():
 
 
 def test_cyclic_dict():
-    cycle: dict = {}
+    cycle: dict[str, object] = {}
     cycle["max"] = cycle
     with pytest.raises(ValueError, match="nested deeper"):
         lint.LintConfig(rules={"line-length": cycle})
 
 
 def test_cyclic_list():
-    cycle: list = []
+    cycle: list[object] = []
     cycle.append(cycle)
     with pytest.raises(ValueError, match="nested deeper"):
         lint.LintConfig().with_rule_config("truthy", options={"allowed-values": cycle})
@@ -38,7 +38,7 @@ def test_shared_reference_bomb_under_unknown_rule():
     for _ in range(24):
         value = [value, value]
     with pytest.raises(ValueError, match="unknown rule 'no-such-rule'"):
-        lint.LintConfig(rules={"no-such-rule": value})
+        lint.LintConfig(rules={"no-such-rule": value})  # type: ignore[dict-item]  # deliberately invalid input
 
 
 def test_shared_reference_bomb_node_budget():
@@ -51,9 +51,9 @@ def test_shared_reference_bomb_node_budget():
 
 def test_non_string_key():
     with pytest.raises(ValueError, match="keys must be strings"):
-        lint.LintConfig(rules={1: "error"})
+        lint.LintConfig(rules={1: "error"})  # type: ignore[dict-item]  # deliberately invalid input
     with pytest.raises(ValueError, match="keys must be strings"):
-        lint.LintConfig(rules={"line-length": {1: 2}})
+        lint.LintConfig(rules={"line-length": {1: 2}})  # type: ignore[dict-item]  # deliberately invalid input
 
 
 def test_unsupported_value_type():
@@ -68,7 +68,7 @@ def test_integer_out_of_range():
 
 def test_disabled_rules_string_is_type_error():
     with pytest.raises(TypeError, match="sequence of rule codes"):
-        lint.LintConfig(disabled_rules="braces")
+        lint.LintConfig(disabled_rules="braces")  # type: ignore[arg-type]  # deliberately invalid input
 
 
 def test_mapping_proxy_and_nested_mapping_are_accepted():
@@ -79,7 +79,7 @@ def test_mapping_proxy_and_nested_mapping_are_accepted():
 
 
 def test_custom_mapping_is_accepted():
-    class Rules(Mapping):
+    class Rules(Mapping[str, Mapping[str, object]]):
         def __getitem__(self, key):
             return {"max": 9}
 
@@ -94,11 +94,11 @@ def test_custom_mapping_is_accepted():
 
 def test_mapping_with_non_string_key():
     with pytest.raises(ValueError, match="keys must be strings"):
-        lint.LintConfig(rules=MappingProxyType({1: "error"}))
+        lint.LintConfig(rules=MappingProxyType({1: "error"}))  # type: ignore[dict-item]  # deliberately invalid input
 
 
 def test_cyclic_mapping():
-    class Cyclic(Mapping):
+    class Cyclic(Mapping[str, object]):
         def __getitem__(self, key):
             return self
 

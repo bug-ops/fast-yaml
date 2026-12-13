@@ -170,6 +170,8 @@ THEN  "alias expansion exceeds 100 bytes" with "hint: raise with --max-alias-byt
 | FR-026 | WHEN duplicate keys appear in a JSON object THE SYSTEM SHALL keep the first key position and the last value. | MUST (as-is) |
 | FR-027 | WHEN JSON nests deeper than the JSON parser's recursion limit (128) THE SYSTEM SHALL fail with `recursion limit exceeded`. | MUST |
 | FR-028 | WHEN the YAML emitter writes a flow-style key longer than 1024 characters THE SYSTEM SHALL use the explicit `? key` form, SHALL quote a plain scalar that contains `?` in flow context, and SHALL escape U+0085, U+2028 and U+2029 in double-quoted output (the same emitter backs the Python and Node.js dump functions). | MUST |
+| FR-029 | WHEN a JSON document holds more than 4,194,304 (4 Mi) values and keys, or its nesting would make the YAML indentation exceed 256 MiB (2 bytes per level per value), THE SYSTEM SHALL fail with `JSON input holds more than N values and keys` or `JSON input is nested too deeply: ...` and exit 1. Both caps are checked while the input is deserialized directly into `Value`, are fixed (no flag raises them) and are independent of `--max-input-bytes`; together they keep peak memory under 1 GB (#807). | MUST |
+| FR-036 | The library entry SHALL be `fast_yaml_cli::convert::json_to_yaml(&str) -> Result<String, JsonToYamlError>` (`#[non_exhaustive]`: `TooManyNodes`, `TooMuchIndentation`, `Parse`, `Emit`), used by `fy convert yaml` and the `convert_json` fuzz target. | MUST |
 
 ### Common
 
@@ -190,7 +192,8 @@ THEN  "alias expansion exceeds 100 bytes" with "hint: raise with --max-alias-byt
 | `Converter` | Holds target, `JsonOutput` (`Pretty`/`Compact`), `ParseLimits` |
 | `Parser::parse_all_with_options`, `LoadOptions`, `KeyDomain::StringKeys` | Resolve YAML to `Value` for conversion |
 | `Value` (`fast-yaml-core`) | Resolved tree: null, bool, int, big int, float, string, sequence, mapping, set |
-| `serde_json::Value` | JSON side; `Map` is insertion-ordered (`preserve_order` enabled) |
+| `JsonToYamlError` | Typed failure of `json_to_yaml` (FR-036); JSON input is deserialized straight into `Value`, without an intermediate `serde_json::Value` |
+| `serde_json::Value` | YAML-to-JSON side; `Map` is insertion-ordered (`preserve_order` enabled) |
 | `Emitter::emit_str` | YAML writer for JSON input (block style) |
 | `ParseLimits` (`MaxDepth`, `MaxAliasBytes`, `MaxInputBytes`, `MaxScanAhead`) | Resource bounds |
 
@@ -230,7 +233,7 @@ THEN  "alias expansion exceeds 100 bytes" with "hint: raise with --max-alias-byt
 | SC-001 | JSON to YAML to JSON round trip on `tests/fixtures` JSON corpus | data-equal, 100% |
 | SC-002 | YAML to JSON of every `fy format` output equals that of its input | 100% on the fixture set |
 | SC-003 | Unrepresentable inputs (`.inf`, `.nan`, collection keys, key collisions) | 100% rejected with exit 1 and no output |
-| SC-004 | Unit tests in `commands/convert.rs` (key coercion, collision, big ints, multi-doc, merge keys) | green |
+| SC-004 | Unit tests in `commands/convert.rs` and `convert.rs` (key coercion, collision, big ints, multi-doc, merge keys) | green |
 
 ## 8. Agent boundaries
 
@@ -258,6 +261,7 @@ THEN  "alias expansion exceeds 100 bytes" with "hint: raise with --max-alias-byt
 | 5 | JSON to YAML has no `--max-input-bytes`-independent depth control; JSON nesting is capped by `serde_json` at 128 and `--max-depth` applies to YAML input only. | document; [NEEDS CLARIFICATION: align limits] |
 | 6 | Non-JSON YAML values are flattened silently: tags dropped, binary and timestamps become strings. | [NEEDS CLARIFICATION: warn under `-v`, or accept] |
 | 7 | Integers above 2^53 in JSON output are exact in the CLI, but Node bindings lose precision. (GAP-NODE-001, X-14); the Node loader still returns integers beyond i64 as decimal strings | see Node spec |
+| 8 | A JSON object whose first key is `$serde_json::private::Number` is misread as a number or rejected (`serde_json` arbitrary precision; predates #807). | open, #823 |
 
 ## 10. See also
 

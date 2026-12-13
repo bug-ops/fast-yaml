@@ -4,15 +4,18 @@ on:
   pull_request_target:
     types: [opened, synchronize, reopened]
 
-permissions:
-  contents: write
-  pull-requests: write
+permissions: {}
 
 jobs:
   dependabot:
     name: Auto-merge
     runs-on: ubuntu-latest
     if: github.event.pull_request.user.login == 'dependabot[bot]'
+    permissions:
+      contents: write # gh pr merge --auto
+      pull-requests: write # auto-merge and labels
+      checks: read # wait-on-check-action
+      statuses: read
     steps:
       - name: Fetch Dependabot metadata
         id: metadata

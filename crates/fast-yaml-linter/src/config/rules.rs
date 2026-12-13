@@ -78,7 +78,7 @@ pub struct OptionConflict {
 pub use no_options::NoOptions;
 
 // A lint level on the struct does not reach serde's generated code, so the allow sits on the module.
-#[allow(
+#[expect(
     clippy::empty_enums,
     reason = "serde derives an empty field enum for a struct without fields"
 )]

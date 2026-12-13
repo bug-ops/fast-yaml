@@ -199,7 +199,7 @@ mod excerpt_tests {
     #[test]
     fn keys_follow_the_diagnostic_layout_with_the_excerpt_after_the_span() {
         let source = LintSource::new("a:   1\n").unwrap();
-        let diagnostics = Linter::with_all_rules().lint_source(&source).unwrap();
+        let diagnostics = Linter::default().lint_source(&source).unwrap();
         let context = source.context();
         let json = JsonFormatter::new(JsonLayout::Compact).format(Findings::FromSource {
             diagnostics: &diagnostics,
@@ -214,7 +214,7 @@ mod excerpt_tests {
     #[test]
     fn given_and_lazy_excerpts_serialize_identically() {
         let source = LintSource::new("a:   1\n").unwrap();
-        let diagnostics = Linter::with_all_rules().lint_source(&source).unwrap();
+        let diagnostics = Linter::default().lint_source(&source).unwrap();
         let context = source.context();
         let lazy = JsonFormatter::new(JsonLayout::Pretty).format(Findings::FromSource {
             diagnostics: &diagnostics,
@@ -230,7 +230,7 @@ mod excerpt_tests {
     #[test]
     fn omitted_excerpt_has_no_context_key() {
         let diagnostic = crate::formatter::syntax_diagnostic(
-            &Linter::with_all_rules().lint("a: [").unwrap_err(),
+            &Linter::default().lint("a: [").unwrap_err(),
             "a: [",
         );
         let context = SourceContext::new("a: [");
@@ -244,7 +244,7 @@ mod excerpt_tests {
     #[test]
     fn a_diagnostic_serializes_without_the_excerpt_policy() {
         let source = LintSource::new("a:   1\n").unwrap();
-        let diagnostics = Linter::with_all_rules().lint_source(&source).unwrap();
+        let diagnostics = Linter::default().lint_source(&source).unwrap();
         let json = serde_json::to_string(&diagnostics).unwrap();
         assert!(!json.contains("excerpt") && !json.contains("context"));
     }

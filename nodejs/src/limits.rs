@@ -36,25 +36,25 @@ pub fn bounded<K: Bounds>(option: &str, value: Option<f64>) -> NapiResult<Bounde
     )
 }
 
-/// Rejects the removed `maxInputSize` option so a lowered limit is never silently ignored.
-pub fn reject_legacy_max_input_size(value: Option<f64>) -> NapiResult<()> {
-    value.map_or(Ok(()), |_| {
-        Err(napi::Error::new(
-            napi::Status::InvalidArg,
-            "maxInputSize was renamed to maxInputBytes",
-        ))
-    })
+/// What a caller should do instead of passing a removed option.
+#[derive(Debug, Clone, Copy)]
+pub enum Removal {
+    /// The option is gone.
+    Dropped,
+    /// The option now has another name.
+    RenamedTo(&'static str),
 }
 
 /// Rejects an option that was removed, so a caller relying on it is told instead of ignored.
-pub fn reject_removed_option(name: &str, present: bool) -> NapiResult<()> {
-    if present {
-        return Err(napi::Error::new(
-            napi::Status::InvalidArg,
-            format!("{name} was removed and is no longer accepted"),
-        ));
+pub fn reject_removed_option(name: &str, present: bool, removal: Removal) -> NapiResult<()> {
+    if !present {
+        return Ok(());
     }
-    Ok(())
+    let message = match removal {
+        Removal::Dropped => format!("{name} was removed and is no longer accepted"),
+        Removal::RenamedTo(new) => format!("{name} was renamed to {new}"),
+    };
+    Err(napi::Error::new(napi::Status::InvalidArg, message))
 }
 
 /// Validates an optional `maxInputBytes` value, defaulting to [`MaxInputBytes::DEFAULT`].
@@ -159,10 +159,13 @@ mod tests {
     }
 
     #[test]
-    fn legacy_max_input_size_is_rejected() {
-        assert!(reject_legacy_max_input_size(None).is_ok());
+    fn removed_options_are_rejected_with_their_replacement() {
+        let renamed = Removal::RenamedTo("maxInputBytes");
+        assert!(reject_removed_option("maxInputSize", false, renamed).is_ok());
         assert_eq!(
-            reject_legacy_max_input_size(Some(1.0)).unwrap_err().reason,
+            reject_removed_option("maxInputSize", true, renamed)
+                .unwrap_err()
+                .reason,
             "maxInputSize was renamed to maxInputBytes"
         );
     }

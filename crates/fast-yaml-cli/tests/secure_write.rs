@@ -324,3 +324,35 @@ mod unix {
         assert_eq!(fs::read_to_string(&real).unwrap(), FORMATTED);
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn in_place_refuses_a_read_only_file() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = TempDir::new().unwrap();
+    let locked = dir.path().join("locked.yaml");
+    let open = dir.path().join("open.yaml");
+    fs::write(&locked, UNFORMATTED).unwrap();
+    fs::write(&open, UNFORMATTED).unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o444)).unwrap();
+
+    let single = fy()
+        .args(["format", "-i", locked.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&single.stderr);
+    assert!(!single.status.success(), "{stderr}");
+    assert!(stderr.contains("is read-only"), "{stderr}");
+
+    let batch = fy()
+        .args(["format", "-i", dir.path().to_str().unwrap()])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&batch.stderr);
+    assert_eq!(batch.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("is read-only"), "{stderr}");
+
+    assert_eq!(fs::read_to_string(&locked).unwrap(), UNFORMATTED);
+    assert_eq!(fs::read_to_string(&open).unwrap(), FORMATTED);
+}

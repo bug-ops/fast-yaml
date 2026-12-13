@@ -108,6 +108,8 @@ println!("Changed {} files", result.changed());
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
+A read-only target is refused. `HardLinkPolicy` decides about hard links, and a target that is a symlink is followed unless `InPlaceTarget::with_symlinks(SymlinkPolicy::Refuse)` says otherwise.
+
 `check_format(&paths, &emitter_config, CommentPolicy::Reject)` takes the same arguments without writing and reports in `changed()` how many files would change.
 
 ### Convenience Function

@@ -4,7 +4,7 @@ use fast_yaml_linter::Linter;
 use fast_yaml_linter::config::RuleName;
 
 fn count(yaml: &str, code: &str) -> usize {
-    Linter::with_all_rules()
+    Linter::default()
         .lint(yaml)
         .unwrap()
         .iter()
@@ -50,13 +50,13 @@ fn stray_quotes_in_plain_scalars_do_not_mask_later_diagnostics() {
 
 #[test]
 fn stray_quote_before_syntax_error_does_not_panic() {
-    let _ = Linter::with_all_rules().lint("a: foo \"bar {\nb: [1,2 ,3\n");
+    let _ = Linter::default().lint("a: foo \"bar {\nb: [1,2 ,3\n");
 }
 
 #[test]
 fn unterminated_directive_does_not_hang() {
     for yaml in ["%", "%YAML", "a: 1\n%", "a\n...\n%FOO bar"] {
-        let _ = Linter::with_all_rules().lint(yaml);
+        let _ = Linter::default().lint(yaml);
     }
 }
 
@@ -91,7 +91,7 @@ fn hash_in_verbatim_tag_is_not_a_comment() {
     let fixture = include_str!("fixtures/edge_cases/comments_verbatim_tag.yaml");
     assert_eq!(count(fixture, RuleName::Comments.as_str()), 0);
     assert_eq!(count("a: !<a#b,c> 1\n", RuleName::Comments.as_str()), 0);
-    let diagnostics = Linter::with_all_rules().lint("a: !<a#b,c> 1 #c\n").unwrap();
+    let diagnostics = Linter::default().lint("a: !<a#b,c> 1 #c\n").unwrap();
     assert!(diagnostics.iter().any(
         |d| d.code.as_str() == RuleName::Comments.as_str() && d.span.start.column().get() == 15
     ));

@@ -45,7 +45,7 @@ cargo llvm-cov nextest --workspace --html
 
 ## Adding Features
 
-**New lint rule**: Create in `crates/fast-yaml-linter/src/rules/`, implement `LintRule` trait, register in `Linter::with_all_rules()`.
+**New lint rule**: Create in `crates/fast-yaml-linter/src/rules/`, implement `LintRule` trait, add it to the `builtin_rules!` list (`crates/fast-yaml-linter/src/config/rules.rs`), which fills the default rule registry used by `Linter::default()` and `Linter::with_config()`.
 
 **Python API**: Add function in `python/src/lib.rs` with `#[pyfunction]`, export in `#[pymodule]`, add type stub in `python/fast_yaml/_core.pyi`.
 

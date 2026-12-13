@@ -7,7 +7,7 @@ use fast_yaml_linter::config::RuleName;
 #[test]
 fn yamllint_spelling_and_aliases() {
     let yaml = include_str!("fixtures/directives/yamllint_aliases.yaml");
-    let diagnostics = Linter::with_all_rules().lint(yaml).unwrap();
+    let diagnostics = Linter::default().lint(yaml).unwrap();
     let lines = |code: &str| -> Vec<usize> {
         diagnostics
             .iter()

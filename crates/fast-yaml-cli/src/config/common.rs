@@ -2,6 +2,7 @@
 
 use super::OutputConfig;
 use crate::cli::ResolvedCli;
+use fast_yaml_cli::color::ColorChoice;
 
 /// Common configuration shared by every subcommand.
 ///
@@ -27,7 +28,10 @@ impl CommonConfig {
     #[must_use]
     pub fn from_cli(cli: &ResolvedCli) -> Self {
         Self {
-            output: OutputConfig::from_cli(cli.verbosity, cli.no_color),
+            output: OutputConfig::from_cli(
+                cli.verbosity,
+                ColorChoice::from_no_color_flag(cli.no_color),
+            ),
         }
     }
 

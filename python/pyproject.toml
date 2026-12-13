@@ -30,7 +30,7 @@ Repository = "https://github.com/bug-ops/fast-yaml"
 Documentation = "https://github.com/bug-ops/fast-yaml#readme"
 
 [build-system]
-requires = ["maturin>=1.7,<2.0"]
+requires = ["maturin==1.16.*"]
 build-backend = "maturin"
 
 [tool.maturin]
@@ -47,9 +47,9 @@ python_functions = "test_*"
 
 [tool.mypy]
 python_version = "3.10"
-warn_return_any = true
-warn_unused_configs = true
-disallow_untyped_defs = true
+strict = true
+files = ["fast_yaml", "scripts"]
+# tests/ is checked by a second mypy run in the lint:python task, which relaxes the annotation rules
 
 [dependency-groups]
 dev = [
@@ -58,7 +58,7 @@ dev = [
     "pyyaml>=6.0",
     "mypy>=1.0",
     "ruff>=0.14",
-    "maturin>=1.10,<2.0"
+    "maturin==1.16.*"
 ]
 
 [tool.ruff]
@@ -66,8 +66,10 @@ line-length = 100
 target-version = "py310"
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "N", "W", "UP"]
+select = ["E", "F", "I", "N", "W", "UP", "ANN", "B", "BLE", "S", "TC", "PGH", "RUF", "FBT"]
 
 [tool.ruff.lint.per-file-ignores]
 # UP037: mypy requires quoted forward references for nested classes in stub files
 "*.pyi" = ["UP037"]
+# pytest asserts, and test functions are not annotated yet
+"tests/**" = ["S101", "ANN"]

@@ -204,7 +204,7 @@ fn machine_problems(
     scanner::scan(
         context.source(),
         context.nodes(),
-        context.scan_is_complete(),
+        context.scan_completeness(),
         |token| machine.push(token),
     );
     machine.finish()

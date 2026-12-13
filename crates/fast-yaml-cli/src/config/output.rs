@@ -1,5 +1,7 @@
 //! Output configuration for verbosity and color handling.
 
+use fast_yaml_cli::color::{ColorChoice, ColorMode};
+
 /// How much non-error output a command prints.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Verbosity {
@@ -18,8 +20,8 @@ pub enum Verbosity {
 #[derive(Debug, Clone, Default)]
 pub struct OutputConfig {
     verbosity: Verbosity,
-    /// Use ANSI color codes in output
-    use_color: bool,
+    /// Whether output carries ANSI color codes
+    color: ColorMode,
 }
 
 impl OutputConfig {
@@ -35,18 +37,22 @@ impl OutputConfig {
     /// Automatically detects color support based on terminal capabilities
     /// and environment variables.
     #[must_use]
-    pub fn from_cli(verbosity: Verbosity, no_color: bool) -> Self {
-        Self::from_cli_with_env(verbosity, no_color, |name| std::env::var(name).ok())
+    pub fn from_cli(verbosity: Verbosity, color: ColorChoice) -> Self {
+        Self::from_cli_with_env(verbosity, color, |name| std::env::var(name).ok())
     }
 
     fn from_cli_with_env(
         verbosity: Verbosity,
-        no_color: bool,
+        color: ColorChoice,
         env: impl Fn(&str) -> Option<String>,
     ) -> Self {
         Self {
             verbosity,
-            use_color: !no_color && Self::detect_color_support(env),
+            color: if color == ColorChoice::Auto && Self::detect_color_support(env) {
+                ColorMode::Ansi
+            } else {
+                ColorMode::Plain
+            },
         }
     }
 
@@ -79,8 +85,8 @@ impl OutputConfig {
     /// Sets color usage.
     #[cfg(test)]
     #[must_use]
-    pub const fn with_color(mut self, color: bool) -> Self {
-        self.use_color = color;
+    pub const fn with_color(mut self, color: ColorMode) -> Self {
+        self.color = color;
         self
     }
 
@@ -98,9 +104,16 @@ impl OutputConfig {
     }
 
     /// Returns whether color output is enabled.
+    #[cfg(any(test, feature = "colors"))]
     #[must_use]
     pub const fn use_color(&self) -> bool {
-        self.use_color
+        matches!(self.color, ColorMode::Ansi)
+    }
+
+    /// Returns how output is colored.
+    #[must_use]
+    pub const fn color(&self) -> ColorMode {
+        self.color
     }
 
     /// Returns whether timing information should be shown.
@@ -136,7 +149,7 @@ mod tests {
 
     #[test]
     fn test_from_cli_quiet() {
-        let config = OutputConfig::from_cli_with_env(Verbosity::Quiet, false, no_env);
+        let config = OutputConfig::from_cli_with_env(Verbosity::Quiet, ColorChoice::Auto, no_env);
         assert!(config.is_quiet());
         assert!(!config.is_verbose());
         assert!(!config.show_timing());
@@ -144,7 +157,7 @@ mod tests {
 
     #[test]
     fn test_from_cli_verbose() {
-        let config = OutputConfig::from_cli_with_env(Verbosity::Verbose, false, no_env);
+        let config = OutputConfig::from_cli_with_env(Verbosity::Verbose, ColorChoice::Auto, no_env);
         assert!(!config.is_quiet());
         assert!(config.is_verbose());
         assert!(config.show_timing());
@@ -152,7 +165,7 @@ mod tests {
 
     #[test]
     fn test_from_cli_no_color() {
-        let config = OutputConfig::from_cli_with_env(Verbosity::Normal, true, no_env);
+        let config = OutputConfig::from_cli_with_env(Verbosity::Normal, ColorChoice::Never, no_env);
         assert!(!config.use_color());
     }
 
@@ -172,7 +185,7 @@ mod tests {
 
     #[test]
     fn test_with_color() {
-        let config = OutputConfig::new().with_color(true);
+        let config = OutputConfig::new().with_color(ColorMode::Ansi);
         assert!(config.use_color());
     }
 
@@ -185,7 +198,24 @@ mod tests {
     #[test]
     fn test_from_cli_respects_no_color_env() {
         let env = |name: &str| (name == "NO_COLOR").then(|| "1".to_string());
-        let config = OutputConfig::from_cli_with_env(Verbosity::Normal, false, env);
+        let config = OutputConfig::from_cli_with_env(Verbosity::Normal, ColorChoice::Auto, env);
         assert!(!config.use_color());
+    }
+
+    #[test]
+    fn test_from_cli_color_mode() {
+        let mode =
+            |choice| OutputConfig::from_cli_with_env(Verbosity::Normal, choice, no_env).color();
+        let on_terminal =
+            cfg!(feature = "colors") && std::io::IsTerminal::is_terminal(&std::io::stderr());
+        let detected = if on_terminal {
+            ColorMode::Ansi
+        } else {
+            ColorMode::Plain
+        };
+        assert_eq!(mode(ColorChoice::Auto), detected);
+        assert_eq!(mode(ColorChoice::Never), ColorMode::Plain);
+        assert_eq!(ColorChoice::from_no_color_flag(true), ColorChoice::Never);
+        assert_eq!(ColorChoice::from_no_color_flag(false), ColorChoice::Auto);
     }
 }

@@ -71,7 +71,7 @@ fn severity(level: Severity) -> RuleSettings<NoOptions> {
 
 #[test]
 fn a_source_rule_reports_under_its_own_code_and_default_severity() {
-    let mut linter = Linter::new();
+    let mut linter = Linter::empty(LintConfig::default());
     linter
         .add_rule(Rule::Source(Box::new(Flags(code("my-rule")))))
         .unwrap();
@@ -174,7 +174,9 @@ fn every_built_in_rule_follows_its_configured_severity() {
 
 #[test]
 fn lint_directive_reports_under_its_own_code_and_default_severity() {
-    let diagnostics = Linter::new().lint("# fy: nope\na: 1\n").unwrap();
+    let diagnostics = Linter::empty(LintConfig::default())
+        .lint("# fy: nope\na: 1\n")
+        .unwrap();
     let directive: Vec<_> = diagnostics
         .iter()
         .filter(|d| d.code.as_str() == "lint-directive")

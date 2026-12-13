@@ -5,7 +5,7 @@ import fast_yaml
 
 def test_unicode_line_separators_are_escaped():
     assert fast_yaml.safe_dump("a\u0085b") == '"a\\x85b"\n'
-    assert fast_yaml.safe_dump({"k": "a b c"}) == 'k: "a\\u2028b\\u2029c"\n'
+    assert fast_yaml.safe_dump({"k": "a b c"}) == 'k: "a\\u2028b\\u2029c"\n'  # noqa: RUF001  # the raw separators are the input under test
     assert fast_yaml.safe_dump(["a\u0085b"], default_flow_style=True) == '["a\\x85b"]\n'
 
 

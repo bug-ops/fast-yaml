@@ -266,9 +266,9 @@ impl LintCommand {
         origin: &InputOrigin,
         verbose: bool,
     ) -> Result<ConfigFile> {
-        let path = match source {
-            ConfigSource::Disabled => return Ok(ConfigFile::default()),
-            ConfigSource::Explicit(path) => path,
+        match source {
+            ConfigSource::Disabled => Ok(ConfigFile::default()),
+            ConfigSource::Explicit(path) => Self::load_config_path(&path),
             ConfigSource::Discover => {
                 // Discovery starts from CWD (matches yamllint behavior)
                 let start_dir = std::env::current_dir().unwrap_or_else(|_| {
@@ -287,11 +287,24 @@ impl LintCommand {
                         DisplayPath::new(&discovered)
                     ));
                 }
-                discovered
+                let (file, refused) =
+                    Self::load_config_path(&discovered)?.restrict_to_default_limits();
+                for key in refused {
+                    error::stderr_line(format_args!(
+                        "warning: ignoring '{}' in discovered config file '{}': only --config or --{} can raise it above the default",
+                        key.as_str(),
+                        DisplayPath::new(&discovered),
+                        key.as_str(),
+                    ));
+                }
+                Ok(file)
             }
-        };
-        ConfigFile::load(&path)
-            .with_context(|| format!("failed to load config file '{}'", DisplayPath::new(&path)))
+        }
+    }
+
+    fn load_config_path(path: &Path) -> Result<ConfigFile> {
+        ConfigFile::load(path)
+            .with_context(|| format!("failed to load config file '{}'", DisplayPath::new(path)))
     }
 
     /// Returns whether the config file's `ignore` drops the file at `path`.
@@ -403,7 +416,7 @@ impl LintCommand {
         match self.format.output() {
             LintOutput::Text => {
                 let formatter =
-                    TextFormatter::new().with_color(Coloring::from(self.config.output.use_color()));
+                    TextFormatter::new().with_color(Coloring::from(self.config.output.color()));
                 self.write_findings(&formatter, findings)?;
             }
             LintOutput::Json => {
@@ -445,13 +458,14 @@ mod tests {
     use super::*;
     use crate::config::{OutputConfig, Verbosity};
     use crate::io::input::InputOrigin;
+    use fast_yaml_cli::color::ColorMode;
     use std::io::Write;
 
-    fn create_test_config(verbosity: Verbosity, use_color: bool) -> CommonConfig {
+    fn create_test_config(verbosity: Verbosity, color: ColorMode) -> CommonConfig {
         CommonConfig::new().with_output(
             OutputConfig::new()
                 .with_verbosity(verbosity)
-                .with_color(use_color),
+                .with_color(color),
         )
     }
 
@@ -492,7 +506,7 @@ mod tests {
     fn test_build_defaults_input_size_limit() {
         let input = stdin_input("a: 1");
         let cmd = build_no_config(
-            create_test_config(Verbosity::Quiet, false),
+            create_test_config(Verbosity::Quiet, ColorMode::Plain),
             None,
             LintFormat::Text,
             None,
@@ -507,7 +521,7 @@ mod tests {
             writeln!(f, "{text}").unwrap();
         }
         LintCommand::build(
-            create_test_config(Verbosity::Quiet, false),
+            create_test_config(Verbosity::Quiet, ColorMode::Plain),
             LintArgs {
                 config: config_text.map_or(ConfigSource::Disabled, |_| {
                     ConfigSource::Explicit(f.path().to_owned())
@@ -546,7 +560,7 @@ mod tests {
     #[test]
     fn test_lint_valid_yaml() {
         let input = stdin_input("name: test\nvalue: 123");
-        let config = create_test_config(Verbosity::Quiet, false);
+        let config = create_test_config(Verbosity::Quiet, ColorMode::Plain);
         let cmd = build_no_config(
             config,
             NonZeroUsize::new(120),
@@ -563,7 +577,7 @@ mod tests {
     fn test_lint_with_warnings() {
         let long = "name: this is a very very very very very very very very very very very very very very very very very very long line that exceeds the maximum";
         let input = stdin_input(long);
-        let config = create_test_config(Verbosity::Quiet, false);
+        let config = create_test_config(Verbosity::Quiet, ColorMode::Plain);
         let cmd = build_no_config(
             config,
             NonZeroUsize::new(80),
@@ -579,7 +593,7 @@ mod tests {
     #[test]
     fn test_lint_invalid_yaml() {
         let input = stdin_input("invalid: [unclosed");
-        let config = create_test_config(Verbosity::Quiet, false);
+        let config = create_test_config(Verbosity::Quiet, ColorMode::Plain);
         let cmd = build_no_config(
             config,
             NonZeroUsize::new(120),
@@ -594,7 +608,7 @@ mod tests {
     #[test]
     fn test_lint_quiet_mode() {
         let input = stdin_input("name: test");
-        let config = create_test_config(Verbosity::Quiet, false);
+        let config = create_test_config(Verbosity::Quiet, ColorMode::Plain);
         let cmd = build_no_config(
             config,
             NonZeroUsize::new(120),
@@ -610,7 +624,7 @@ mod tests {
     #[test]
     fn test_lint_json_format() {
         let input = stdin_input("name: test\nvalue: 123");
-        let config = create_test_config(Verbosity::Normal, false);
+        let config = create_test_config(Verbosity::Normal, ColorMode::Plain);
         let cmd = build_no_config(
             config,
             NonZeroUsize::new(120),
@@ -626,7 +640,7 @@ mod tests {
     #[test]
     fn test_lint_duplicate_keys_reported_by_default() {
         let input = stdin_input("key: value1\nkey: value2\nother: data");
-        let config = create_test_config(Verbosity::Normal, false);
+        let config = create_test_config(Verbosity::Normal, ColorMode::Plain);
         let cmd = build_no_config(
             config,
             NonZeroUsize::new(120),
@@ -642,7 +656,7 @@ mod tests {
     #[test]
     fn test_lint_duplicate_keys_allowed_when_flag_set() {
         let input = stdin_input("key: value1\nkey: value2\nother: data");
-        let config = create_test_config(Verbosity::Normal, false);
+        let config = create_test_config(Verbosity::Normal, ColorMode::Plain);
         let cmd = build_no_config(
             config,
             NonZeroUsize::new(120),
@@ -660,7 +674,7 @@ mod tests {
         let mut f = tempfile::NamedTempFile::new().unwrap();
         writeln!(f, "rules:\n  key-ordering:\n    enabled: false").unwrap();
         let input = stdin_input("b: 1\na: 2");
-        let config = create_test_config(Verbosity::Normal, false);
+        let config = create_test_config(Verbosity::Normal, ColorMode::Plain);
         let cmd = LintCommand::build(
             config,
             LintArgs {
@@ -684,7 +698,7 @@ mod tests {
 
     #[test]
     fn test_explicit_config_missing_file_returns_error() {
-        let config = create_test_config(Verbosity::Normal, false);
+        let config = create_test_config(Verbosity::Normal, ColorMode::Plain);
         let result = LintCommand::build(
             config,
             LintArgs {
@@ -709,7 +723,7 @@ mod tests {
         // Regression: config file line-length.max must reach the typed line-length options.
         let mut f = tempfile::NamedTempFile::new().unwrap();
         writeln!(f, "rules:\n  line-length:\n    max: 50").unwrap();
-        let config = create_test_config(Verbosity::Normal, false);
+        let config = create_test_config(Verbosity::Normal, ColorMode::Plain);
         let cmd = LintCommand::build(
             config,
             LintArgs {
@@ -740,7 +754,7 @@ mod tests {
         writeln!(f, "rules:\n  line-length:\n    max: 50").unwrap();
         let long_line = "name: a-sixty-character-line-that-exceeds-fifty-chars-limit!!";
         let input = stdin_input(long_line);
-        let config = create_test_config(Verbosity::Quiet, false);
+        let config = create_test_config(Verbosity::Quiet, ColorMode::Plain);
         let cmd = LintCommand::build(
             config,
             LintArgs {
@@ -767,7 +781,7 @@ mod tests {
     fn test_cli_overrides_config_file_max_line_length() {
         let mut f = tempfile::NamedTempFile::new().unwrap();
         writeln!(f, "rules:\n  line-length:\n    max: 50").unwrap();
-        let config = create_test_config(Verbosity::Normal, false);
+        let config = create_test_config(Verbosity::Normal, ColorMode::Plain);
         let cmd = LintCommand::build(
             config,
             LintArgs {
@@ -796,7 +810,7 @@ mod tests {
     fn test_allow_duplicate_keys_none_does_not_override() {
         let mut f = tempfile::NamedTempFile::new().unwrap();
         writeln!(f, "rules: {{}}").unwrap();
-        let config = create_test_config(Verbosity::Normal, false);
+        let config = create_test_config(Verbosity::Normal, ColorMode::Plain);
         let cmd = LintCommand::build(
             config,
             LintArgs {

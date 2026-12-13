@@ -3,10 +3,12 @@
  * `pnpm run build:test && pnpm run test:panic` (release builds do not enable it).
  */
 
+import { createRequire } from 'node:module';
 import { describe, expect, it } from 'vitest';
-import * as binding from '../index';
 
-const exports = binding as Record<string, unknown>;
+// The test hooks are not in the release loader's named exports, only on the binding object.
+const binding = createRequire(import.meta.url)('../index.js') as typeof import('../index');
+const exports = binding as unknown as Record<string, unknown>;
 const hasPanicExports =
   typeof exports.testPanic === 'function' && typeof exports.testPanicAsync === 'function';
 

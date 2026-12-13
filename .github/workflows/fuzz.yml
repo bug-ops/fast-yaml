@@ -37,7 +37,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [parse, format, lint, validate_differential]
+        # TODO(#821): add parse_parallel once parallel and sequential parsing agree
+        target: [parse, format, lint, validate_differential, format_options, lint_config, convert_json]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -52,6 +53,10 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: fuzz
+
+      # cargo-fuzz has no --locked for the target build, so a stale fuzz/Cargo.lock is rejected here
+      - name: Check fuzz lockfile is in sync
+        run: cargo metadata --manifest-path fuzz/Cargo.toml --locked --format-version 1 > /dev/null
 
       - name: Install cargo-fuzz
         run: cargo install cargo-fuzz --version 0.13.2 --locked

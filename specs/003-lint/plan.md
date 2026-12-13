@@ -104,7 +104,7 @@ Config file grammar: `extends`, `rules`, `ignore`, `ignore-from-file`, `yaml-fil
 
 | Surface | Entry points |
 |---------|--------------|
-| Rust | `Linter::with_all_rules()`, `with_config(LintConfig)`, `lint(&str)`, `add_rule(Rule)`; `ConfigFile::{discover, load, into_parts, merge_cli_overrides}`; `formatter::{TextFormatter, JsonFormatter, ReportFormat::render}`, `syntax_diagnostic`, `input_error_diagnostic` |
+| Rust | `Linter::default()`, `with_config(LintConfig)`, `empty(LintConfig)`, `lint(&str)`, `add_rule(Rule)`; `ConfigFile::{discover, load, into_parts, merge_cli_overrides}`; `formatter::{TextFormatter, JsonFormatter, ReportFormat::render}`, `syntax_diagnostic`, `input_error_diagnostic` |
 | CLI | `fy lint [PATHS] [--config F | --no-config] [--format text|json|github|sarif|parsable] [--max-line-length N] [--indent-size N] [--allow-duplicate-keys] [--max-diagnostics N] [--stdin-files] [--include/--exclude/--no-recursive/-j] [--max-input-bytes] [--max-scan-ahead] [--max-depth] [--max-alias-bytes]` |
 | Python / Node.js | `Linter`, `LintConfig`, `lint`; Python also `format_diagnostics` (text, json only); rule inputs typed in `rule_input.rs` |
 
@@ -146,7 +146,7 @@ Linear passes only; one guarded loader pass per lint, shared by every rule (`cli
 
 | Risk | Impact | Probability | Mitigation |
 |------|--------|-------------|------------|
-| Text-scan rules diverge from yamllint (spec D-9, D-19, D-21) | med | high | Move to event-based checks rule by rule; parity tests |
+| Text-scan rules diverge from yamllint (spec D-21) | med | high | Move to event-based checks rule by rule; parity tests |
 | Diagnostic volume inflates lint memory (spec D-18) | med | med | Cap or lazily render context per line; extend `lint_memory.rs` |
 | Changing defaults breaks users' CI | high | med | Ask-first boundary; CHANGELOG as breaking change before 1.0 |
 | Inconsistent exit-code contract (D-1) | high | med | Decide table once in [[006-cli-contract/spec]], add one integration test per code |
