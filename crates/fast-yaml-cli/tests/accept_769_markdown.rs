@@ -330,7 +330,7 @@ fn discovery_adds_markdown_files_only_with_the_flag() {
         with.contains("a.md:3:1") && with.contains("b.markdown:3:1"),
         "{with}"
     );
-    let excluded = run(&["--markdown", "--exclude", "a.md"]);
+    let excluded = run(&["--markdown", "--exclude", "**/a.md"]);
     assert!(
         !excluded.contains("a.md:") && excluded.contains("b.markdown:"),
         "{excluded}"
