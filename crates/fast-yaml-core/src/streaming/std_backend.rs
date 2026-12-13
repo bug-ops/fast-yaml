@@ -5,9 +5,9 @@
 
 use std::fmt::Write as FmtWrite;
 
-use super::Context;
 use super::formatter::StreamingFormatter;
 use super::traits::{AnchorStoreOps, ContextStackOps, FormatterBackend};
+use super::{Context, Formatted};
 use crate::emitter::EmitterConfig;
 use crate::error::EmitResult;
 use crate::input::NormalizedInput;
@@ -16,12 +16,12 @@ use crate::input::NormalizedInput;
 ///
 /// Uses `Vec<Context>` for context stack and `Vec<String>` for anchor storage.
 /// This is the default allocation strategy with no special feature requirements.
-pub(super) struct StdBackend {
+pub(super) struct StdBackend<const WEAVES: bool = true> {
     context_stack: Vec<Context>,
     anchor_names: Vec<String>,
 }
 
-impl StdBackend {
+impl<const WEAVES: bool> StdBackend<WEAVES> {
     /// Creates a new standard backend with pre-allocated capacity.
     ///
     /// # Arguments
@@ -93,9 +93,11 @@ impl AnchorStoreOps for Vec<String> {
 }
 
 // Implementation of FormatterBackend for StdBackend
-impl FormatterBackend for StdBackend {
+impl<const WEAVES: bool> FormatterBackend for StdBackend<WEAVES> {
     type ContextStack = Vec<Context>;
     type AnchorStore = Vec<String>;
+
+    const WEAVES: bool = WEAVES;
 
     #[inline]
     fn context_stack(&self) -> &Self::ContextStack {
@@ -151,6 +153,13 @@ pub fn format_normalized(
     input: &NormalizedInput<'_>,
     config: &EmitterConfig,
 ) -> EmitResult<String> {
+    super::settle(input.as_str(), |text| {
+        format_pass(&NormalizedInput::new(text)?, config)
+    })
+}
+
+/// One formatting pass over `input`.
+fn format_pass(input: &NormalizedInput<'_>, config: &EmitterConfig) -> EmitResult<Formatted> {
     let parser = input.scanner(config.parse_limits.max_scan_ahead);
     let input = input.as_str();
 
@@ -163,7 +172,7 @@ pub fn format_normalized(
     // Pre-allocate for a reasonable number of anchors (~4 anchors per KB)
     let anchor_capacity = input.len().min(1024) / 256;
 
-    let backend = StdBackend::new(context_capacity, anchor_capacity.max(1));
+    let backend = StdBackend::<true>::new(context_capacity, anchor_capacity.max(1));
     let mut formatter = StreamingFormatter::new(config, output_capacity, backend, input);
 
     let mut guard = super::format_guard(config.parse_limits);
@@ -177,7 +186,7 @@ pub fn format_normalized(
         formatter.format_event(event, span)?;
     }
 
-    Ok(formatter.finish())
+    formatter.finish()
 }
 
 #[cfg(test)]
@@ -186,7 +195,7 @@ mod tests {
 
     #[test]
     fn test_std_backend_creation() {
-        let backend = StdBackend::new(16, 4);
+        let backend = StdBackend::<true>::new(16, 4);
         assert_eq!(backend.context_stack.len(), 1);
         assert_eq!(backend.context_stack[0], Context::Root);
         assert_eq!(backend.anchor_names.len(), 0);
@@ -254,7 +263,7 @@ mod tests {
 
     #[test]
     fn test_formatter_backend_accessors() {
-        let mut backend = StdBackend::new(16, 4);
+        let mut backend = StdBackend::<true>::new(16, 4);
 
         // Test context_stack accessors
         assert_eq!(backend.context_stack().len(), 1);

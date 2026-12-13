@@ -6,7 +6,7 @@
 
 A fast YAML 1.2.2 parser and linter for Python, powered by Rust.
 
-**Important:** Requires Python 3.10 or later.
+**Important:** Requires Python 3.11 or later. Free-threaded CPython 3.14t has its own wheels for Linux and macOS, and importing the module there does not re-enable the GIL.
 
 ## Installation
 
@@ -26,6 +26,16 @@ print(data)  # {'name': 'test', 'value': 123}
 # Dump YAML
 yaml_str = fast_yaml.safe_dump({"name": "test", "value": 123})
 print(yaml_str)  # name: test\nvalue: 123\n
+```
+
+Loaders are typed to return `fast_yaml.YamlValue` (the recursive union of `None`, `bool`, `int`, `float`, `str`, `list`, `dict` and `set`) instead of `Any`, so a type checker asks you to narrow the result before you use it:
+
+```python
+from fast_yaml import YamlValue, safe_load
+
+data: YamlValue = safe_load("name: test")
+if isinstance(data, dict):
+    print(data["name"])  # test
 ```
 
 ## Large Integers
@@ -68,6 +78,14 @@ The alias budget is per stream, so parallel and batch runs can use up to workers
 ## Dumping
 
 `safe_dump` and `dump` raise `TypeError` for `bytes`, `bytearray` and `memoryview` instead of writing a list of integers, and `ValueError` when two mapping keys are the same YAML key (such as two `.nan` keys) instead of keeping one.
+
+Cyclic data is dumped with anchors and aliases (the loaders reject recursive aliases, so this output cannot be loaded back):
+
+```python
+items = [1]
+items.append(items)
+fast_yaml.safe_dump(items)  # '&anchor1\n- 1\n- *anchor1\n'
+```
 
 ## Sets
 
@@ -127,6 +145,19 @@ keeps the default 80 and an omitted `indent_size` leaves the width `consistent` 
 without a config (a `rules` patch can replace both); `max_line_length=None` (or
 `{"line-length": {"max": None}}`) removes the line length limit.
 
+A lint reports at most 10,000 diagnostics, then one `diagnostic-limit` summary; set `max_diagnostics` to change the cap. A source that needs more than 16 Mi lint units (one per line and parser event, two per comment) is rejected.
+
+```python
+config = lint.LintConfig(max_diagnostics=2)
+for d in lint.lint("a: 1\na: 2\na: 3\na: 4\n", config):
+    print(d.code)
+# duplicate-key
+# duplicate-key
+# diagnostic-limit
+```
+
+The `rules` argument is typed (`fast_yaml.lint.RulesConfig`, `RuleName`, `SeverityName`).
+
 ## Batch Processing
 
 Process multiple YAML files in parallel:
@@ -166,11 +197,13 @@ result = batch.format_files_in_place(["config.yaml"])
 print(f"Changed {result.changed} files")
 ```
 
+Formatting keeps comments, collapses runs of blank lines to one and copies an entry below `# fy: format-ignore` verbatim.
+
 `format_files_in_place` does not overwrite what it could damage. These files are reported as errors and left unchanged unless a keyword argument allows them:
 
 | Argument | Default | Other value | Applies to |
 |----------|---------|-------------|------------|
-| `comments` | `"reject"` | `"strip"` | Files with comments, which formatting drops |
+| `comments` | `"keep"` | `"strip"` | Comments: kept (a comment with no place in the output fails the file) or dropped |
 | `follow_symlinks` | `False` | `True` | Paths that are symlinks; symlinked parent directories are followed |
 | `hard_links` | `"refuse"` | `"write"` | Files with several hard links (detected on Unix only) |
 
@@ -179,6 +212,17 @@ Read-only files are always refused.
 ```python
 result = batch.format_files_in_place(["config.yaml"], comments="strip")
 ```
+
+`base_dir` confines writing to one directory. A path with `..`, outside it or behind a symlinked directory below it fails; a followed symlink must resolve inside it. Use it for paths you did not choose yourself:
+
+```python
+result = batch.format_files_in_place(["project/a.yaml", "other.yaml"], base_dir="project")
+for path, error in result.errors():
+    print(error.message)
+# failed to read 'other.yaml': path is outside the base directory
+```
+
+The checks are stat-based, so a concurrent directory swap is not stopped, and `hard_links="write"` rewrites a file that other names, possibly outside the directory, share. Relative paths are resolved against the current directory.
 
 ### BatchConfig Options
 

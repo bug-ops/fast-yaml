@@ -125,7 +125,7 @@ fn format_in_place_rewrites_valid_merge_keys() {
             HardLinkPolicy::WriteInPlace,
         )],
         &EmitterConfig::new(),
-        CommentPolicy::Reject,
+        CommentPolicy::Keep,
     );
 
     assert_eq!(result.failed(), 0, "{:?}", result.errors());
@@ -148,7 +148,7 @@ fn format_in_place_rejects_invalid_merge_and_keeps_the_file() {
             HardLinkPolicy::WriteInPlace,
         )],
         &EmitterConfig::new(),
-        CommentPolicy::Reject,
+        CommentPolicy::Keep,
     );
 
     assert_eq!(result.failed(), 1);

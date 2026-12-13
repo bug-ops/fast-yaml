@@ -18,24 +18,24 @@ related:
 # Feature: Format
 
 > [!info] Metadata
-> **Product version**: fast-yaml v0.8.0 (release/v0.8.0), reverse-specified from v0.6.6 (e5e6cfb) at v0.7.0 and kept in sync through #713. **Surfaces**: `fy format`, `fast_yaml_core::Emitter::format*`, `streaming::format_streaming*`, bindings' format APIs.
+> **Product version**: fast-yaml v0.8.0 (release/v0.8.0), reverse-specified from v0.6.6 (e5e6cfb) at v0.7.0 and kept in sync through #713 and the #821/#792/#822/#374/#764/#768/#789/#771/#805/#804/#765/#766/#767/#826/#786/#785 batch (and #831). **Surfaces**: `fy format`, `fast_yaml_core::Emitter::format*`, `streaming::format_streaming*`, bindings' format APIs.
 > **Method**: requirements reverse-specified from code and confirmed by real `fy` runs.
 
 ## 1. Purpose and value
 
 Turn any valid YAML 1.2.2 stream into one canonical block-style layout so that diffs are small, output is deterministic, and the result is semantically identical to the input. The formatter works on the parser event stream (not on a loaded `Value`), so it keeps what `Value` would lose: scalar spelling (`yes`, `0x1F`, `~`), anchors, aliases, tags, duplicate keys, directives and document boundaries.
 
-It deliberately does not preserve comments, blank lines, flow style or multi-line scalar layout. Because that loses information, `fy format` refuses to touch a file that has comments unless the user opts in.
+It keeps comments by default and collapses each run of blank lines to one (see [[012-comment-preservation/spec]]). It does not preserve flow style or multi-line scalar layout. A comment that has no place in the output fails the file; no comment is dropped unless the user passes `--strip-comments`.
 
 ### Goal
 After `fy format`, the document parses to the same data as before, formatting the output again changes nothing, and no comment is ever lost without an explicit opt-in.
 
 ### Non-goals
-- Preserving comments, blank lines, or flow style (`{a: 1}` becomes block).
+- Preserving flow style (`{a: 1}` becomes block) except in `format-ignore` entries.
 - Wrapping or folding long lines (the `--width` option was removed, #639; output never wraps).
-- Style options beyond indent (no quote-style, key sorting, or `---` forcing flags on the CLI).
-- Linting or fixing semantic problems (see lint spec).
-- Choosing between JSON/YAML output: `fy format` always emits YAML (the former `-f/--format` flag is removed).
+- Style options beyond indent on the command line (quote style and blank lines are config keys, FR-026; no key sorting).
+- Linting or fixing semantic problems (see [[003-lint/spec]] and [[013-lint-autofix/spec]]).
+- Choosing between JSON/YAML output: `fy format` always emits YAML.
 
 ## 2. User stories
 
@@ -64,20 +64,21 @@ THEN  stdout is
 AND   the exit code is 0 and a.yaml is unchanged
 ```
 
-### US-002 (P1): Never silently drop comments
-AS A maintainer I WANT formatting to fail when comments would be lost SO THAT I do not erase documentation by accident.
+### US-002 (P1): Keep comments
+AS A maintainer I WANT comments to survive formatting SO THAT I do not erase documentation.
 
 ```
 GIVEN c.yaml = "# top\na: 1 # trail\n"
 WHEN  I run `fy format c.yaml`
-THEN  stderr is "error: file contains YAML comments that formatting would strip; use --strip-comments to allow this"
-AND   exit code is 1 and nothing is written
+THEN  stdout is "# top\na: 1 # trail\n" and exit code is 0
 
 WHEN  I run `fy format --strip-comments c.yaml`
 THEN  stdout is "a: 1\n" and exit code is 0
-```
 
-The same guard applies to `-i`: `fy format -i c.yaml` fails with the same message and leaves the file byte-identical.
+GIVEN a comment that cannot be placed (for example inside a collection used as a mapping key)
+WHEN  I run `fy format -i` on the file
+THEN  stderr reports "cannot preserve the comment at ..." , exit code is 1 and the file is byte-identical
+```
 
 ### US-003 (P1): Format in place, many files
 AS A developer I WANT `fy format -i dir/ other.yaml` to rewrite files in parallel SO THAT a whole repository is normalized with one command.
@@ -87,7 +88,7 @@ GIVEN dir/x.yaml = "a:   1\n" and dir/y.yml = "b:  2\n"
 WHEN  I run `fy format -i dir`
 THEN  both files are rewritten, stdout ends with "Completed: 2 files ..." and "  2 formatted", exit code 0
 
-GIVEN a path list where one file contains comments
+GIVEN a path list where one file has a comment that cannot be placed
 WHEN  I run `fy format -i dir c.yaml`
 THEN  the other files are processed, the summary shows "1 failed", the failure names c.yaml, exit code 1
 ```
@@ -146,7 +147,7 @@ THEN  stderr shows "YAML resource limit exceeded at line 4, column 9: nesting de
 | FR-001 | WHEN input is valid YAML THE SYSTEM SHALL write block-style YAML that parses to the same data (same scalars as strings, same anchors/aliases/tags, same document count). | MUST |
 | FR-002 | WHEN the output is formatted again THE SYSTEM SHALL return it byte-for-byte unchanged (idempotency). | MUST |
 | FR-003 | THE SYSTEM SHALL indent each nesting level by `--indent` spaces (1..=9, default 2); the `- ` dash width is independent of indent. | MUST |
-| FR-004 | WHEN the input contains a comment (outside quoted/block scalars, keys, anchors, tags) and `--strip-comments` is absent THE SYSTEM SHALL fail with the comment error and exit 1 without writing; WITH the flag it SHALL drop all comments. | MUST |
+| FR-004 | WHEN the input contains a comment THE SYSTEM SHALL write it back ([[012-comment-preservation/spec]]); WHEN it cannot be placed THE SYSTEM SHALL fail the file with `cannot preserve the comment at <position>: <reason>` without writing; WITH `--strip-comments` it SHALL drop all comments. | MUST |
 | FR-005 | WHEN a scalar is written THE SYSTEM SHALL keep its source spelling and quoting (`yes`, `0x1F`, `01`, `1e3`, `.inf`, `~`, `'plain'`, `"it's"`, `"007"`). | MUST |
 | FR-006 | WHEN a value is omitted (`a:`) or a document is empty THE SYSTEM SHALL write `null`; an explicit `~` or `null` keeps its spelling. | MUST |
 | FR-007 | WHEN the input has several documents THE SYSTEM SHALL separate them with `---`, keep `%YAML`/`%TAG` directives (including a `%TAG` prefix that starts with `#`, #636) and a leading `---` that follows a directive, and drop the trailing `...`. Reserved directives (any other `%NAME`) are kept in order with trailing blanks and a trailing comment cut, and the output is idempotent. | MUST |
@@ -167,19 +168,21 @@ THEN  stderr shows "YAML resource limit exceeded at line 4, column 9: nesting de
 | FR-022 | WHEN the input is empty THE SYSTEM SHALL succeed with empty output. | SHOULD |
 | FR-023 | WHEN a BOM appears inside a document outside a quoted scalar THE SYSTEM SHALL fail with `a byte order mark must not appear inside a document` and a position (`saphyr-parser` 0.3.3, #713); a BOM inside a quoted scalar is written escaped as `\uFEFF`. | MUST |
 | FR-024 | WHEN a block scalar header is followed by end of input THE SYSTEM SHALL treat its value as the empty string and write it as `|-` (`a: |` becomes `a: |-`; `saphyr-parser` 0.3.3). | SHOULD |
+| FR-025 | WHEN blank lines separate nodes THE SYSTEM SHALL write at most one per run by default; the `format.blank-lines` config key (`0`, `1`, `preserve`) changes this ([[012-comment-preservation/spec]]). | MUST |
+| FR-026 | WHEN `fy format` runs THE SYSTEM SHALL read the `format:` section of the config file (`--config FILE`, `--no-config`, or discovery from the working directory, as `fy lint` does); a config file that fails to load SHALL fail the command with exit 1, also when it is discovered and has no `format:` section. Bare `fy` (no subcommand) formats with the default style. Feature `linter` only. | MUST |
 
 ## 4. Key entities and types
 
 | Type | Role |
 |------|------|
-| `EmitterConfig` | Options for emit and format: `indent: Indent`, `explicit_start`, `layout: Layout` (`Block` default, `Flow`; set with `with_layout`), `multiline_strings`, `max_emit_depth: MaxDepth`, `parse_limits: ParseLimits`. The format pipeline reads only `indent`, `explicit_start` and `parse_limits`. |
+| `EmitterConfig` | Options for emit and format: `indent: Indent`, `explicit_start`, `layout: Layout` (`Block` default, `Flow`; set with `with_layout`), `multiline_strings`, `max_emit_depth: MaxDepth`, `parse_limits: ParseLimits`. The format pipeline reads only `indent`, `explicit_start`, `parse_limits`, `comments` and `style`. |
 | `Indent` (1..=9) | Range-checked newtype (`LimitRangeError` on violation). |
 | `Emitter::format*` / `streaming::format_streaming*` | Text to text formatter over parser events (std and optional arena backend). |
-| `CommentScanner`, `has_comments*`, `find_comments` | Detect comments during/after parsing using byte ranges. |
+| `CommentPolicy` (`fast-yaml-core`) | `Keep` (default) or `Strip`; `FormatStyle { quote: QuoteStyle, blank_lines: BlankLines }` is the configurable layout. |
 | `NormalizedInput` | Input after BOM/encoding normalization shared by parse, format, and comment scan. |
-| `CommentPolicy` (`fast-yaml-parallel`) | Refuse vs strip decision used by batch formatting. |
+| `UnsupportedCommentKind` | Why a comment cannot be kept: `ExplicitKey`, `LongKey`, `FormatIgnore`, `Unplaced` (`EmitError::UnsupportedComment`). |
 | `EditIntent` (`Preview`, `InPlace`, `Print`), `WriteMode`, `FormatStatus` | CLI-side resolution of what to do with the result. |
-| `EmitError` | `Parse(ParseError)` for limits and syntax, plus emit-only variants (`ComplexFlowKey`, `SetAsKey`, `DepthLimitExceeded`). |
+| `EmitError` | `Parse(ParseError)` for limits and syntax, `UnsupportedComment { position, kind }`, plus emit-only variants (`ComplexFlowKey`, `SetAsKey`, `DepthLimitExceeded`). |
 
 ## 5. Edge cases and error handling
 
@@ -194,8 +197,8 @@ THEN  stderr shows "YAML resource limit exceeded at line 4, column 9: nesting de
 | `%YAML 1.2\n---\na: 1` | directive and `---` retained |
 | `a: *x` (unknown anchor) | `found unknown anchor at line 1, column 4`, exit 1 |
 | `a: [1` | `while parsing a flow sequence, expected ',' or ']'`, exit 1 |
-| Comment inside a quoted scalar or `#` in a key/anchor/tag | not a comment; no guard error |
-| Comment plus syntax error in the same file | the format error is reported, not the comment error |
+| Comment inside a quoted scalar or `#` in a key/anchor/tag | not a comment; kept as text |
+| Comment plus syntax error in the same file | the syntax error is reported |
 | Missing path / glob with no match / explicit non-YAML file | `error: path does not exist: '...'`, exit 1 |
 | Implicit key longer than 1024 chars | parser error (YAML 1.2 limit), not a formatter bug |
 | `--indent 0|10`, `--max-depth 513` | usage error, exit 2 |
@@ -214,9 +217,9 @@ THEN  stderr shows "YAML resource limit exceeded at line 4, column 9: nesting de
 
 | ID | Metric | Target |
 |----|--------|--------|
-| SC-001 | Idempotency on `tests/fixtures/yaml-spec` and `tests/fixtures/linter` (42 files, `--strip-comments`) | 100% byte-stable on second pass |
+| SC-001 | Idempotency on `tests/fixtures/yaml-spec` and `tests/fixtures/linter`, comments kept and stripped | 100% byte-stable on second pass |
 | SC-002 | Data equivalence: `fy convert json` of input equals that of output | 100% on the fixture set and fuzz/proptest corpus |
-| SC-003 | Comment safety: files with comments formatted without `--strip-comments` | 0 files modified, exit 1 |
+| SC-003 | Comment safety: comments of the input present in the output, or the file untouched and exit 1 | 100% (`tests/format_comments.rs`) |
 | SC-004 | Core test suite (`cargo nextest run -p fast-yaml-core --all-features`) | green (772 tests at v0.7.0) |
 | SC-005 | Fuzz target `fuzz/fuzz_targets/format.rs` | no panic, no non-idempotent output |
 
@@ -229,11 +232,11 @@ THEN  stderr shows "YAML resource limit exceeded at line 4, column 9: nesting de
 ### Ask first
 - Adding a formatter option (quoting, wrapping, sorting) or changing a default.
 - Changing which `EmitterConfig` fields the format pipeline honors.
-- Making the formatter preserve comments or flow style.
+- Making the formatter preserve flow style, or changing where comments are placed.
 
 ### Never
 - Weaken the `Indent` newtype into a plain integer.
-- Make comment stripping the silent default.
+- Make comment stripping the default or drop a comment silently.
 - Write to a file before the whole result is computed and verified.
 
 ## 9. Open questions / Known deviations
@@ -241,11 +244,11 @@ THEN  stderr shows "YAML resource limit exceeded at line 4, column 9: nesting de
 | # | Item | Status |
 |---|------|--------|
 | 2 | `fy format -v` prints nothing extra although README says it lists each file. (GAP-CLI-004) | [NEEDS CLARIFICATION: implement or drop from docs] |
-| 3 | Format re-parses the input a second time to find comments; with a file that is both commented and invalid/over-limit the format error wins. (GAP-CORE-EMIT-010) | accepted; use `CommentScanner` in the single pass |
+| 3 | When the input holds comments or a `format-ignore` entry was written, the output is re-parsed and compared with the source; some shapes are formatted again until stable (at most three passes). Cost is about 18-24% on comment- and blank-line-heavy input. | accept ([[012-comment-preservation/spec]]) |
 | 4 | BOM asymmetry: `Emitter::format*` and `fy format` keep the BOM; `streaming::format_streaming*` drop it. (GAP-CORE-EMIT-009) | [NEEDS CLARIFICATION: converge on one behavior] |
-| 5 | Silent normalizations not mentioned in help/README: blank lines dropped, multi-line plain/quoted scalars folded into one double-quoted line, flow to block. (GAP-CORE-EMIT-016) | document in `fy format --help` |
+| 5 | Normalizations not mentioned in help: multi-line plain/quoted scalars folded into one double-quoted line, flow to block. (GAP-CORE-EMIT-016) | document in `fy format --help` |
 | 6 | Resolved by `saphyr-parser` 0.4 (#744): `a:\t1` (tab after mapping colon) is accepted and formats as `a: 1` ([[001-parse-validate/spec]] FR-054). (GAP-CORE-EMIT-007) | closed |
-| 7 | Bindings' file formatters strip comments silently, unlike the CLI. (GAP-NODE-011, GAP-PY-014, X-10) | [NEEDS CLARIFICATION: mirror `CommentPolicy`]. See Python/Node specs **Proposed:** mirror the CLI policy now (refuse unless explicitly allowed); preserve comments long term. |
+| 7 | Resolved by #764: the bindings' file formatters keep comments by default ([[007-python-api/spec]], [[008-nodejs-api/spec]]). | closed |
 | 8 | Resolved: `-i` with `-o` is a clap conflict (exit 2). (GAP-CLI-007) | closed |
 | 9 | Default depth differs: emit 512, format/parse 256. (GAP-CORE-EMIT-004) | [NEEDS CLARIFICATION: converge or document] |
 | 10 | Reserved directives (resolved by #592): `%FOO bar` before `---` is kept (`%ÄÖÜ x`, BOM, CRLF, stdin and multi-document streams included); a bare `%` is a syntax error. `%YAML` and `%TAG` are kept too (the parser emits no directive events, so the formatter re-reads them from the source). | closed |

@@ -75,6 +75,10 @@ pub(super) trait FormatterBackend {
     /// Anchor storage type (Vec-like)
     type AnchorStore: AnchorStoreOps;
 
+    /// Whether source comments and blank lines can be written back. `false` removes that code
+    /// from the formatter at compile time, for events that have no source text.
+    const WEAVES: bool = true;
+
     /// Returns an immutable reference to the context stack.
     fn context_stack(&self) -> &Self::ContextStack;
 

@@ -6,7 +6,7 @@
 use crate::conversion::js_to_yaml;
 use crate::limits::{Removal, reject_removed_option};
 use crate::options::emitter_indent;
-use fast_yaml_core::{DumpBudget, Layout, MaxOutputBytes};
+use fast_yaml_core::{DumpBudget, DumpDocument, DumpError, Layout, MaxOutputBytes};
 use napi::{Env, Result as NapiResult, bindgen_prelude::*};
 use napi_derive::napi;
 
@@ -133,11 +133,11 @@ pub fn safe_dump(
 
 fn dump_one(env: Env, data: Unknown, opts: &DumpOptions) -> napi::Result<String> {
     let mut budget = DumpBudget::default();
-    let mut yaml = js_to_yaml(env, data, &mut budget)?;
+    let mut document = js_to_yaml(env, data, &mut budget)?;
     if opts.sort_keys.unwrap_or(false) {
-        yaml.sort_keys();
+        document.sort_keys();
     }
-    let output = fast_yaml_core::Emitter::emit_str_with_config(&yaml, &emitter_config(opts)?)
+    let output = fast_yaml_core::Emitter::emit_document_str(&document, &emitter_config(opts)?)
         .map_err(emit_error)?;
     check_output_size(output)
 }
@@ -190,19 +190,19 @@ fn dump_many(env: Env, documents: Array, opts: &DumpOptions) -> napi::Result<Str
     // first document is the free root, as in `safeDump`.
     budget
         .charge_nodes(count.saturating_sub(1) as usize)
-        .map_err(|kind| napi::Error::from_reason(format!("cannot serialize to YAML: {kind}")))?;
-    let mut yamls = Vec::with_capacity(count as usize);
+        .map_err(|kind| napi::Error::from_reason(DumpError::Limit(kind).to_string()))?;
+    let mut converted: Vec<DumpDocument> = Vec::with_capacity(count as usize);
     for index in 0..count {
         let doc: Unknown = documents.get(index)?.ok_or_else(|| {
             napi::Error::from_reason("internal error: document index out of range")
         })?;
-        let mut yaml = js_to_yaml(env, doc, &mut budget)?;
+        let mut document = js_to_yaml(env, doc, &mut budget)?;
         if opts.sort_keys.unwrap_or(false) {
-            yaml.sort_keys();
+            document.sort_keys();
         }
-        yamls.push(yaml);
+        converted.push(document);
     }
-    let output = fast_yaml_core::Emitter::emit_all_with_config(&yamls, &emitter_config(opts)?)
+    let output = fast_yaml_core::Emitter::emit_documents_str(&converted, &emitter_config(opts)?)
         .map_err(emit_error)?;
     check_output_size(output)
 }

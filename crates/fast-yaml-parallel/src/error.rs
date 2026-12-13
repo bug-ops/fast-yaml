@@ -66,18 +66,6 @@ pub enum Error {
         path: PathBuf,
     },
 
-    /// Formatting would silently drop YAML comments and the caller did not allow it.
-    #[error("file contains YAML comments that formatting would strip")]
-    CommentsWouldBeStripped,
-
-    /// Scanning the input for comments failed.
-    #[error("failed to scan for comments: {source}")]
-    CommentScan {
-        /// The underlying parse error from fast-yaml-core.
-        #[source]
-        source: CoreParseError,
-    },
-
     /// Failed to write file.
     #[error("failed to write '{}': {source}", DisplayPath::new(.path))]
     Write {
@@ -119,7 +107,7 @@ pub enum ErrorKind {
     Format,
     /// The file holds no YAML document.
     EmptyDocument,
-    /// Formatting would drop comments and the caller did not allow it.
+    /// A comment has no place in the formatted output, so formatting would lose it.
     Comments,
     /// Writing the file failed.
     Write,
@@ -135,7 +123,8 @@ impl Error {
     /// ```
     /// use fast_yaml_parallel::{Error, ErrorKind};
     ///
-    /// assert_eq!(Error::CommentsWouldBeStripped.kind(), ErrorKind::Comments);
+    /// let error = Error::EmptyDocument { path: "a.yaml".into() };
+    /// assert_eq!(error.kind(), ErrorKind::EmptyDocument);
     /// ```
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
@@ -145,11 +134,6 @@ impl Error {
             Self::Decode { .. } => ErrorKind::Decode,
             Self::Format { source, .. } => emit_kind(source),
             Self::EmptyDocument { .. } => ErrorKind::EmptyDocument,
-            Self::CommentsWouldBeStripped => ErrorKind::Comments,
-            Self::CommentScan { source } => match parse_kind(source) {
-                ErrorKind::Limit => ErrorKind::Limit,
-                _ => ErrorKind::Comments,
-            },
             Self::Write { .. } => ErrorKind::Write,
             Self::InputTooLarge(_) => ErrorKind::Limit,
             Self::ThreadPool(_) => ErrorKind::ThreadPool,
@@ -164,6 +148,7 @@ const fn emit_kind(error: &fast_yaml_core::EmitError) -> ErrorKind {
         EmitError::DepthLimitExceeded { .. }
         | EmitError::AnchorLimitExceeded { .. }
         | EmitError::TagLimitExceeded { .. } => ErrorKind::Limit,
+        EmitError::UnsupportedComment { .. } => ErrorKind::Comments,
         _ => ErrorKind::Format,
     }
 }
@@ -199,11 +184,6 @@ mod tests {
             .kind(),
             ErrorKind::Limit
         );
-        assert_eq!(
-            Error::CommentScan { source: limit() }.kind(),
-            ErrorKind::Limit
-        );
-        assert_eq!(Error::CommentsWouldBeStripped.kind(), ErrorKind::Comments);
         let format = |source| Error::Format {
             path: "f".into(),
             source,

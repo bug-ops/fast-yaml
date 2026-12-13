@@ -6,8 +6,8 @@ use std::fmt::Write as _;
 use fast_yaml_linter::config::{CustomRuleCode, NoOptions, RuleName, RuleSettings};
 use fast_yaml_linter::rules::{DocumentRule, LintDocument, LintRule, Rule, RuleId, SourceRule};
 use fast_yaml_linter::{
-    ConfigFile, Excerpt, Finding, LintConfig, LintContext, Linter, Location, OneBased, Severity,
-    Span,
+    ConfigFile, DiagnosticSink, Excerpt, Finding, LintConfig, LintContext, Linter, Location,
+    OneBased, Severity, Span,
 };
 
 struct Flags(CustomRuleCode);
@@ -22,8 +22,13 @@ impl LintRule for Flags {
 }
 
 impl SourceRule for Flags {
-    fn check(&self, context: &LintContext, _config: &LintConfig) -> Vec<Finding> {
-        vec![Finding::new("flagged", line_span(context, OneBased::FIRST))]
+    fn check_into(
+        &self,
+        context: &LintContext,
+        _config: &LintConfig,
+        sink: &mut DiagnosticSink<'_>,
+    ) {
+        sink.push(Finding::new("flagged", line_span(context, OneBased::FIRST)));
     }
 }
 
@@ -39,14 +44,15 @@ impl LintRule for FlagsDocuments {
 }
 
 impl DocumentRule for FlagsDocuments {
-    fn check(
+    fn check_into(
         &self,
         context: &LintContext,
         document: LintDocument<'_>,
         _config: &LintConfig,
-    ) -> Vec<Finding> {
+        sink: &mut DiagnosticSink<'_>,
+    ) {
         let span = line_span(context, document.first_line);
-        vec![Finding::new("document", span).without_excerpt()]
+        sink.push(Finding::new("document", span).without_excerpt());
     }
 }
 

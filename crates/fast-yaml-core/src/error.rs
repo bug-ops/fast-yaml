@@ -397,6 +397,35 @@ pub enum EmitError {
         /// Maximum bytes of expanded tag prefixes per stream.
         limit: MaxTagBytes,
     },
+
+    /// A comment cannot be written back, so formatting would lose it.
+    #[error("cannot preserve the comment at {position}: {kind}")]
+    UnsupportedComment {
+        /// Where the comment starts.
+        position: SourcePosition,
+        /// Why it cannot be preserved.
+        kind: UnsupportedCommentKind,
+    },
+}
+
+/// Why a comment cannot be preserved by formatting.
+#[derive(Error, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnsupportedCommentKind {
+    /// The comment lies inside an explicit `?` key.
+    #[error("it is inside an explicit key")]
+    ExplicitKey,
+
+    /// The comment lies inside a key too long to be written as an implicit key.
+    #[error("it is inside a key longer than 1024 characters")]
+    LongKey,
+
+    /// A `format-ignore` entry cannot be copied verbatim without changing the data.
+    #[error("the entry after `format-ignore` cannot be kept verbatim")]
+    FormatIgnore,
+
+    /// The formatter wrote a different number of comments than the input holds.
+    #[error("the formatter could not place it")]
+    Unplaced,
 }
 
 /// Text of the scanner's flow nesting error; a test pins it so a parser upgrade cannot change it

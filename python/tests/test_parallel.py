@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+from _fy_support import core_parse_parallel
 
 from fast_yaml._core import parallel
 
@@ -88,7 +89,7 @@ class TestParseParallel:
 
     def test_parse_single_document(self):
         """Test parsing a single document."""
-        result = parallel.parse_parallel("key: value\n")
+        result = core_parse_parallel("key: value\n")
         assert isinstance(result, list)
         assert len(result) == 1
         assert result[0] == {"key": "value"}
@@ -102,7 +103,7 @@ doc: 2
 ---
 doc: 3
 """
-        result = parallel.parse_parallel(yaml_content)
+        result = core_parse_parallel(yaml_content)
         assert isinstance(result, list)
         assert len(result) == 3
         assert result[0] == {"doc": 1}
@@ -113,18 +114,18 @@ doc: 3
         """Test parsing with custom config."""
         config = parallel.ParallelConfig(thread_count=2)
         yaml_content = "---\na: 1\n---\nb: 2\n"
-        result = parallel.parse_parallel(yaml_content, config)
+        result = core_parse_parallel(yaml_content, config)
         assert len(result) == 2
 
     def test_parse_empty_input(self):
         """Test parsing empty input."""
-        result = parallel.parse_parallel("")
+        result = core_parse_parallel("")
         assert isinstance(result, list)
         assert len(result) == 0
 
     def test_parse_whitespace_only(self):
         """Test parsing whitespace-only input."""
-        result = parallel.parse_parallel("   \n\n   ")
+        result = core_parse_parallel("   \n\n   ")
         assert isinstance(result, list)
 
     def test_parse_complex_documents(self):
@@ -143,7 +144,7 @@ data:
   - b
   - c
 """
-        result = parallel.parse_parallel(yaml_content)
+        result = core_parse_parallel(yaml_content)
         assert len(result) == 2
         assert result[0]["name"] == "doc1"
         assert result[0]["nested"]["list"] == ["item1", "item2"]
@@ -153,7 +154,7 @@ data:
         """Test that document order is preserved."""
         docs = [f"---\nid: {i}\n" for i in range(10)]
         yaml_content = "".join(docs)
-        result = parallel.parse_parallel(yaml_content)
+        result = core_parse_parallel(yaml_content)
         assert len(result) == 10
         for i, doc in enumerate(result):
             assert doc["id"] == i
@@ -172,7 +173,7 @@ nested:
   deep:
     value: found
 """
-        result = parallel.parse_parallel(yaml_content)
+        result = core_parse_parallel(yaml_content)
         assert len(result) == 2
         assert result[0]["string"] == "hello"
         assert result[0]["number"] == 42
@@ -189,7 +190,7 @@ class TestParseParallelErrors:
     def test_parse_invalid_yaml(self):
         """Test parsing invalid YAML."""
         with pytest.raises((ValueError, Exception)):
-            parallel.parse_parallel("key: [\n")
+            core_parse_parallel("key: [\n")
 
     def test_parse_invalid_in_multi_doc(self):
         """Test parsing with invalid document in multi-doc stream."""
@@ -201,7 +202,7 @@ invalid: [
 also_valid: true
 """
         with pytest.raises((ValueError, Exception)):
-            parallel.parse_parallel(yaml_content)
+            core_parse_parallel(yaml_content)
 
 
 class TestParseParallelPerformance:
@@ -212,7 +213,7 @@ class TestParseParallelPerformance:
         docs = [f"---\nid: {i}\nvalue: test_{i}\n" for i in range(100)]
         yaml_content = "".join(docs)
 
-        result = parallel.parse_parallel(yaml_content)
+        result = core_parse_parallel(yaml_content)
         assert len(result) == 100
         # Verify order is preserved
         for i, doc in enumerate(result):
@@ -223,7 +224,7 @@ class TestParseParallelPerformance:
         config = parallel.ParallelConfig(thread_count=1)
         yaml_content = "---\na: 1\n---\nb: 2\n---\nc: 3\n"
 
-        result = parallel.parse_parallel(yaml_content, config)
+        result = core_parse_parallel(yaml_content, config)
         assert len(result) == 3
 
     def test_many_threads(self):
@@ -232,7 +233,7 @@ class TestParseParallelPerformance:
         docs = [f"---\nid: {i}\n" for i in range(50)]
         yaml_content = "".join(docs)
 
-        result = parallel.parse_parallel(yaml_content, config)
+        result = core_parse_parallel(yaml_content, config)
         assert len(result) == 50
 
 
@@ -248,7 +249,7 @@ russian: \u041f\u0440\u0438\u0432\u0435\u0442
 ---
 japanese: \u3053\u3093\u306b\u3061\u306f
 """
-        result = parallel.parse_parallel(yaml_content)
+        result = core_parse_parallel(yaml_content)
         assert len(result) == 2
         assert result[0]["chinese"] == "\u4e2d\u6587"
         assert result[1]["japanese"] == "\u3053\u3093\u306b\u3061\u306f"
@@ -266,7 +267,7 @@ folded: >
   a folded
   string
 """
-        result = parallel.parse_parallel(yaml_content)
+        result = core_parse_parallel(yaml_content)
         assert len(result) == 2
         assert "Line 1" in result[0]["literal"]
         assert "Line 2" in result[0]["literal"]
@@ -279,7 +280,7 @@ defaults: &defaults
   retries: 3
 production: *defaults
 """
-        result = parallel.parse_parallel(yaml_content)
+        result = core_parse_parallel(yaml_content)
         assert len(result) == 1
         assert result[0]["production"]["timeout"] == 30
         assert result[0]["production"]["retries"] == 3
@@ -293,13 +294,13 @@ doc: 1
 doc: 2
 ...
 """
-        result = parallel.parse_parallel(yaml_content)
+        result = core_parse_parallel(yaml_content)
         assert len(result) == 2
 
     def test_no_explicit_start(self):
         """Test parsing without explicit document start."""
         yaml_content = "key: value\n"
-        result = parallel.parse_parallel(yaml_content)
+        result = core_parse_parallel(yaml_content)
         assert len(result) == 1
         assert result[0] == {"key": "value"}
 
@@ -312,7 +313,7 @@ key2: value2
 ---
 key3: value3
 """
-        result = parallel.parse_parallel(yaml_content)
+        result = core_parse_parallel(yaml_content)
         assert len(result) >= 2  # At least 2-3 documents
 
     def test_special_float_values(self):
@@ -322,7 +323,7 @@ infinity: .inf
 neg_infinity: -.inf
 not_a_number: .nan
 """
-        result = parallel.parse_parallel(yaml_content)
+        result = core_parse_parallel(yaml_content)
         assert len(result) == 1
         import math
 
@@ -339,7 +340,7 @@ null1: null
 null2: ~
 null3:
 """
-        result = parallel.parse_parallel(yaml_content)
+        result = core_parse_parallel(yaml_content)
         assert len(result) == 1
         assert result[0]["null1"] is None
         assert result[0]["null2"] is None
@@ -359,7 +360,7 @@ level1:
         level5:
           value: deep
 """
-        result = parallel.parse_parallel(yaml_content)
+        result = core_parse_parallel(yaml_content)
         assert result[0]["level1"]["level2"]["level3"]["level4"]["level5"]["value"] == "deep"
 
     def test_large_arrays(self):
@@ -367,7 +368,7 @@ level1:
         items = ", ".join(str(i) for i in range(100))
         yaml_content = f"---\narray: [{items}]\n"
 
-        result = parallel.parse_parallel(yaml_content)
+        result = core_parse_parallel(yaml_content)
         assert len(result[0]["array"]) == 100
 
     def test_mixed_types_in_documents(self):
@@ -380,7 +381,7 @@ key: value
 ---
 just a string
 """
-        result = parallel.parse_parallel(yaml_content)
+        result = core_parse_parallel(yaml_content)
         assert len(result) == 3
         assert result[0] == ["item1", "item2"]
         assert result[1] == {"key": "value"}
@@ -576,12 +577,12 @@ class TestParseParallelLoader:
     """parse_parallel shares the core loader's key order and alias rules."""
 
     def test_duplicate_key_keeps_first_position_and_last_value(self):
-        [doc] = parallel.parse_parallel("b: 1\na: 2\nb: 3\n")
+        [doc] = core_parse_parallel("b: 1\na: 2\nb: 3\n")
         assert list(doc.items()) == [("b", 3), ("a", 2)]
 
     def test_recursive_alias_is_an_error(self):
         with pytest.raises(ValueError, match="still being defined"):
-            parallel.parse_parallel("&a [*a]")
+            core_parse_parallel("&a [*a]")
 
 
 def test_parse_parallel_keeps_its_docstring():

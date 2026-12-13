@@ -1,8 +1,9 @@
 //! Registration of the `lint-directive` rule.
 
 use super::RuleId;
+use crate::DiagnosticSink;
 use crate::config::RuleName;
-use crate::{Finding, LintConfig, LintContext, Severity};
+use crate::{LintConfig, LintContext, Severity};
 
 /// Settings holder for problems in inline lint directives.
 ///
@@ -22,7 +23,11 @@ impl super::LintRule for LintDirectiveRule {
 }
 
 impl super::SourceRule for LintDirectiveRule {
-    fn check(&self, _context: &LintContext, _config: &LintConfig) -> Vec<Finding> {
-        Vec::new()
+    fn check_into(
+        &self,
+        _context: &LintContext,
+        _config: &LintConfig,
+        _sink: &mut DiagnosticSink<'_>,
+    ) {
     }
 }

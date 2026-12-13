@@ -667,7 +667,7 @@ impl ScalarRanges {
                     self.block.push(block_content(source, range));
                 }
                 ScalarStyle::SingleQuoted | ScalarStyle::DoubleQuoted => {
-                    self.quoted.push(range);
+                    self.quoted.push(quoted_content(source, range));
                 }
                 // An empty value (`{ y }`, `k:`) has a range that may reach the next token
                 ScalarStyle::Plain if !value.is_empty() => {
@@ -686,6 +686,19 @@ impl ScalarRanges {
         }
     }
 
+    /// Whether changing the bytes of `edit` changes the content of a block or quoted scalar,
+    /// or only of a block scalar when `blocks_only`.
+    pub(crate) fn touches_scalar(&self, edit: ByteRange, blocks_only: bool) -> bool {
+        let quoted = if blocks_only { &[][..] } else { &self.quoted };
+        [self.block.as_slice(), quoted].into_iter().any(|ranges| {
+            // Sorted and disjoint, so only the first range ending past the start can match
+            let first = ranges.partition_point(|range| range.end() <= edit.start());
+            ranges
+                .get(first)
+                .is_some_and(|range| range.start() < edit.end().max(edit.start()))
+        })
+    }
+
     /// Records that the parser stopped with a syntax error after the last observed event.
     pub(crate) fn fail(&mut self, source_len: usize) {
         self.unparsed_from = Some(self.parsed_until);
@@ -694,6 +707,27 @@ impl ScalarRanges {
                 .push(ByteRange::new(open, ByteOffset::new(source_len)));
         }
     }
+}
+
+/// Ends a quoted scalar's range at its closing quote; the parser's runs on to the next token
+/// or the end of the line.
+fn quoted_content(source: &str, range: ByteRange) -> ByteRange {
+    let bytes = source.as_bytes();
+    let start = range.start().get();
+    let Some(&quote @ (b'"' | b'\'')) = bytes.get(start) else {
+        return range;
+    };
+    let mut at = start + 1;
+    while let Some(&byte) = bytes.get(at) {
+        match byte {
+            b'\\' if quote == b'"' => at += 2,
+            // A quote doubles itself inside single quotes
+            b'\'' if quote == b'\'' && bytes.get(at + 1) == Some(&b'\'') => at += 2,
+            _ if byte == quote => return ByteRange::new(range.start(), ByteOffset::new(at + 1)),
+            _ => at += 1,
+        }
+    }
+    range
 }
 
 /// Narrows a block scalar's range, which starts at its `|` or `>` indicator, to its content.

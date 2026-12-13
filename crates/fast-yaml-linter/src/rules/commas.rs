@@ -2,6 +2,7 @@
 
 use super::RuleId;
 use super::spacing::SpaceViolation;
+use crate::DiagnosticSink;
 use crate::config::RuleName;
 use serde::{Deserialize, Serialize};
 
@@ -68,7 +69,12 @@ impl super::LintRule for CommasRule {
 }
 
 impl super::SourceRule for CommasRule {
-    fn check(&self, context: &LintContext, config: &LintConfig) -> Vec<Finding> {
+    fn check_into(
+        &self,
+        context: &LintContext,
+        config: &LintConfig,
+        sink: &mut DiagnosticSink<'_>,
+    ) {
         let source = context.source();
         let source_context = context.source_context();
         let tokenizer = context.flow_tokenizer();
@@ -78,7 +84,6 @@ impl super::SourceRule for CommasRule {
         let min_spaces_after = options.min_spaces_after;
         let max_spaces_after = options.max_spaces_after;
 
-        let mut diagnostics = Vec::new();
         let commas = tokenizer.tokens(TokenType::Comma);
 
         for comma in commas {
@@ -89,7 +94,7 @@ impl super::SourceRule for CommasRule {
                 comma.span.start.offset(),
                 max_spaces_before,
             ) {
-                diagnostics.push(diag);
+                sink.push(diag);
             }
 
             // Check spaces after comma
@@ -100,11 +105,9 @@ impl super::SourceRule for CommasRule {
                 min_spaces_after,
                 max_spaces_after,
             ) {
-                diagnostics.push(diag);
+                sink.push(diag);
             }
         }
-
-        diagnostics
     }
 }
 
@@ -137,6 +140,8 @@ fn check_spaces_before_comma(
         return Some(SpaceViolation::TooMany.finding(
             source_context,
             comma_offset,
+            spaces,
+            max_spaces,
             format!("too many spaces before comma (expected at most {max_spaces}, found {spaces})"),
         ));
     }
@@ -185,6 +190,8 @@ fn check_spaces_after_comma(
         return Some(SpaceViolation::TooFew.finding(
             source_context,
             offset,
+            spaces,
+            min_spaces,
             format!("too few spaces after comma (expected at least {min_spaces}, found {spaces})"),
         ));
     }
@@ -193,6 +200,8 @@ fn check_spaces_after_comma(
         return Some(SpaceViolation::TooMany.finding(
             source_context,
             offset,
+            spaces,
+            max_spaces,
             format!("too many spaces after comma (expected at most {max_spaces}, found {spaces})"),
         ));
     }

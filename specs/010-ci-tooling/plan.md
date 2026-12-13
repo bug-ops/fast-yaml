@@ -54,8 +54,8 @@ related:
 | Code Coverage | `coverage:rust` | `aqua:taiki-e/cargo-llvm-cov`, `github:nextest-rs/nextest[version_prefix=cargo-nextest-]` |
 | Python Quality Checks | `lint:python`, `fmt:check:python`, `audit:python` | `python uv` |
 | NodeJS Quality Checks | `fmt:check:nodejs`, `audit:nodejs`, `lint:nodejs` | `node pnpm` |
-| Test Python | `test:python` (`MISE_ENV` py310 / py314) | `python uv` |
-| Test NodeJS | `test:nodejs` (`MISE_ENV=node22` on the Node 22 leg; unset otherwise); Node 24 on Linux also `check:node-package` | `node pnpm` |
+| Test Python | `test:python` (`MISE_ENV` py311 / py314 / py314t) | `python uv` |
+| Test NodeJS | `test:nodejs` (`MISE_ENV=node22` / `node26` on those legs; unset otherwise); Node 24 on Linux also `check:node-package` | `node pnpm` |
 | Python / NodeJS Coverage | `coverage:python` / `coverage:nodejs` | per job |
 | NodeJS Build | `release:nodejs` | `node pnpm` |
 | Check MSRV (1.99.0) | `msrv` (toolchain from rustup, `install: false` mise step) | not applicable |
@@ -70,7 +70,7 @@ Install ids are load-bearing: `MISE_TASK_RUN_AUTO_INSTALL=false` makes a mismatc
 | FR | Task | CI job | Verification |
 |----|------|--------|--------------|
 | FR-004, FR-022 | install step | all mise jobs | verified on Linux, macOS and Windows (run 41342007315) |
-| FR-006, FR-023 | `test:python`, `test:nodejs` | Test Python, Test NodeJS | `mise install --locked --dry-run` per env locally; legs verified in run 41342007315 (`py310` and `node22` on Linux only) |
+| FR-006, FR-023 | `test:python`, `test:nodejs` | Test Python, Test NodeJS | `mise install --locked --dry-run` per env locally; legs verified in run 41342007315 (`py311`, `py314t`, `node22`, `node26` on Linux only) |
 | FR-011 | every task | the replaced job | by comparison with the pre-#669 workflow |
 | FR-012 | `ci` | none (local only) | local `mise run ci`; not run in CI |
 | FR-014, FR-016 | `build:*` | Test Python, Test NodeJS | by inspection |
@@ -85,7 +85,9 @@ Install ids are load-bearing: `MISE_TASK_RUN_AUTO_INSTALL=false` makes a mismatc
 .config/mise/
   config.toml          default tools and all tasks
   mise.lock            checksums for the default tools
-  config.py310.toml    Python 3.10 leg      mise.py310.lock
+  config.py311.toml    Python 3.11 leg      mise.py311.lock
+  config.py314t.toml   free-threaded leg    mise.py314t.lock
+  config.node26.toml   Node.js 26 leg       mise.node26.lock
   config.py314.toml    Python 3.14 leg      mise.py314.lock
   config.node22.toml   Node.js 22 leg       mise.node22.lock
 .github/workflows/ci.yml   jobs call mise-action + mise run
@@ -99,7 +101,7 @@ Install ids are load-bearing: `MISE_TASK_RUN_AUTO_INSTALL=false` makes a mismatc
 
 ## 5. Testing strategy and first-run checklist
 
-- Local: `mise install --locked` (default and each `MISE_ENV`), `MISE_ENV=py310 mise run test:python`, `mise run ci`; actionlint and zizmor on `ci.yml`.
+- Local: `mise install --locked` (default and each `MISE_ENV`), `MISE_ENV=py311 mise run test:python`, `mise run ci`; actionlint and zizmor on `ci.yml`.
 - CI: the Assert steps guard the selected interpreter.
 - First full CI run (done, run 41342007315; Windows, macOS and `MISE_SAFE` verified): check the Windows legs (Test Rust, Test Python, Test NodeJS, NodeJS Build), the macOS legs, `install_args` with the nextest id, and `MISE_SAFE` on installs; record the result in issue #668. Fork PRs are checked on the first fork PR.
 

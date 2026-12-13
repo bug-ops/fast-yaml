@@ -126,9 +126,10 @@ def test_cross_document_alias_is_rejected():
     ],
     ids=["safe_dump", "safe_dump_all", "dump"],
 )
-def test_dump_rejects_cycles(make, dump):
-    with pytest.raises(ValueError, match="circular reference"):
-        dump(make())
+def test_dump_writes_cycles_as_anchors_and_aliases(make, dump):
+    out = dump(make())
+    assert "&anchor1" in out
+    assert "*anchor1" in out
 
 
 def test_deep_list_round_trips():
@@ -152,7 +153,7 @@ def test_dump_depth_boundary():
     assert _with_big_stack(
         lambda: fast_yaml.safe_load(fast_yaml.safe_dump(_nested(256)))
     ) == _nested(256)
-    with pytest.raises(ValueError, match="circular reference"):
+    with pytest.raises(ValueError, match="nesting depth"):
         fast_yaml.safe_dump(_nested(257))
 
 
@@ -160,8 +161,9 @@ def test_conversion_does_not_depend_on_host_stack():
     deep_map = "".join(" " * i + "k:\n" for i in range(255)) + " " * 255 + "x"
 
     def work():
-        with pytest.raises(ValueError, match="circular reference"):
-            fast_yaml.safe_dump(_self_list())
+        with pytest.raises(ValueError, match="nesting depth"):
+            fast_yaml.safe_dump(_nested(100_000))
+        assert "*anchor1" in fast_yaml.safe_dump(_self_list())
         with pytest.raises(ValueError, match="limit exceeded"):
             fast_yaml.safe_load(DEEP)
         assert fast_yaml.safe_load(deep_map) is not None

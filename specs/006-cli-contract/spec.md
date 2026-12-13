@@ -17,18 +17,18 @@ related:
 
 > [!info] Metadata
 > **Scope**: crate `fast-yaml-cli`, binary `fy`, cross-command behaviour (flags, input and output conventions, exit codes, channels, feature flags). Per-command semantics live in the parse, format, convert and lint specs; batch discovery lives in [[005-batch-parallel/spec|005]].
-> **Baseline**: v0.8.0 (`release/v0.8.0`), verified with `target/debug/fy` built from HEAD. Reverse-specified from v0.6.6 (e5e6cfb), kept in sync through v0.7.0 and the v0.8.0 CLI changes (#632 `--no-pretty`, #629 skipped-file warnings, #624 escaped debug events, #692 glob symlinks, #703 `convert -i` binding), including #569/#575 (`lint -o`, closed pipes), #571 (`.yamllint`), #574 (`--max-documents`), #581 (`-j`), #611 (flag scoping), #628 (exit-code enum) and #610 (`-j` range 0..=128).
+> **Baseline**: v0.8.0 (`release/v0.8.0`), verified with `target/debug/fy` built from HEAD. Reverse-specified from v0.6.6 (e5e6cfb), kept in sync through v0.7.0 and the v0.8.0 CLI changes (#632 `--no-pretty`, #629 skipped-file warnings, #624 escaped debug events, #692 glob symlinks, #703 `convert -i` binding), including #569/#575 (`lint -o`, closed pipes), #571 (`.yamllint`), #574 (`--max-documents`), #581 (`-j`), #611 (flag scoping), #628 (exit-code enum), #610 (`-j` range 0..=128) and the #821/#792/#822/#374/#764/#768/#789/#771/#805/#804/#765/#766/#767/#826/#786/#785 batch (and #831).
 
 ## 1. Purpose and value
 
-`fy` is the scriptable face of fast-yaml. Its value is a **predictable contract**: the same flag means the same thing everywhere, results go to stdout, diagnostics go to stderr, and exit codes let CI and shell scripts branch without parsing text. This spec fixes that contract so the four subcommands (`parse`, `format`, `convert`, `lint`) behave as one tool.
+`fy` is the scriptable face of fast-yaml. Its value is a **predictable contract**: the same flag means the same thing everywhere, results go to stdout, diagnostics go to stderr, and exit codes let CI and shell scripts branch without parsing text. This spec fixes that contract so the subcommands (`parse`, `format`, `convert`, `lint`, `lsp`) behave as one tool.
 
 ### Out of scope (non-goals)
 
-- Interactive prompts, a TUI, shell completion generation, a daemon or LSP mode.
+- Interactive prompts, a TUI, shell completion generation or a background daemon (`fy lsp` is a foreground stdio server, [[015-language-server/spec]]).
 - Environment-variable configuration other than `NO_COLOR` and `RUST_LOG` (no `FY_*`).
 - A `validate` subcommand (the validation command is `parse`).
-- Auto-fix in `lint` (`-i` is rejected).
+- `fy lint -i` (rejected; rewriting is `fy lint --fix`, [[013-lint-autofix/spec]]).
 
 ## 2. User stories
 
@@ -97,7 +97,7 @@ THEN  nothing is printed, m.yaml now reads "a: 1", exit code 0
 WHEN  I run `echo 'a: 1' | fy format -i`
 THEN  stderr is "error: --in-place (-i) requires a file argument", exit code 1
 WHEN  I run `fy lint -i w.yaml`
-THEN  clap rejects the unknown flag (`lint` has no `-i`; auto-fix is not implemented), exit code 2
+THEN  clap rejects the unknown flag (`lint` has no `-i`; use `--fix`), exit code 2
 ```
 
 ### US-006: Bound resources from the command line (P2)
@@ -128,8 +128,8 @@ THEN  stdout has `::warning file=<abs>/w.yaml,line=1,col=4,endLine=1,endColumn=7
 
 | ID | Requirement | Priority |
 |----|-------------|----------|
-| FR-001 | THE SYSTEM SHALL accept `fy [GLOBAL-OPTIONS] [SUBCOMMAND [OPTIONS] [ARGS]]` with subcommands `parse`, `format`, `convert`, `lint` (`lint` only with feature `linter`), plus clap's `help`. | must |
-| FR-002 | WHEN no subcommand is given, THE SYSTEM SHALL format stdin to stdout with `CommentPolicy::Reject`, as `fy format` would. | must |
+| FR-001 | THE SYSTEM SHALL accept `fy [GLOBAL-OPTIONS] [SUBCOMMAND [OPTIONS] [ARGS]]` with subcommands `parse`, `format`, `convert`, `lint`, `lsp` (`lint` and `lsp` only with feature `linter`), plus clap's `help`. | must |
+| FR-002 | WHEN no subcommand is given, THE SYSTEM SHALL format stdin to stdout with `CommentPolicy::Keep` and the default style (no config file is read). | must |
 | FR-003 | WHEN an unknown subcommand is given (including `validate`), THE SYSTEM SHALL exit 2 with clap's message and a similar-subcommand tip. | must |
 | FR-004 | THE SYSTEM SHALL print `fy <version>` for `-V/--version` and help for `-h/--help` and `fy help <sub>`, exit 0. | must |
 | FR-005 | THE SYSTEM SHALL accept `--no-color`, `-q`, `-v`, `--max-input-bytes`, `--max-scan-ahead` before or after the subcommand (global flags). | must |
@@ -143,7 +143,7 @@ THEN  stdout has `::warning file=<abs>/w.yaml,line=1,col=4,endLine=1,endColumn=7
 | `-i/--in-place` | not accepted | rewrite (needs a file; atomic) | rewrite file | not accepted |
 | `-o/--output FILE` | not accepted | single input or stdin: write there; conflicts with `-n` | write there | write the report there, atomically; refused when FILE is an input |
 | `-q` | no output on success | hides summary unless a file failed | no effect | only error-severity diagnostics shown |
-| `-v` | timing line on stderr | no effect | no effect | `File:` and `Lint time:` on stderr (not with `--format json`) |
+| `-v` | timing line on stderr | `using config file:` when one is discovered | no effect | `File:` and `Lint time:` on stderr (not with `--format json`) |
 | `--no-color` | yes | yes | yes | yes |
 | `--max-input-bytes` | yes | yes | yes | yes (overrides config key) |
 | `--max-scan-ahead` | yes | yes | YAML input only | yes (overrides config key) |
@@ -168,7 +168,7 @@ The former top-level `-f/--format` is removed (usage error, exit 2). `-o` and `-
 | Code | Meaning | Produced by |
 |------|---------|-------------|
 | 0 | Success; nothing to change; lint found no error-severity diagnostic; empty `--stdin-files` list | all |
-| 1 | Runtime failure: parse/format/convert failure, I/O (including a report or `parse` output that cannot be written), decode, size or conversion limit, config load, discovery error, refused symlinked root or read-only target, `-i` misuse, single-file or stdin lint syntax error, any failed file in a `format` batch | all |
+| 1 | Runtime failure: parse/format/convert failure, I/O (including a report or `parse` output that cannot be written), decode, size or conversion limit, config or schema load, discovery error, refused symlinked root or read-only target, `-i` misuse, single-file or stdin lint syntax or budget error, any failed file in a `format` batch, `lint --diff` with a change or failure, `lint --fix` with an unwritten file, `lsp` without `shutdown` | all |
 | 2 | clap usage error (bad flag/value, conflicts, missing `<TO>`) **or** lint found at least one error-severity diagnostic **or** a lint batch had any unreadable/syntax-failing file | clap, lint |
 | 5 | `format -n` and at least one file would change and none failed | format |
 
@@ -200,13 +200,17 @@ The former top-level `-f/--format` is removed (usage error, exit 2). `-o` and `-
 | FR-046 | THE SYSTEM SHALL NOT remove a flag that takes no value from the position of a path: `--pretty`, `--no-pretty`, `--allow-duplicate-keys` and `--no-allow-duplicate-keys` are plain switches (clap `overrides_with` pairs; the last of a pair wins) and never consume the next argument as a value (#632); `fy format` has no `--width` (usage error, exit 2; output never wraps, #639). | must |
 | FR-047 | WHEN `format -i`, `convert -i` or `-o` targets a read-only file (no owner write bit; Windows read-only attribute) THE SYSTEM SHALL report `refused: <path> is read-only`, leave it untouched and exit 1 (batch: the file counts as failed) (#772). | must |
 | FR-048 | WHEN a directory argument or the literal base of a glob goes through a symlink THE SYSTEM SHALL fail with `refusing to search '<root>': '<link>' is a symbolic link; pass the directory it points to`, exit 1; there is no flag to opt out ([[009-limits-security/spec]] FR-033, #803). | must |
+| FR-049 | WHEN `fy format` or bare `fy format` runs THE SYSTEM SHALL accept `--config FILE` / `--no-config` and otherwise discover `.fast-yaml.yaml` for the `format:` section; a config that fails to load exits 1 ([[002-format/spec]] FR-026). | must |
+| FR-050 | THE SYSTEM SHALL accept `fy lint --fix` and `--diff` (mutually exclusive), `--schema FILE` and `--max-lint-nodes N` (positive integer). `--fix` with stdin input is a usage error (exit 2). | must |
+| FR-051 | `fy lint --diff` SHALL write nothing to the inputs, print a unified diff and exit 1 if anything would change or a file failed or was refused, else 0; `--fix` SHALL exit with the code of the report that follows (0 or 2), or 1 if a file could not be written. | must |
+| FR-052 | `fy lsp` SHALL exit 0 after `shutdown` then `exit`, and 1 on `exit` without `shutdown`, a closed input or a configuration that fails to load. | must |
 
 ## 4. Key entities and types
 
 | Entity | Description |
 |--------|-------------|
 | `Cli`, `Command`, `ResolvedCli` | clap derive structs; global flags live on `Cli`, and `Cli::validate` resolves them into `ResolvedCli` (verbosity decided), the only form commands see. |
-| `ConfigSource` | `Explicit(path)`, `Disabled`, `Discover` for `fy lint`; `--config` and `--no-config` conflict in clap. |
+| `ConfigSource` | `Explicit(path)`, `Disabled`, `Discover` for `fy lint` and `fy format`; `--config` and `--no-config` conflict in clap. |
 | `ExitCode` | `Success=0`, `Failure=1` (any run-time failure: invalid YAML, I/O, configuration, discovery), `LintErrors=2`, `WouldChange=5`; codes 3 and 4 do not exist. |
 | `Verbosity` | `Quiet`, `Normal`, `Verbose`, resolved from `-q/-v` after parsing. |
 | `Target` | `Stdin`, `File`, `Batch` resolved from paths and flags. |
@@ -231,7 +235,7 @@ The former top-level `-f/--format` is removed (usage error, exit 2). `-o` and `-
 | `fy format -i -n m.yaml` | `-n` wins; nothing written. |
 | `fy convert json -i f.yaml` | Replaces `f.yaml` with JSON under the same name. |
 | `fy convert json -i -o x f.yaml` | Usage error: `--in-place` cannot be used with `--output`, exit 2. |
-| `fy format d/a.yaml` where file has comments | `file contains YAML comments that formatting would strip; use --strip-comments to allow this`, exit 1. |
+| `fy format d/a.yaml` where a comment cannot be placed | `cannot preserve the comment at ...`, exit 1. |
 | `fy lint --config nope.yml ok.yaml` | `failed to load config file 'nope.yml'`, exit 1. |
 | `fy lint --max-line-length 0` | Usage error, exit 2: `must be between 1 and 4294967295, got 0`, the range the Node.js binding accepts. |
 | `fy lint bad.yaml` (syntax error, single file) | `error: Failed to lint YAML ...`, exit 1; nothing on stdout, even with `--format json`. |
@@ -288,4 +292,5 @@ The former top-level `-f/--format` is removed (usage error, exit 2). `-o` and `-
 ## 9. See also
 
 - [[005-batch-parallel/spec|Batch and parallel processing]] - discovery, `-j`, summaries
+- [[012-comment-preservation/spec]], [[013-lint-autofix/spec]], [[014-schema-validation/spec]], [[015-language-server/spec]]
 - [[constitution]] - principles and spec map

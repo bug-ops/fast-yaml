@@ -97,7 +97,6 @@ impl OutputConfig {
     }
 
     /// Returns whether verbose mode is enabled.
-    #[cfg(any(test, feature = "linter"))]
     #[must_use]
     pub const fn is_verbose(&self) -> bool {
         matches!(self.verbosity, Verbosity::Verbose)

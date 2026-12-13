@@ -37,8 +37,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # TODO(#821): add parse_parallel once parallel and sequential parsing agree
-        target: [parse, format, lint, validate_differential, format_options, lint_config, convert_json]
+        target: [parse, parse_parallel, format, lint, validate_differential, format_options, lint_config, convert_json]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

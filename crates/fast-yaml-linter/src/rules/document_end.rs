@@ -1,6 +1,7 @@
 //! Rule to check for document end marker (...).
 
 use super::RuleId;
+use crate::DiagnosticSink;
 use crate::config::RuleName;
 use crate::scan::ScanCompleteness;
 use serde::{Deserialize, Serialize};
@@ -57,26 +58,31 @@ impl super::LintRule for DocumentEndRule {
 }
 
 impl super::SourceRule for DocumentEndRule {
-    fn check(&self, context: &LintContext, config: &LintConfig) -> Vec<Finding> {
+    fn check_into(
+        &self,
+        context: &LintContext,
+        config: &LintConfig,
+        sink: &mut DiagnosticSink<'_>,
+    ) {
         match config.rules.document_end.options.present {
-            MarkerPresence::Allowed => Vec::new(),
-            MarkerPresence::Required => check_required(context),
-            MarkerPresence::Forbidden => check_forbidden(context),
+            MarkerPresence::Allowed => {}
+            MarkerPresence::Required => check_required(context, sink),
+            MarkerPresence::Forbidden => check_forbidden(context, sink),
         }
     }
 }
 
 /// Flags each document that is not closed by `...`: the ones followed by another document at that
 /// document's `---` line, and the last one at the end of the file.
-fn check_required(context: &LintContext) -> Vec<Finding> {
+fn check_required(context: &LintContext, sink: &mut DiagnosticSink<'_>) {
     if context.documents().is_empty() && context.scan_completeness() == ScanCompleteness::Complete {
-        return Vec::new();
+        return;
     }
     let source = context.source();
     let source_context = context.source_context();
     let documents = context.document_markers();
 
-    documents
+    let unclosed = documents
         .iter()
         .enumerate()
         .filter(|(_, document)| document.end.is_none())
@@ -100,32 +106,32 @@ fn check_required(context: &LintContext) -> Vec<Finding> {
                     (at, "...\n")
                 },
             );
-            Finding::new("missing document end marker '...'", span).with_suggestion(
+            Finding::new("missing document end marker '...'", span).with_fix(
                 "Add '...' to close this document",
                 span,
                 Some(replacement.to_owned()),
             )
-        })
-        .collect()
+        });
+    sink.extend(unclosed);
 }
 
 /// Flags every `...` at column 0; YAML makes such a line end the document even inside scalars.
-fn check_forbidden(context: &LintContext) -> Vec<Finding> {
+fn check_forbidden(context: &LintContext, sink: &mut DiagnosticSink<'_>) {
     let source_context = context.source_context();
-    source_lines(context.source())
+    let markers = source_lines(context.source())
         .filter(|(_, line)| {
             line.strip_prefix("...")
                 .is_some_and(|rest| rest.is_empty() || rest.starts_with([' ', '\t']))
         })
         .map(|(offset, _)| {
             let span = source_context.span_at(ByteOffset::new(offset), 3);
-            Finding::new("document end marker '...' is forbidden", span).with_suggestion(
+            Finding::new("document end marker '...' is forbidden", span).with_fix(
                 "Remove '...'",
                 span,
                 None,
             )
-        })
-        .collect()
+        });
+    sink.extend(markers);
 }
 
 #[cfg(test)]

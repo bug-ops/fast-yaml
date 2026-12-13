@@ -8,7 +8,7 @@ use fast_yaml_core::emitter::EmitterConfig;
 use fast_yaml_core::limits::{AliasBytes, Depth, Documents, InputBytes, ScanAhead};
 use fast_yaml_core::{Indent, ParseLimits};
 use fast_yaml_parallel::{
-    BatchResult as RustBatchResult, CommentPolicy, Config as RustConfig, Error, ErrorKind,
+    BaseDir, BatchResult as RustBatchResult, CommentPolicy, Config as RustConfig, Error, ErrorKind,
     FileProcessor, HardLinkPolicy, InPlaceTarget, SymlinkPolicy,
 };
 use pyo3::exceptions::PyValueError;
@@ -37,7 +37,7 @@ pub enum PyFileErrorKind {
     Format,
     /// The file holds no YAML document
     EmptyDocument,
-    /// Formatting would drop comments
+    /// A comment cannot be written back, so formatting would lose it
     Comments,
     /// Writing the file failed
     Write,
@@ -391,6 +391,8 @@ fn process_files(
 ///     paths: List of file paths (`str` or `os.PathLike`) to format
 ///     config: Optional batch processing configuration
 ///
+///     comments: "keep" (default) writes comments back, "strip" drops them
+///
 /// Returns:
 ///     One `FormatResult` per file: `Formatted(path, content)` or `Failed(path, error)`
 ///
@@ -403,18 +405,19 @@ fn process_files(
 ///     ...         case FormatResult.Failed(path=path, error=error):
 ///     ...             print(error.kind, error.message)
 #[pyfunction]
-#[pyo3(signature = (paths, config=None))]
+#[pyo3(signature = (paths, config=None, *, comments="keep"))]
 #[expect(
     clippy::needless_pass_by_value,
     clippy::doc_link_with_quotes,
-    clippy::unnecessary_wraps,
-    reason = "PyO3 hands arguments over by value; docstring examples contain quoted lists, not links; the binding signature requires PyResult"
+    reason = "PyO3 hands arguments over by value; docstring examples contain quoted lists, not links"
 )]
 fn format_files(
     py: Python<'_>,
     paths: Vec<PathBuf>,
     config: Option<PyBatchConfig>,
+    comments: &str,
 ) -> PyResult<Vec<PyFormatResult>> {
+    let comments = comment_policy(comments)?;
     let (rust_config, emitter_config) = config.as_ref().map_or_else(
         || (RustConfig::default(), EmitterConfig::new()),
         |c| (c.inner.clone(), c.to_emitter_config()),
@@ -422,7 +425,7 @@ fn format_files(
 
     let results = py.detach(|| {
         let processor = FileProcessor::with_config(rust_config);
-        processor.format_files(&paths, &emitter_config, CommentPolicy::Strip)
+        processor.format_files(&paths, &emitter_config, comments)
     });
 
     Ok(results
@@ -454,13 +457,13 @@ fn hard_link_policy(name: &str) -> PyResult<HardLinkPolicy> {
     }
 }
 
-/// What `format_files_in_place` does with a file whose comments formatting would drop.
+/// What formatting does with comments.
 fn comment_policy(name: &str) -> PyResult<CommentPolicy> {
     match name {
-        "reject" => Ok(CommentPolicy::Reject),
+        "keep" => Ok(CommentPolicy::Keep),
         "strip" => Ok(CommentPolicy::Strip),
         other => Err(PyValueError::new_err(format!(
-            "comments must be 'reject' or 'strip', got {other:?}"
+            "comments must be 'keep' or 'strip', got {other:?}"
         ))),
     }
 }
@@ -476,9 +479,13 @@ fn comment_policy(name: &str) -> PyResult<CommentPolicy> {
 ///     hard_links: "refuse" (default) fails a file that has several hard links, "write" writes
 ///         through them; hard links are detected on Unix only
 ///     follow_symlinks: If False (default), a path that is itself a symlink fails instead of
-///         rewriting its target; symlinked parent directories are still followed
-///     comments: "reject" (default) fails a file that has comments, since formatting drops
-///         them, "strip" drops them
+///         rewriting its target; symlinked parent directories are still followed unless
+///         `base_dir` is given
+///     base_dir: Directory the targets must stay inside. A path with `..`, outside it or behind
+///         a symlinked directory below it fails; a followed symlink must resolve inside it.
+///         The checks are stat-based, so a concurrent directory swap is not stopped
+///     comments: "keep" (default) writes comments back and fails a file with a comment that
+///         has no place in the output, "strip" drops them
 ///
 /// Returns:
 ///     BatchResult with changed/unchanged counts; refused files are listed in its errors
@@ -488,7 +495,7 @@ fn comment_policy(name: &str) -> PyResult<CommentPolicy> {
 ///     >>> result = format_files_in_place(['file1.yaml', 'file2.yaml'])
 ///     >>> print(f"Changed {result.changed} files")
 #[pyfunction]
-#[pyo3(signature = (paths, config=None, *, hard_links="refuse", follow_symlinks=false, comments="reject"))]
+#[pyo3(signature = (paths, config=None, *, hard_links="refuse", follow_symlinks=false, comments="keep", base_dir=None))]
 #[expect(
     clippy::needless_pass_by_value,
     clippy::doc_link_with_quotes,
@@ -501,7 +508,12 @@ fn format_files_in_place(
     hard_links: &str,
     follow_symlinks: bool,
     comments: &str,
+    base_dir: Option<PathBuf>,
 ) -> PyResult<PyBatchResult> {
+    let base_dir = base_dir
+        .map(BaseDir::new)
+        .transpose()
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
     let hard_links = hard_link_policy(hard_links)?;
     let comments = comment_policy(comments)?;
     let symlinks = if follow_symlinks {
@@ -518,7 +530,13 @@ fn format_files_in_place(
         let processor = FileProcessor::with_config(rust_config);
         let targets: Vec<InPlaceTarget> = paths
             .iter()
-            .map(|path| InPlaceTarget::new(path.clone(), hard_links).with_symlinks(symlinks))
+            .map(|path| {
+                let target = InPlaceTarget::new(path.clone(), hard_links).with_symlinks(symlinks);
+                match &base_dir {
+                    Some(base) => target.with_base_dir(base.clone()),
+                    None => target,
+                }
+            })
             .collect();
         processor.format_in_place(&targets, &emitter_config, comments)
     });

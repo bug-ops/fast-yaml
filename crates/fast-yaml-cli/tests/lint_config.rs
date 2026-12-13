@@ -247,3 +247,182 @@ fn deeply_nested_config_fails_fast() {
         .failure()
         .stderr(predicate::str::contains("flow collection nesting exceeds"));
 }
+
+/// A project directory whose discovered config names the schema `path`.
+fn project(dir: &Path, path: &str) {
+    std::fs::write(
+        dir.join(".fast-yaml.yaml"),
+        format!("rules:\n  schema:\n    path: '{path}'\n"),
+    )
+    .unwrap();
+    std::fs::write(dir.join("a.yaml"), "a: 1\n").unwrap();
+}
+
+fn lint_in(dir: &Path, args: &[&str]) -> assert_cmd::assert::Assert {
+    cargo_bin_cmd!("fy")
+        .current_dir(dir)
+        .arg("lint")
+        .args(args)
+        .arg("a.yaml")
+        .assert()
+}
+
+const STRING_A: &str = r#"{"properties": {"a": {"type": "string"}}}"#;
+
+#[test]
+fn a_discovered_config_cannot_name_a_schema_outside_its_directory() {
+    let root = TempDir::new().unwrap();
+    let dir = root.path().join("project");
+    std::fs::create_dir(&dir).unwrap();
+    let outside = root.path().join("outside.json");
+    std::fs::write(&outside, STRING_A).unwrap();
+    for path in ["../outside.json", outside.to_str().unwrap()] {
+        project(&dir, path);
+        lint_in(&dir, &[]).code(1).stderr(predicate::str::contains(
+            "directory of the discovered config",
+        ));
+    }
+    // A config or a schema the user names is not restricted
+    lint_in(&dir, &["--config", ".fast-yaml.yaml"]).code(2);
+    lint_in(&dir, &["--schema", "../outside.json"]).code(2);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_discovered_schema_cannot_escape_through_a_symlink() {
+    let root = TempDir::new().unwrap();
+    let dir = root.path().join("project");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(root.path().join("outside.json"), STRING_A).unwrap();
+    std::os::unix::fs::symlink("../outside.json", dir.join("link.json")).unwrap();
+    project(&dir, "link.json");
+    lint_in(&dir, &[]).code(1).stderr(predicate::str::contains(
+        "directory of the discovered config",
+    ));
+}
+
+#[test]
+fn a_discovered_schema_inside_the_directory_applies_and_keeps_its_refs_there() {
+    let root = TempDir::new().unwrap();
+    let dir = root.path().join("project");
+    std::fs::create_dir_all(dir.join("schemas")).unwrap();
+    std::fs::write(dir.join("schemas/s.json"), STRING_A).unwrap();
+    project(&dir, "schemas/s.json");
+    lint_in(&dir, &[])
+        .code(2)
+        .stdout(predicate::str::contains("schema"));
+
+    std::fs::write(root.path().join("outside.json"), STRING_A).unwrap();
+    std::fs::write(
+        dir.join("schemas/s.json"),
+        r#"{"$ref": "../../outside.json"}"#,
+    )
+    .unwrap();
+    lint_in(&dir, &[])
+        .code(1)
+        .stderr(predicate::str::contains("refused"));
+}
+
+#[test]
+fn a_discovered_config_cannot_raise_the_diagnostic_cap() {
+    let dir = TempDir::new().unwrap();
+    std::fs::write(
+        dir.path().join(".fast-yaml.yaml"),
+        "max-diagnostics: 1000000000\n",
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("a.yaml"), "- 1 \n".repeat(10_050)).unwrap();
+    lint_in(dir.path(), &[])
+        .stderr(predicate::str::contains("ignoring 'max-diagnostics'"))
+        .stdout(predicate::str::contains("diagnostic-limit"));
+    lint_in(dir.path(), &["--config", ".fast-yaml.yaml"])
+        .stdout(predicate::str::contains("diagnostic-limit").not());
+}
+
+#[test]
+fn a_discovered_schema_is_matched_in_linear_time() {
+    let dir = TempDir::new().unwrap();
+    project(dir.path(), "s.json");
+    let schema = dir.path().join("s.json");
+    std::fs::write(&schema, r#"{"properties": {"a": {"pattern": "^(?=x)x"}}}"#).unwrap();
+    lint_in(dir.path(), &[])
+        .code(1)
+        .stderr(predicate::str::contains("look-around"));
+    lint_in(dir.path(), &["--schema", "s.json"]).code(0);
+
+    // Exponential for a backtracking engine
+    let patterns = vec![r#"{"pattern": "^((a|a)*)c$"}"#; 100].join(",");
+    std::fs::write(
+        &schema,
+        format!(r#"{{"items": {{"anyOf": [{patterns}, {{"type": "string"}}]}}}}"#),
+    )
+    .unwrap();
+    let long = format!("- {}\n", "a".repeat(40)).repeat(2_000);
+    std::fs::write(dir.path().join("a.yaml"), long).unwrap();
+    lint_in(dir.path(), &[]).code(0);
+}
+
+/// `levels` definitions, each applying the next one twice.
+fn doubling_chain(levels: usize) -> String {
+    let definitions: Vec<String> = (0..levels)
+        .map(|i| {
+            let next = format!(r##"{{"$ref": "#/$defs/d{}"}}"##, i + 1);
+            format!(r#""d{i}": {{"anyOf": [{next}, {next}]}}"#)
+        })
+        .collect();
+    format!(
+        r##"{{"$defs": {{{}, "d{levels}": {{"type": "string"}}}}, "$ref": "#/$defs/d0"}}"##,
+        definitions.join(",")
+    )
+}
+
+fn refused_as_costly(dir: &Path, schema: &str) {
+    std::fs::write(dir.join("s.json"), schema).unwrap();
+    lint_in(dir, &[]).code(1).stderr(predicate::str::contains(
+        "of a discovered config file is refused",
+    ));
+}
+
+#[test]
+fn a_discovered_schema_of_exponential_cost_is_refused() {
+    let dir = TempDir::new().unwrap();
+    project(dir.path(), "s.json");
+    refused_as_costly(dir.path(), &doubling_chain(22));
+    // Twice over per level of nesting of the instance
+    let branch = r##"{"items": {"$ref": "#"}}"##;
+    refused_as_costly(dir.path(), &format!(r#"{{"anyOf": [{branch}, {branch}]}}"#));
+    refused_as_costly(
+        dir.path(),
+        r##"{"properties": {"a": {"$ref": "#"}}, "patternProperties": {"a": {"$ref": "#"}}}"##,
+    );
+    refused_as_costly(dir.path(), r##"{"allOf": [{"$ref": "#"}]}"##);
+    // Through another file, an anchor and an `$id`
+    std::fs::write(dir.path().join("chain.json"), doubling_chain(22)).unwrap();
+    refused_as_costly(dir.path(), r#"{"$ref": "chain.json"}"#);
+
+    std::fs::write(dir.path().join("s.json"), doubling_chain(10)).unwrap();
+    lint_in(dir.path(), &[]).code(2);
+    std::fs::write(dir.path().join("s.json"), doubling_chain(14)).unwrap();
+    lint_in(dir.path(), &["--schema", "s.json"]).code(2);
+}
+
+#[test]
+fn a_discovered_recursive_schema_that_does_not_branch_applies() {
+    let dir = TempDir::new().unwrap();
+    project(dir.path(), "s.json");
+    let tree = r##"{
+        "$id": "https://example.com/tree.json",
+        "$defs": {"node": {"$anchor": "node", "oneOf": [
+            {"type": "string"},
+            {"type": "array", "items": {"$ref": "#node"}},
+            {"type": "object", "additionalProperties": {"$ref": "#node"},
+             "properties": {"left": {"$ref": "#node"}, "right": {"$ref": "#/$defs/node"}}}
+        ]}},
+        "$ref": "#node"
+    }"##;
+    std::fs::write(dir.path().join("s.json"), tree).unwrap();
+    std::fs::write(dir.path().join("a.yaml"), "left: [x, {right: y}]\nz: w\n").unwrap();
+    lint_in(dir.path(), &[]).code(0);
+    std::fs::write(dir.path().join("a.yaml"), "left: [x, {right: 1}]\n").unwrap();
+    lint_in(dir.path(), &[]).code(2);
+}

@@ -319,19 +319,21 @@ fn test_batch_respects_gitignore() {
 }
 
 const COMMENTED: &str = "# important\nkey:   value  # note\n";
+const COMMENTED_FORMATTED: &str = "# important\nkey: value # note\n";
+/// A comment inside an explicit key has no place in the output.
+const UNPLACEABLE: &str = "? - a # c\n  - b\n: v\n";
 
 #[test]
-fn test_batch_with_comments_errors_and_leaves_file_unchanged() {
+fn test_batch_keeps_comments() {
     let temp = TempDir::new().unwrap();
     let file = temp.path().join("x.yaml");
     fs::write(&file, COMMENTED).unwrap();
 
     fy().args(["format", "-i", temp.path().to_str().unwrap()])
         .assert()
-        .failure()
-        .stderr(predicate::str::contains("--strip-comments"));
+        .success();
 
-    assert_eq!(fs::read_to_string(&file).unwrap(), COMMENTED);
+    assert_eq!(fs::read_to_string(&file).unwrap(), COMMENTED_FORMATTED);
 }
 
 #[test]
@@ -353,18 +355,19 @@ fn test_batch_with_comments_strip_flag_strips() {
 }
 
 #[test]
-fn test_batch_mixed_only_formats_files_without_comments() {
+fn test_batch_mixed_skips_only_files_with_unplaceable_comments() {
     let temp = TempDir::new().unwrap();
-    let commented = temp.path().join("a.yaml");
+    let refused = temp.path().join("a.yaml");
     let clean = temp.path().join("b.yaml");
-    fs::write(&commented, COMMENTED).unwrap();
+    fs::write(&refused, UNPLACEABLE).unwrap();
     fs::write(&clean, "key:   value\n").unwrap();
 
     fy().args(["format", "-i", temp.path().to_str().unwrap()])
         .assert()
-        .failure();
+        .failure()
+        .stderr(predicate::str::contains("cannot preserve the comment"));
 
-    assert_eq!(fs::read_to_string(&commented).unwrap(), COMMENTED);
+    assert_eq!(fs::read_to_string(&refused).unwrap(), UNPLACEABLE);
     assert_eq!(fs::read_to_string(&clean).unwrap(), "key: value\n");
 }
 
@@ -383,22 +386,21 @@ fn test_dry_run_with_output_is_rejected() {
 }
 
 #[test]
-fn test_stdin_with_comments_errors() {
+fn test_stdin_keeps_comments() {
     fy().arg("format")
         .write_stdin(COMMENTED)
         .assert()
-        .failure()
-        .stderr(predicate::str::contains("--strip-comments"));
+        .success()
+        .stdout(COMMENTED_FORMATTED);
 
     fy().args(["format", "--dry-run"])
         .write_stdin(COMMENTED)
         .assert()
-        .failure()
-        .stderr(predicate::str::contains("--strip-comments"));
+        .code(5);
 }
 
 #[test]
-fn test_multiple_paths_with_comments_guard() {
+fn test_multiple_paths_keep_comments() {
     let temp = TempDir::new().unwrap();
     let commented = temp.path().join("a.yaml");
     let clean = temp.path().join("b.yaml");
@@ -412,14 +414,14 @@ fn test_multiple_paths_with_comments_guard() {
         clean.to_str().unwrap(),
     ])
     .assert()
-    .code(1);
+    .success();
 
-    assert_eq!(fs::read_to_string(&commented).unwrap(), COMMENTED);
+    assert_eq!(fs::read_to_string(&commented).unwrap(), COMMENTED_FORMATTED);
     assert_eq!(fs::read_to_string(&clean).unwrap(), "key: value\n");
 }
 
 #[test]
-fn test_glob_with_comments_guard() {
+fn test_glob_keeps_comments() {
     let temp = TempDir::new().unwrap();
     let file = temp.path().join("x.yaml");
     fs::write(&file, COMMENTED).unwrap();
@@ -427,9 +429,9 @@ fn test_glob_with_comments_guard() {
 
     fy().args(["format", "-i", pattern.to_str().unwrap()])
         .assert()
-        .failure();
+        .success();
 
-    assert_eq!(fs::read_to_string(&file).unwrap(), COMMENTED);
+    assert_eq!(fs::read_to_string(&file).unwrap(), COMMENTED_FORMATTED);
 }
 
 #[test]
@@ -439,16 +441,13 @@ fn test_single_file_dry_run_with_comments() {
     fs::write(&file, COMMENTED).unwrap();
     let path = file.to_str().unwrap();
 
-    fy().args(["format", "-i", "--dry-run", path])
-        .assert()
-        .failure()
-        .stderr(predicate::str::contains("--strip-comments"));
-    assert_eq!(fs::read_to_string(&file).unwrap(), COMMENTED);
-
-    fy().args(["format", "-i", "--dry-run", "--strip-comments", path])
-        .assert()
-        .code(5);
-    assert_eq!(fs::read_to_string(&file).unwrap(), COMMENTED);
+    for flags in [&[][..], &["--strip-comments"]] {
+        fy().args(["format", "-i", "--dry-run", path])
+            .args(flags)
+            .assert()
+            .code(5);
+        assert_eq!(fs::read_to_string(&file).unwrap(), COMMENTED);
+    }
 }
 
 #[test]
@@ -605,21 +604,18 @@ fn test_single_file_dry_run_summary_is_singular() {
 }
 
 #[test]
-fn test_bom_with_comment_is_guarded() {
+fn test_bom_with_comment_keeps_both() {
     let temp = TempDir::new().unwrap();
     let file = temp.path().join("bom.yaml");
-    let content = "\u{FEFF}# header\nkey:   v\n";
-    fs::write(&file, content).unwrap();
+    fs::write(&file, "\u{FEFF}# header\nkey:   v\n").unwrap();
 
     fy().args(["format", "-i", file.to_str().unwrap()])
         .assert()
-        .failure();
-    assert_eq!(fs::read_to_string(&file).unwrap(), content);
-
-    fy().args(["format", "-i", temp.path().to_str().unwrap()])
-        .assert()
-        .failure();
-    assert_eq!(fs::read_to_string(&file).unwrap(), content);
+        .success();
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        "\u{FEFF}# header\nkey: v\n"
+    );
 }
 
 #[test]
@@ -646,18 +642,18 @@ fn test_compact_flow_with_hash_in_string_formats() {
 }
 
 #[test]
-fn test_crlf_and_tab_comments_are_guarded() {
+fn test_crlf_and_tab_comments_are_kept() {
     let temp = TempDir::new().unwrap();
-    for (name, content) in [
-        ("crlf.yaml", "key: v\r\n# c\r\n"),
-        ("tab.yaml", "key: v\t# c\n"),
+    for (name, content, expected) in [
+        ("crlf.yaml", "key: v\r\n# c\r\n", "key: v\n# c\n"),
+        ("tab.yaml", "key: v\t# c\n", "key: v # c\n"),
     ] {
         let file = temp.path().join(name);
         fs::write(&file, content).unwrap();
         fy().args(["format", "-i", file.to_str().unwrap()])
             .assert()
-            .failure();
-        assert_eq!(fs::read_to_string(&file).unwrap(), content);
+            .success();
+        assert_eq!(fs::read_to_string(&file).unwrap(), expected);
     }
 }
 
@@ -665,7 +661,7 @@ fn test_crlf_and_tab_comments_are_guarded() {
 fn test_guard_exit_code_is_consistent_across_modes() {
     let temp = TempDir::new().unwrap();
     let file = temp.path().join("x.yaml");
-    fs::write(&file, COMMENTED).unwrap();
+    fs::write(&file, UNPLACEABLE).unwrap();
     let path = file.to_str().unwrap();
 
     let single = fy().args(["format", "-i", path]).assert().failure();
@@ -673,7 +669,11 @@ fn test_guard_exit_code_is_consistent_across_modes() {
         .args(["format", "-i", temp.path().to_str().unwrap()])
         .assert()
         .failure();
-    let stdin = fy().arg("format").write_stdin(COMMENTED).assert().failure();
+    let stdin = fy()
+        .arg("format")
+        .write_stdin(UNPLACEABLE)
+        .assert()
+        .failure();
 
     let code = |a: &assert_cmd::assert::Assert| a.get_output().status.code();
     assert_eq!(code(&single), code(&batch));
@@ -681,17 +681,12 @@ fn test_guard_exit_code_is_consistent_across_modes() {
 }
 
 #[test]
-fn test_apostrophe_comment_is_guarded() {
-    let temp = TempDir::new().unwrap();
-    let file = temp.path().join("a.yaml");
-    let content = "msg: don't # note\nb: 1\n";
-    fs::write(&file, content).unwrap();
-
-    fy().args(["format", "-i", file.to_str().unwrap()])
+fn test_apostrophe_comment_is_kept() {
+    fy().arg("format")
+        .write_stdin("msg: don't # note\nb: 1\n")
         .assert()
-        .failure();
-
-    assert_eq!(fs::read_to_string(&file).unwrap(), content);
+        .success()
+        .stdout("msg: don't # note\nb: 1\n");
 }
 
 #[test]
@@ -754,7 +749,7 @@ fn test_dry_run_failure_takes_precedence_over_would_change() {
     let dirty = temp.path().join("dirty.yaml");
     let commented = temp.path().join("c.yaml");
     fs::write(&dirty, "key:    value\n").unwrap();
-    fs::write(&commented, COMMENTED).unwrap();
+    fs::write(&commented, UNPLACEABLE).unwrap();
 
     fy().args([
         "format",
@@ -764,7 +759,7 @@ fn test_dry_run_failure_takes_precedence_over_would_change() {
     ])
     .assert()
     .code(1)
-    .stderr(predicate::str::contains("--strip-comments"));
+    .stderr(predicate::str::contains("cannot preserve the comment"));
 }
 
 #[test]
@@ -785,18 +780,12 @@ fn test_stdin_dry_run_reports_summary_and_exit_code() {
 }
 
 #[test]
-fn test_comment_after_multiline_quote_is_guarded() {
-    let temp = TempDir::new().unwrap();
-    let file = temp.path().join("h2.yaml");
-    let content = "a: foo\n  \"bar\nb: 1 # real comment\n";
-    fs::write(&file, content).unwrap();
-
-    fy().args(["format", "-i", file.to_str().unwrap()])
+fn test_comment_after_multiline_quote_is_kept() {
+    fy().arg("format")
+        .write_stdin("a: foo\n  \"bar\nb: 1 # real comment\n")
         .assert()
-        .failure()
-        .stderr(predicate::str::contains("--strip-comments"));
-
-    assert_eq!(fs::read_to_string(&file).unwrap(), content);
+        .success()
+        .stdout("a: foo \"bar\nb: 1 # real comment\n");
 }
 
 #[test]
@@ -817,14 +806,13 @@ fn test_quiet_dry_run_keeps_exit_codes() {
 
 #[test]
 fn test_stdin_dry_run_with_comments() {
-    fy().args(["format", "--dry-run"])
-        .write_stdin(COMMENTED)
-        .assert()
-        .code(1);
-    fy().args(["format", "--dry-run", "--strip-comments"])
-        .write_stdin(COMMENTED)
-        .assert()
-        .code(5);
+    for flags in [&[][..], &["--strip-comments"]] {
+        fy().args(["format", "--dry-run"])
+            .args(flags)
+            .write_stdin(COMMENTED)
+            .assert()
+            .code(5);
+    }
 }
 
 #[test]

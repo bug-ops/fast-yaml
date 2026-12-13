@@ -1,4 +1,4 @@
-//! Iterative walk of a [`Value`] into parser events.
+//! Iterative walk of a [`Value`] or host document into parser events.
 //!
 //! The walker keeps its own stack of open collections, so nesting depth costs heap, never call
 //! stack. Two sinks consume the events: the streaming formatter for block style and
@@ -8,6 +8,7 @@ use std::borrow::Cow;
 
 use saphyr_parser::{Event, Tag};
 
+use super::graph::DumpNode;
 use super::scalar::{MultilineStrings, Position, present};
 use crate::error::{EmitError, EmitResult};
 use crate::limits::MaxDepth;
@@ -65,7 +66,19 @@ pub struct WalkOptions {
     pub max_depth: MaxDepth,
 }
 
+/// A node to walk: a plain value, or a node of a graph with anchors.
+#[derive(Clone, Copy)]
+pub enum View<'v> {
+    Value(&'v Value),
+    Node(&'v DumpNode),
+}
+
 enum Frame<'v> {
+    GraphSequence(std::slice::Iter<'v, DumpNode>),
+    GraphMapping {
+        entries: std::slice::Iter<'v, (Value, DumpNode)>,
+        value: Option<&'v DumpNode>,
+    },
     Sequence(std::slice::Iter<'v, Value>),
     Mapping {
         entries: Iter<'v>,
@@ -81,23 +94,23 @@ enum Frame<'v> {
 /// The next node to write and whether it stands in key position.
 #[derive(Clone, Copy)]
 struct Node<'v> {
-    value: &'v Value,
+    view: View<'v>,
     is_key: bool,
 }
 
-/// Walks `value` as one document into `sink`.
+/// Walks `view` as one document into `sink`.
 ///
 /// # Errors
 ///
 /// Returns [`EmitError::DepthLimitExceeded`] beyond `options.max_depth`,
 /// [`EmitError::SetAsKey`] for a set in key position in block layout, and
 /// [`EmitError::ComplexFlowKey`] for a collection in key position in flow layout.
-pub fn walk(value: &Value, options: WalkOptions, sink: &mut dyn EventSink) -> EmitResult<()> {
+pub fn walk(view: View<'_>, options: WalkOptions, sink: &mut dyn EventSink) -> EmitResult<()> {
     sink.event(Event::StreamStart)?;
     sink.event(Event::DocumentStart(false))?;
     let mut stack: Vec<Frame<'_>> = Vec::new();
     let mut next = Some(Node {
-        value,
+        view,
         is_key: false,
     });
     loop {
@@ -109,9 +122,30 @@ pub fn walk(value: &Value, options: WalkOptions, sink: &mut dyn EventSink) -> Em
         };
         next = match top {
             Frame::Sequence(items) => items.next().map(|value| Node {
-                value,
+                view: View::Value(value),
                 is_key: false,
             }),
+            Frame::GraphSequence(items) => items.next().map(|node| Node {
+                view: View::Node(node),
+                is_key: false,
+            }),
+            Frame::GraphMapping { entries, value } => value.take().map_or_else(
+                || {
+                    entries.next().map(|(key, entry)| {
+                        *value = Some(entry);
+                        Node {
+                            view: View::Value(key),
+                            is_key: true,
+                        }
+                    })
+                },
+                |pending| {
+                    Some(Node {
+                        view: View::Node(pending),
+                        is_key: false,
+                    })
+                },
+            ),
             Frame::Set {
                 members,
                 owes_value,
@@ -122,7 +156,7 @@ pub fn walk(value: &Value, options: WalkOptions, sink: &mut dyn EventSink) -> Em
                 let member = members.next();
                 *owes_value = member.is_some() && options.layout == Layout::Block;
                 member.map(|value| Node {
-                    value,
+                    view: View::Value(value),
                     is_key: true,
                 })
             }
@@ -131,14 +165,14 @@ pub fn walk(value: &Value, options: WalkOptions, sink: &mut dyn EventSink) -> Em
                     entries.next().map(|(key, entry)| {
                         *value = Some(entry);
                         Node {
-                            value: key,
+                            view: View::Value(key),
                             is_key: true,
                         }
                     })
                 },
                 |pending| {
                     Some(Node {
-                        value: pending,
+                        view: View::Value(pending),
                         is_key: false,
                     })
                 },
@@ -147,8 +181,9 @@ pub fn walk(value: &Value, options: WalkOptions, sink: &mut dyn EventSink) -> Em
         if next.is_none() {
             let closed = stack.pop();
             sink.event(match closed {
-                Some(Frame::Sequence(_)) => Event::SequenceEnd,
-                Some(Frame::Mapping { .. } | Frame::Set { .. }) | None => Event::MappingEnd,
+                Some(Frame::Sequence(_) | Frame::GraphSequence(_)) => Event::SequenceEnd,
+                Some(Frame::Mapping { .. } | Frame::GraphMapping { .. } | Frame::Set { .. })
+                | None => Event::MappingEnd,
             })?;
         }
     }
@@ -163,7 +198,11 @@ fn open<'v>(
     stack: &mut Vec<Frame<'v>>,
     sink: &mut dyn EventSink,
 ) -> EmitResult<()> {
-    let Node { value, is_key } = node;
+    let Node { view, is_key } = node;
+    let value = match view {
+        View::Value(value) | View::Node(DumpNode::Value(value)) => value,
+        View::Node(graph) => return open_graph(graph, options, stack, sink),
+    };
     if is_key
         && !matches!(
             value,
@@ -206,6 +245,35 @@ fn open<'v>(
             });
         }
         scalar_value => scalar(scalar_value, position, options, sink)?,
+    }
+    Ok(())
+}
+
+/// Writes an alias, or the start of an anchored collection. Keys never reach here: they are
+/// plain values.
+fn open_graph<'v>(
+    node: &'v DumpNode,
+    options: WalkOptions,
+    stack: &mut Vec<Frame<'v>>,
+    sink: &mut dyn EventSink,
+) -> EmitResult<()> {
+    match node {
+        // handled by the caller
+        DumpNode::Value(_) => {}
+        DumpNode::Alias(anchor) => sink.event(Event::Alias(*anchor))?,
+        DumpNode::Sequence { anchor, items } => {
+            descend(options.max_depth, stack.len())?;
+            sink.event(Event::SequenceStart(*anchor, None))?;
+            stack.push(Frame::GraphSequence(items.iter()));
+        }
+        DumpNode::Mapping { anchor, entries } => {
+            descend(options.max_depth, stack.len())?;
+            sink.event(Event::MappingStart(*anchor, None))?;
+            stack.push(Frame::GraphMapping {
+                entries: entries.iter(),
+                value: None,
+            });
+        }
     }
     Ok(())
 }

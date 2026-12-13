@@ -18,7 +18,7 @@ related:
 
 > [!info] Metadata
 > **Scope**: `fast_yaml_core::limits`, `NormalizedInput` / `encoding`, file reading and writing safety in `fast-yaml-parallel` and the CLI, limit options on every surface.
-> **Baseline**: v0.8.0 (`release/v0.8.0`). Reverse-specified from v0.6.6 (e5e6cfb), kept in sync through v0.7.0 and the v0.8.0 hardening (#608, #679, #680, #692, #695, #703, #705, #710, #713), including #574 (document limit in core), #531 (no mmap), #366 and #587 (`write_atomic`), #577, #571 (bounded config reads), #569 and #610 (`WorkerCount` 1..=128).
+> **Baseline**: v0.8.0 (`release/v0.8.0`). Reverse-specified from v0.6.6 (e5e6cfb), kept in sync through v0.7.0 and the v0.8.0 hardening (#608, #679, #680, #692, #695, #703, #705, #710, #713), including #574 (document limit in core), #531 (no mmap), #366 and #587 (`write_atomic`), #577, #571 (bounded config reads), #569 and #610 (`WorkerCount` 1..=128), then #804, #805, #766, #767, #826 and #374.
 
 ## 1. Purpose and value
 
@@ -138,6 +138,7 @@ THEN  content goes to a temp file in the same directory and is renamed over the 
 | FR-003 | THE SYSTEM SHALL make limits of different kinds distinct types (`Bounded<K>` over a sealed `Bounds` marker) so a `MaxInputBytes` cannot be passed as a `MaxAliasBytes`. | must |
 | FR-004 | THE SYSTEM SHALL group parse limits in `ParseLimits { max_depth, max_alias_bytes, max_tag_bytes, max_scan_ahead, max_documents }` with `Default` equal to the defaults above and `MaxTagBytes` default 64 MiB. | must |
 | FR-005 | THE SYSTEM SHALL provide dump-side limits `MaxOutputBytes` (default 100 MiB) and `MaxDumpNodes` (default 16 Mi) enforced by the bindings' dump functions, which charge the node budget before or while consuming input, so an unbounded iterable or a huge array fails at the budget; in `dump_all` / `safeDumpAll` the first document is the free root, as in single-document dumping (#809, #813). | should |
+| FR-006 | THE SYSTEM SHALL bound lint memory per source by `MaxDiagnostics` (default 10 000, kept diagnostics) and `MaxLintNodes` (default 16 Mi lint units), both positive integers without an upper bound or "unlimited" value ([[003-lint/spec]] FR-076, FR-093; #804, #805). The worst peak measured with the defaults is about 1.64 GiB for one file; a batch multiplies it (X-21). | must |
 
 ### 3.2 Enforcement
 
@@ -161,7 +162,7 @@ THEN  content goes to a temp file in the same directory and is renamed over the 
 |----|-------------|----------|
 | FR-020 | WHEN a limit is exceeded THE SYSTEM SHALL report `YAML resource limit exceeded at line L, column C: {kind}` (document suffix for N >= 2) and the CLI SHALL add a `hint: raise with --max-...` line naming the matching flag. | must |
 | FR-021 | THE SYSTEM SHALL map limit failures to exit code 1 and out-of-range flag values to exit code 2 (clap usage error). | must |
-| FR-022 | THE CLI SHALL accept `--max-input-bytes` and `--max-scan-ahead` as global options (accepting `KiB`, `MiB`, `GiB` suffixes) and `--max-depth` / `--max-alias-bytes` on `parse`, `convert` and `lint` (`--max-depth` also on `format`) and `--max-documents` (1 to 10 000 000, default 100 000) on `parse`, `format`, `convert` and `lint`; for `lint` the global flags override the `max-input-bytes` / `max-scan-ahead` config keys (there is no config key for the other limits). | must |
+| FR-022 | THE CLI SHALL accept `--max-input-bytes` and `--max-scan-ahead` as global options (accepting `KiB`, `MiB`, `GiB` suffixes) and `--max-depth` / `--max-alias-bytes` on `parse`, `convert` and `lint` (`--max-depth` also on `format`) and `--max-documents` (1 to 10 000 000, default 100 000) on `parse`, `format`, `convert` and `lint`; for `lint` the global flags override the `max-input-bytes` / `max-scan-ahead` config keys (the `max-diagnostics` key also exists; there is no config key for the other limits). | must |
 | FR-023 | Python and Node.js SHALL validate every limit with the core ranges and the core error text shape; non-integer, negative, zero, `NaN` and over-cap values SHALL be rejected. | must |
 | FR-024 | THE SYSTEM SHALL provide `MaxDepth::descend(depth)` and iterative (non-recursive) building and dropping so a depth-512 `Value` neither overflows the stack in the parser nor in drop. | must |
 
@@ -181,8 +182,9 @@ THEN  content goes to a temp file in the same directory and is renamed over the 
 
 | ID | Requirement | Priority |
 |----|-------------|----------|
-| FR-037 | A config file found by discovery is controlled by the repository being linted: THE SYSTEM SHALL let it lower `max-input-bytes` and `max-scan-ahead` but not raise them above the defaults. Raising requires a path the user named (`--config`, which also covers its `extends` chain) or the `--max-input-bytes` / `--max-scan-ahead` flags ([[003-lint/spec]] FR-089, #806). | must |
+| FR-037 | A config file found by discovery is controlled by the repository being linted: THE SYSTEM SHALL let it lower `max-input-bytes`, `max-scan-ahead` and `max-diagnostics` but not raise them above the defaults. Raising requires a path the user named (`--config`, which also covers its `extends` chain) or the matching flags ([[003-lint/spec]] FR-089, FR-094; #806). A JSON Schema it names is confined to its directory and checked for cost ([[014-schema-validation/spec]]). | must |
 | FR-038 | THE SYSTEM SHALL bound JSON-to-YAML conversion by 4 Mi values and keys and 256 MiB of indentation, checked during deserialization ([[004-convert/spec]] FR-029, #807). | must |
+| FR-039 | `--fix` / `--diff`, `fy lsp` and in-place formatting with a `BaseDir` follow [[013-lint-autofix/spec]], [[015-language-server/spec]] and [[005-batch-parallel/spec]] FR-014. | must |
 
 ## 4. Key entities
 
@@ -194,6 +196,7 @@ THEN  content goes to a temp file in the same directory and is renamed over the 
 | `StreamBudget` | Shared atomic accounting of alias and tag use for one stream |
 | `LimitKind` | `Depth`, `AliasBytes`, `AnchorCopies`, `TagBytes`, `Documents`, `ScanAhead`, `FlowNesting`, plus dump-side `OutputBytes`, `DumpNodes` |
 | `LimitRangeError`, `InputTooLarge` | Construction and size-check errors |
+| `MaxDiagnostics`, `MaxLintNodes` | Linter budgets (`fast-yaml-linter`) |
 | `Config` (parallel) | Adds `max_input_bytes`, `parse_limits` (document limit included), `scan_ahead` policy; `max_documents` and `mmap_threshold` are gone |
 | `ScanAheadPolicy`, `ScanAheadLane` | `Fixed(MaxScanAhead)` or `Scaled`; the lane holds the first limit and serializes full-limit retries (FR-019) |
 
@@ -255,7 +258,7 @@ THEN  content goes to a temp file in the same directory and is renamed over the 
 | 16 | Hardening notes (P4, #608, #678) | Undocumented `unsafe` in the Node `rule_input` conversion; a module-wide `allow` in `parallel.rs` (narrowed in #678 to `unsafe fn to_static` and `Task::resolve`); `ignore-from-file` amplification is bounded by the pattern budget of FR-036 (measured: a config at the ceiling over 8 `extends` levels loads in 0.03 s and 15 MB on release `fy`, macOS arm64; the 40-wildcard repro of #608 is rejected at the first line); a caller-owned hard-linked target is written in place. | `rule_input.rs` documents every `unsafe` block with `SAFETY` and every `unsafe fn` with `# Safety` (the crate warns on `undocumented_unsafe_blocks` and `missing_safety_doc`, and denies `unsafe_code` outside `rule_input.rs` and the two items of `parallel.rs` the allowlist pins); the in-place policy is per file (FR-032); the hard-link refusal is Unix only. |
 | 17 | Debug log paths (P4, #624) | Resolved: discovery debug events render paths through `DisplayPath` and glob errors through `EscapedText`, so a newline in a file name cannot forge a log line. | closed |
 | 18 | Parser workarounds (P3, #586, #543, #544, #559) | The scan-ahead guard compensates for a saphyr-parser root flow simple-key staleness (#586); tag-escape handling is a local workaround that lacks 3- and 4-byte percent escapes (#543); upstream reports for `BufferedInput` and `StrInput` are not yet filed (#544); `ordered-float` remains a transitive dependency (#559). | Drop or relax once upstream fixes land. |
-| 19 | Binding in-place parents | `formatFilesInPlace` / `format_files_in_place` follow symlinked parent directories ([[005-batch-parallel/spec]] FR-012) | open, #826 |
+| 19 | Binding in-place parents | Resolved by #826 (`base_dir` / `baseDir`); without it parents are followed | closed |
 | 20 | Release supply chain | npm publishing uses a long-lived `NPM_TOKEN` (#825); release Rust builds run without `--locked` (#828); the installer verifies only a same-origin SHA-256 (#816) | open |
 
 Resolved in this batch and removed: item 1 (`MaxDocuments` is a `ParseLimits` field enforced by core and every surface, #574) and item 7 (mmap removed, #531).

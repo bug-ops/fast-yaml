@@ -156,3 +156,7 @@ Linear passes only; one guarded loader pass per lint, shared by every rule (`cli
 
 - [[spec]] — feature specification
 - [[constitution]] — principles
+
+## Additions of #804, #805, #765, #766, #767
+
+`sink.rs` (bounded diagnostic collection), `units.rs` (lint-unit budget), `fix.rs` (safe fixes, [[013-lint-autofix/spec]]), `rules/schema.rs` and `rules/schema/cost.rs` ([[014-schema-validation/spec]]); the CLI adds `commands/{fix,diff,lsp}.rs` and `config/source.rs` ([[015-language-server/spec]]).

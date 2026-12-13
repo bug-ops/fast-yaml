@@ -1,6 +1,7 @@
 //! Rule to detect duplicate and unused anchor definitions in YAML documents.
 
 use super::RuleId;
+use crate::DiagnosticSink;
 use crate::config::RuleName;
 use serde::{Deserialize, Serialize};
 
@@ -65,12 +66,18 @@ impl super::LintRule for InvalidAnchorsRule {
 }
 
 impl super::SourceRule for InvalidAnchorsRule {
-    fn check(&self, context: &LintContext, config: &LintConfig) -> Vec<Finding> {
+    fn check_into(
+        &self,
+        context: &LintContext,
+        config: &LintConfig,
+        sink: &mut DiagnosticSink<'_>,
+    ) {
         scan_anchors(
             context.source(),
             context.source_context(),
             config.rules.invalid_anchor.options,
-        )
+            sink,
+        );
     }
 }
 
@@ -119,13 +126,14 @@ fn scan_anchors(
     source: &str,
     source_context: &SourceContext<'_>,
     options: InvalidAnchorsOptions,
-) -> Vec<Finding> {
+    sink: &mut DiagnosticSink<'_>,
+) {
     let mut scan = AnchorScan {
         source_context,
         options,
         state: ScanState::new(),
         seen: HashMap::new(),
-        diagnostics: Vec::new(),
+        sink,
     };
 
     for (line_idx, (line_start_offset, line)) in source_lines(source).enumerate() {
@@ -183,18 +191,17 @@ fn scan_anchors(
     }
 
     scan.end_document();
-    scan.diagnostics
 }
 
 // ── Line-level anchor scanner ──────────────────────────────────────────────
 
 /// Line scanner that accumulates anchor definitions and duplicate diagnostics.
-struct AnchorScan<'a> {
+struct AnchorScan<'a, 's, 'd> {
     source_context: &'a SourceContext<'a>,
     options: InvalidAnchorsOptions,
     state: ScanState,
     seen: HashMap<String, Anchor>,
-    diagnostics: Vec<Finding>,
+    sink: &'s mut DiagnosticSink<'d>,
 }
 
 /// An anchor definition of the current document.
@@ -206,7 +213,7 @@ struct Anchor {
     used: bool,
 }
 
-impl AnchorScan<'_> {
+impl AnchorScan<'_, '_, '_> {
     /// Reports the unused anchors of the finished document and starts a new one.
     fn end_document(&mut self) {
         if self.options.forbid_unused_anchors {
@@ -214,7 +221,7 @@ impl AnchorScan<'_> {
                 self.seen.iter().filter(|(_, a)| !a.used).collect();
             unused.sort_by_key(|(_, anchor)| anchor.span.start.offset());
             for (name, anchor) in unused {
-                self.diagnostics.push(
+                self.sink.push(
                     Finding::new(
                         format!("anchor '&{name}' is never used by an alias"),
                         anchor.span,
@@ -295,7 +302,7 @@ impl AnchorScan<'_> {
                             .span_at(ByteOffset::new(line_start_offset + i), name.len() + 1);
                         let first_line = self.seen.get(name).map_or(line_number, |a| a.first_line);
                         if self.options.forbid_duplicated_anchors && self.seen.contains_key(name) {
-                            self.diagnostics.push(
+                            self.sink.push(
                                 Finding::new(
                                     format!(
                                         "anchor '&{name}' is defined multiple times; \

@@ -2,6 +2,7 @@
 
 use super::RuleId;
 use super::spacing::SpaceViolation;
+use crate::DiagnosticSink;
 use crate::config::RuleName;
 use crate::nodes::Node;
 use serde::{Deserialize, Serialize};
@@ -70,7 +71,12 @@ impl super::LintRule for ColonsRule {
 }
 
 impl super::SourceRule for ColonsRule {
-    fn check(&self, context: &LintContext, config: &LintConfig) -> Vec<Finding> {
+    fn check_into(
+        &self,
+        context: &LintContext,
+        config: &LintConfig,
+        sink: &mut DiagnosticSink<'_>,
+    ) {
         let source = context.source();
         let source_context = context.source_context();
         let tokenizer = context.flow_tokenizer();
@@ -79,7 +85,6 @@ impl super::SourceRule for ColonsRule {
         let max_spaces_before = options.max_spaces_before;
         let max_spaces_after = options.max_spaces_after;
 
-        let mut diagnostics = Vec::new();
         let colons = tokenizer.tokens(TokenType::Colon);
         // The node index is only needed once a single space before a colon is about to be reported
         let alias_ends = LazyCell::new(|| {
@@ -107,7 +112,7 @@ impl super::SourceRule for ColonsRule {
                 max_spaces_before,
                 &alias_ends,
             ) {
-                diagnostics.push(diag);
+                sink.push(diag);
             }
 
             // Check spaces after colon
@@ -117,11 +122,9 @@ impl super::SourceRule for ColonsRule {
                 colon.span.start.offset(),
                 max_spaces_after,
             ) {
-                diagnostics.push(diag);
+                sink.push(diag);
             }
         }
-
-        diagnostics
     }
 }
 
@@ -190,6 +193,8 @@ fn check_spaces_before_colon(
         return Some(SpaceViolation::TooMany.finding(
             source_context,
             colon_offset,
+            spaces,
+            max_spaces,
             format!("too many spaces before colon (expected at most {max_spaces}, found {spaces})"),
         ));
     }
@@ -234,6 +239,8 @@ fn check_spaces_after_colon(
         return Some(SpaceViolation::TooMany.finding(
             source_context,
             offset,
+            spaces,
+            max_spaces,
             format!("too many spaces after colon (expected at most {max_spaces}, found {spaces})"),
         ));
     }

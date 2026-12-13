@@ -5,7 +5,7 @@ use saphyr_parser::{Event, ScalarStyle, Tag};
 use super::walk::EventSink;
 use crate::emitter::EmitterConfig;
 use crate::error::EmitResult;
-use crate::streaming::{MAX_IMPLICIT_KEY_CHARS, write_double_quoted};
+use crate::streaming::{MAX_IMPLICIT_KEY_CHARS, generated_anchor_name, write_double_quoted};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -92,8 +92,18 @@ impl FlowWriter {
         }
     }
 
-    fn open(&mut self, kind: Kind, text: &str) {
+    /// Writes `&name ` or `*name` for the anchor `id`.
+    fn push_anchor(&mut self, indicator: char, id: usize) {
+        self.out.push(indicator);
+        self.out.push_str(&generated_anchor_name(id));
+    }
+
+    fn open(&mut self, kind: Kind, anchor: usize, text: &str) {
         self.begin_node();
+        if anchor > 0 {
+            self.push_anchor('&', anchor);
+            self.out.push(' ');
+        }
         self.out.push_str(text);
         self.frames.push(Frame {
             kind,
@@ -129,11 +139,16 @@ impl EventSink for FlowWriter {
                 self.mark_long_key(start);
                 self.end_node();
             }
-            Event::SequenceStart(..) => self.open(Kind::Sequence, "["),
-            Event::MappingStart(_, tag) if is_set(tag.as_deref()) => {
-                self.open(Kind::Set, "!!set {");
+            Event::SequenceStart(anchor, _) => self.open(Kind::Sequence, anchor, "["),
+            Event::MappingStart(anchor, tag) if is_set(tag.as_deref()) => {
+                self.open(Kind::Set, anchor, "!!set {");
             }
-            Event::MappingStart(..) => self.open(Kind::Mapping, "{"),
+            Event::MappingStart(anchor, _) => self.open(Kind::Mapping, anchor, "{"),
+            Event::Alias(anchor) => {
+                self.begin_node();
+                self.push_anchor('*', anchor);
+                self.end_node();
+            }
             Event::SequenceEnd => self.close(']'),
             Event::MappingEnd => self.close('}'),
             _ => {}

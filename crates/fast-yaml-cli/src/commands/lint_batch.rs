@@ -14,12 +14,13 @@ use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Mutex, PoisonError};
 
 use anyhow::{Context, Result};
 use fast_yaml_core::fs::DisplayPath;
 use fast_yaml_core::limits::{MaxInputBytes, ParseLimits};
 use fast_yaml_core::{LimitKind, ParseError};
-use fast_yaml_linter::config::{CanonicalPath, MaxDiagnostics};
+use fast_yaml_linter::config::{CanonicalPath, MaxLintNodes};
 use fast_yaml_linter::formatter::{
     FileReport as ReportedFile, Findings, JsonDiagnostic, ReportFormat, input_error_diagnostic,
     syntax_diagnostic,
@@ -36,7 +37,7 @@ use serde::ser::{SerializeSeq, Serializer};
 use serde_json::ser::PrettyFormatter;
 
 use crate::cli::{LintFormat, LintOutput};
-use crate::commands::lint::{Filtered, ReportFilter, Shown, Verdict, report_source};
+use crate::commands::lint::{Verdict, report_source};
 use crate::config::CommonConfig;
 use crate::discovery::FileDiscovery;
 use crate::error::{ExitCode, RaiseHint};
@@ -152,6 +153,10 @@ struct Linters {
     lane: ScanAheadLane,
     first: Linter,
     full: Linter,
+    /// Held while a file that may take more than its worker's share of the lint budget is
+    /// linted, so the batch never holds two of them at once.
+    heavy: Mutex<()>,
+    share: usize,
 }
 
 impl Linters {
@@ -164,6 +169,8 @@ impl Linters {
         Self {
             first: Linter::with_config(config.clone().with_parse_limits(first_limits)),
             full: Linter::with_config(config.clone()),
+            heavy: Mutex::new(()),
+            share: config.max_nodes.get() / workers.get(),
             lane,
         }
     }
@@ -179,8 +186,12 @@ impl Linters {
     fn lint(
         &self,
         source: &LintSource<'_>,
+        len: usize,
         path: &CanonicalPath,
     ) -> Result<Vec<Diagnostic>, LintError> {
+        // A poisoned lock guards no data
+        let _turn = (MaxLintNodes::units_upper(len) > self.share)
+            .then(|| self.heavy.lock().unwrap_or_else(PoisonError::into_inner));
         let first = self.lane.first_limit();
         self.lane.run(
             |limit| {
@@ -208,11 +219,10 @@ fn lint_one<F: OutputFormat>(
     path: &Path,
     linter: &Linters,
     format: &F,
-    filter: ReportFilter,
 ) -> FileReport<F::Payload, F::Salvage> {
     FileReport {
         path: path.to_path_buf(),
-        outcome: lint_content(path, linter, format, filter),
+        outcome: lint_content(path, linter, format),
     }
 }
 
@@ -220,7 +230,6 @@ fn lint_content<F: OutputFormat>(
     path: &Path,
     linter: &Linters,
     format: &F,
-    filter: ReportFilter,
 ) -> Result<Linted<F::Payload>, Failed<F::Salvage>> {
     let failed = |failure: FileFailure, content: Option<&str>| Failed {
         salvage: format.salvage(&failure, content),
@@ -248,13 +257,11 @@ fn lint_content<F: OutputFormat>(
     let source = linter.source(&content).map_err(lint_failed)?;
     // discovery yields canonical paths
     let canonical = CanonicalPath::assume_canonical(path.to_path_buf());
-    let diagnostics = linter.lint(&source, &canonical).map_err(lint_failed)?;
-    let Filtered {
-        diagnostics,
-        verdict,
-    } = filter.apply(diagnostics);
+    let diagnostics = linter
+        .lint(&source, content.len(), &canonical)
+        .map_err(lint_failed)?;
     Ok(Linted {
-        has_errors: verdict == Verdict::Fail,
+        has_errors: Verdict::of(&diagnostics) == Verdict::Fail,
         payload: format.payload(diagnostics, &source),
     })
 }
@@ -271,7 +278,6 @@ pub fn execute_lint_batch(
     format: LintFormat,
     scan_ahead: ScanAheadPolicy,
     output: &OutputWriter,
-    max_diagnostics: Option<MaxDiagnostics>,
 ) -> Result<ExitCode> {
     let discovery = FileDiscovery::new(target.discovery.clone())
         .context("Failed to initialize file discovery")?;
@@ -291,10 +297,6 @@ pub fn execute_lint_batch(
     let file_paths: Vec<PathBuf> = files.iter().map(|f| f.path.clone()).collect();
     output.ensure_not_inputs(file_paths.iter().map(PathBuf::as_path))?;
     let linter = Linters::new(lint_config, scan_ahead, workers);
-    let filter = ReportFilter {
-        shown: Shown::of(common.output.is_quiet()),
-        max_diagnostics,
-    };
     let mut sink = output.sink()?;
 
     let any_errors = match format.output() {
@@ -305,16 +307,14 @@ pub fn execute_lint_batch(
             &TextOutput {
                 color: common.output.color(),
             },
-            filter,
             &mut sink,
         ),
-        LintOutput::Json => run_batch(&pool, &file_paths, &linter, &JsonOutput, filter, &mut sink),
+        LintOutput::Json => run_batch(&pool, &file_paths, &linter, &JsonOutput, &mut sink),
         LintOutput::Report(format) => run_batch(
             &pool,
             &file_paths,
             &linter,
             &ReportOutput { format },
-            filter,
             &mut sink,
         ),
     }?;
@@ -334,14 +334,13 @@ fn run_batch<F: OutputFormat>(
     file_paths: &[PathBuf],
     linter: &Linters,
     format: &F,
-    filter: ReportFilter,
     sink: &mut OutputSink,
 ) -> Result<bool> {
     let window = pool
         .current_num_threads()
         .saturating_mul(WINDOW_PER_WORKER)
         .max(1);
-    let lint_nth = |index: usize| lint_one(&file_paths[index], linter, format, filter);
+    let lint_nth = |index: usize| lint_one(&file_paths[index], linter, format);
 
     run_ordered(pool, file_paths.len(), window, &lint_nth, |reports| {
         format.emit(sink, stderr_sink(), reports)

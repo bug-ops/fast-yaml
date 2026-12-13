@@ -78,7 +78,7 @@ fn format_files_honors_the_worker_count() {
     let out = processor.format_files(
         &paths,
         &fast_yaml_core::EmitterConfig::new(),
-        CommentPolicy::Reject,
+        CommentPolicy::Keep,
     );
     assert_eq!(out.len(), 24);
     assert!(out.iter().all(|(_, r)| r.is_ok()));

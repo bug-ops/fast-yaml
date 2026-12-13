@@ -126,8 +126,10 @@ fy parse --max-input-bytes 10MiB --max-depth 64 --max-alias-bytes 1MiB --max-doc
 | Alias expansion | `--max-alias-bytes` | 64 MiB | 1 B to 1 GiB |
 | Documents per stream | `--max-documents` | 100000 | 1 to 10000000 |
 | Parser scan-ahead | `--max-scan-ahead` | 4 MiB | 1 B to 1 GiB |
+| Diagnostics per file (`fy lint`) | `--max-diagnostics` | 10000 | 1 or more |
+| Lint units per file (`fy lint`) | `--max-lint-nodes` | 16 Mi | 1 or more |
 
-A limit that is hit fails with a `YAML resource limit exceeded` error (exit 1) and a hint naming the flag to raise. For `fy lint`, `max-input-bytes`, `max-scan-ahead` and `max-diagnostics` can also be set in the config file. A config file that `fy lint` discovers on its own can only lower `max-input-bytes` and `max-scan-ahead`; raising them takes `--config <FILE>` or the flag.
+A limit that is hit on a single input fails with an error and a hint naming the flag to raise (exit 1); in a `fy lint` batch the file is reported and the run exits 2. `--max-diagnostics` is the exception: it truncates the report, adds one `diagnostic-limit` summary and does not change the exit code. For `fy lint`, `max-input-bytes`, `max-scan-ahead` and `max-diagnostics` can also be set in the config file. A config file that `fy lint` discovers on its own can only lower `max-input-bytes`, `max-scan-ahead` and `max-diagnostics`; raising them takes `--config <FILE>` or the flag.
 
 `fy convert yaml` also caps one JSON document at 4 Mi (4,194,304) values and keys, and at 256 MiB of YAML indentation implied by its nesting.
 
@@ -144,6 +146,20 @@ data = fast_yaml.safe_load(
 ```
 
 **Resource Limits (Node.js):** `processFiles` and `formatFiles` accept `maxDepth`, `maxAliasBytes`, `maxScanAhead` and `maxDocuments`; `LintConfig` and `BatchConfig` accept `maxInputBytes`.
+
+**Untrusted Projects (`fy`):**
+
+A `.fast-yaml.yaml` that `fy` discovers in a checked-out project is untrusted input. It can only lower the limits above, and a schema it names (`rules.schema.path`) must:
+
+- be inside the config file's directory, after symlinks are followed, with every `$ref` inside the directory of the schema;
+- use only patterns the linear-time regex engine supports (no look-around or backreferences);
+- have no `$dynamicRef` or `$recursiveRef`, and apply no more than 10,000 subschemas to one value (and 1,000,000 while the schema is checked).
+
+`--config` and `--schema` are **trusted**: they can raise limits and name any schema file, and such a schema runs without the last two restrictions. Do not pass them a file from a source you do not trust. Schemas are never fetched over the network.
+
+- `fy lsp` applies the config discovered from its working directory, so the rules above apply to a project you open in an editor. The server reads each protocol message whole before it checks `max-input-bytes`, so it trusts the editor that starts it.
+- `fy lint --fix` rewrites files in place. It refuses symlinks, and directory walks refuse hard links; a hard-linked file that you name explicitly is written through.
+- Python `base_dir` and Node.js `baseDir` confine `format_files_in_place` / `formatFilesInPlace` to one directory. The checks are stat-based: a concurrent directory swap or `chdir` is not stopped, and `hard_links="write"` writes through a hard link whose other names are outside the directory.
 
 **Untrusted Input:**
 - Always use `safe_load()` for untrusted YAML (not `load()`)
@@ -235,7 +251,7 @@ Security-critical code areas requiring extra scrutiny:
 - Input that is not valid UTF-8, contains NUL, or is UTF-16/UTF-32 is rejected with an error
 - File writes (`-i`, `-o`) are atomic, refuse read-only files, and `-o` refuses to overwrite an input file
 - `fy` refuses a directory argument or glob base reached through a symlink (a file named explicitly inside a symlinked directory is still followed)
-- Python `format_files_in_place` and Node.js `formatFilesInPlace` refuse hard links, symlinks and commented files unless allowed; symlinked parent directories are followed, so check paths from an untrusted tree against a base directory
+- Python `format_files_in_place` and Node.js `formatFilesInPlace` refuse hard links and symlinks unless allowed; symlinked parent directories are followed, so pass `base_dir` / `baseDir` for paths from an untrusted tree
 - File names are escaped in terminal output so a hostile name cannot forge lines or move the cursor
 
 **Dependency Security:**
@@ -254,6 +270,11 @@ Security-critical code areas requiring extra scrutiny:
 - Inputs above `--max-input-bytes` (default 100 MiB) are rejected; raising the limit raises memory use accordingly
 - Parser memory is roughly 190x the `--max-scan-ahead` value per input; batch runs with many workers multiply that by the worker count
 - Parallel processing is available for multi-document streams and file batches
+
+**Lint Memory:**
+- A lint is bounded per file by the input size, the lint-unit budget and the diagnostic cap. The worst peak measured with the defaults is 1.64 GiB for one file; batch runs can multiply it by the worker count
+- On macOS the system allocator caches large freed blocks, which can raise the resident memory of a batch run well above that of one file (about 2x measured); `MallocLargeCache=0` avoids it
+- Python and Node.js apply the same 10000-diagnostic and 16 Mi-unit defaults; only the diagnostic cap can be changed there
 
 **Nested Structures and Aliases:**
 - Nesting depth is capped (default 256, maximum 512; flow collections stop at 255)

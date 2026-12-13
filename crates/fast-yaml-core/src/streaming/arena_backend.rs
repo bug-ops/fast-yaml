@@ -9,9 +9,9 @@ use std::fmt::Write as FmtWrite;
 
 use bumpalo::Bump;
 
-use super::Context;
 use super::formatter::StreamingFormatter;
 use super::traits::{AnchorStoreOps, ContextStackOps, FormatterBackend};
+use super::{Context, Formatted};
 use crate::emitter::EmitterConfig;
 use crate::error::EmitResult;
 use crate::input::NormalizedInput;
@@ -174,6 +174,13 @@ pub fn format_normalized(
     input: &NormalizedInput<'_>,
     config: &EmitterConfig,
 ) -> EmitResult<String> {
+    super::settle(input.as_str(), |text| {
+        format_pass(&NormalizedInput::new(text)?, config)
+    })
+}
+
+/// One formatting pass over `input`.
+fn format_pass(input: &NormalizedInput<'_>, config: &EmitterConfig) -> EmitResult<Formatted> {
     let parser = input.scanner(config.parse_limits.max_scan_ahead);
     let input = input.as_str();
     // Create arena sized for typical YAML overhead
@@ -201,7 +208,7 @@ pub fn format_normalized(
         formatter.format_event(event, span)?;
     }
 
-    Ok(formatter.finish())
+    formatter.finish()
     // Arena dropped here - all temporary allocations freed at once
 }
 

@@ -9,13 +9,18 @@ use std::fmt::Write;
 
 use saphyr_parser::{Event, ScalarStyle, Span, Tag};
 
+mod placement;
+
 use super::anchors::AnchorNames;
 use super::directives::DirectiveScanner;
+use super::generated_anchor_name;
+use super::style::{CommentPolicy, QuoteStyle};
 use super::traits::{AnchorStoreOps, ContextStackOps, FormatterBackend};
-use super::{Context, INDENT_SPACES, MAX_ANCHOR_ID, MAX_IMPLICIT_KEY_CHARS};
+use super::{Context, Formatted, INDENT_SPACES, MAX_ANCHOR_ID, MAX_IMPLICIT_KEY_CHARS};
 use crate::emitter::{EmitterConfig, block_scalar_header};
 use crate::error::{EmitError, EmitResult};
 use crate::limits::Indent;
+use placement::{SourceShape, Weave};
 
 /// Width of the `"- "` sequence entry indicator.
 const DASH_WIDTH: usize = 2;
@@ -23,6 +28,16 @@ const DASH_WIDTH: usize = 2;
 /// Absolute output column at which the entries of a block collection start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Column(usize);
+
+/// An open block collection.
+#[derive(Debug, Clone, Copy)]
+struct Scope {
+    column: Column,
+    /// Column of the entries in the source; `None` for a flow collection.
+    source_column: Option<usize>,
+    /// Whether the collection is, or lies inside, an explicit key.
+    in_key: bool,
+}
 
 /// Kind of a block collection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,6 +83,7 @@ struct PendingStart {
     kind: CollectionKind,
     anchor_id: usize,
     tag: Option<Tag>,
+    shape: SourceShape,
 }
 
 /// Whether `c` is a YAML non-printable that only a double-quoted escape can represent (tab excluded),
@@ -135,6 +151,16 @@ pub fn write_double_quoted(out: &mut String, value: &str) {
 
 /// Characters YAML 1.1 readers take for line breaks (NEL, LS, PS); a block scalar cannot hold them.
 const YAML_11_BREAKS: [char; 3] = ['\u{85}', '\u{2028}', '\u{2029}'];
+
+/// Applies the configured quoting to a quoted scalar; [`effective_style`] then falls back to
+/// double quotes for a value single quotes cannot hold.
+const fn requote(style: ScalarStyle, quote: QuoteStyle) -> ScalarStyle {
+    match (quote, style) {
+        (QuoteStyle::Single, ScalarStyle::DoubleQuoted) => ScalarStyle::SingleQuoted,
+        (QuoteStyle::Double, ScalarStyle::SingleQuoted) => ScalarStyle::DoubleQuoted,
+        _ => style,
+    }
+}
 
 /// Returns the style a scalar must be written in to round-trip its value.
 ///
@@ -259,8 +285,12 @@ pub struct StreamingFormatter<'a, B: FormatterBackend> {
     config: &'a EmitterConfig,
     indent: Indent,
     output: String,
-    /// Entry columns of the open block collections, innermost last.
-    columns: Vec<Column>,
+    /// Open block collections, innermost last.
+    scopes: Vec<Scope>,
+    /// Comments and blank lines of the source; `None` when neither is kept.
+    weave: Option<Weave<'a>>,
+    /// Column at which the content of the node being written continues after a line break.
+    node_column: usize,
     /// Tracks whether we need to emit a newline before the next value
     pending_newline: bool,
     /// Tracks whether the last character written was a newline.
@@ -316,7 +346,9 @@ impl<'a, B: FormatterBackend> StreamingFormatter<'a, B> {
             config,
             indent: config.indent,
             output: String::with_capacity(output_capacity),
-            columns: Vec::new(),
+            scopes: Vec::new(),
+            weave: Weave::new(config, source),
+            node_column: 0,
             pending_newline: false,
             last_char_newline: true, // Empty buffer conceptually "ends with" newline
             pending_space: false,
@@ -347,7 +379,7 @@ impl<'a, B: FormatterBackend> StreamingFormatter<'a, B> {
 
     /// Returns the entry column of the innermost open collection (0 at root).
     fn column(&self) -> Column {
-        self.columns.last().copied().unwrap_or(Column(0))
+        self.scopes.last().map_or(Column(0), |scope| scope.column)
     }
 
     /// Returns the entry column of a collection opened in context `ctx`.
@@ -448,7 +480,10 @@ impl<'a, B: FormatterBackend> StreamingFormatter<'a, B> {
             self.name_anchor(*anchor_id, span);
         }
         self.anchor_names.advance(&event, span);
-        self.dispatch(event, span)
+        let shape = self.read_trivia(&event, span)?;
+        self.dispatch(event, span, shape)?;
+        self.finish_verbatim();
+        Ok(())
     }
 
     /// Gives a new anchor its original name, or leaves it to be generated as `anchor{id}`.
@@ -472,22 +507,31 @@ impl<'a, B: FormatterBackend> StreamingFormatter<'a, B> {
             store.set_name(anchor_id, name);
             return;
         }
-        let mut generated = format!("anchor{anchor_id}");
+        let mut generated = generated_anchor_name(anchor_id);
         let mut attempt = 0;
         while self.name_owner.contains_key(&generated) {
             attempt += 1;
-            generated = format!("anchor{anchor_id}_{attempt}");
+            generated = format!("{}_{attempt}", generated_anchor_name(anchor_id));
         }
         store.set_name(anchor_id, &generated);
     }
 
-    fn dispatch(&mut self, event: Event<'_>, span: Span) -> EmitResult<()> {
+    fn dispatch(&mut self, event: Event<'_>, span: Span, shape: SourceShape) -> EmitResult<()> {
         match event {
             Event::DocumentStart(explicit) => {
                 self.name_owner.clear();
                 self.anchor_base = self.max_anchor_id;
+                if self.docs_started == 0 {
+                    self.set_just_opened(true);
+                }
                 if explicit || self.config.explicit_start || self.docs_started > 0 {
-                    if explicit && let Some(directives) = self.directives.before(span.start.line())
+                    self.write_document_comments()?;
+                    self.settle_blanks();
+                    if explicit
+                        && let Some(directives) = self.directives.before(
+                            span.start.line(),
+                            self.config.comments == CommentPolicy::Keep,
+                        )
                     {
                         if self.docs_started > 0 {
                             self.output.push_str("...\n");
@@ -497,6 +541,7 @@ impl<'a, B: FormatterBackend> StreamingFormatter<'a, B> {
                     self.output.push_str("---");
                     self.pending_newline = true;
                     self.last_char_newline = false;
+                    self.set_just_opened(true);
                 }
                 self.docs_started += 1;
             }
@@ -506,6 +551,7 @@ impl<'a, B: FormatterBackend> StreamingFormatter<'a, B> {
                     self.output.push('\n');
                     self.last_char_newline = true;
                 }
+                self.write_document_comments()?;
             }
 
             Event::Scalar(value, style, anchor_id, tag) => {
@@ -513,7 +559,7 @@ impl<'a, B: FormatterBackend> StreamingFormatter<'a, B> {
             }
 
             Event::SequenceStart(anchor_id, tag) => {
-                self.defer_collection(CollectionKind::Sequence, anchor_id, tag);
+                self.defer_collection(CollectionKind::Sequence, anchor_id, tag, shape);
             }
 
             Event::SequenceEnd => {
@@ -521,7 +567,7 @@ impl<'a, B: FormatterBackend> StreamingFormatter<'a, B> {
             }
 
             Event::MappingStart(anchor_id, tag) => {
-                self.defer_collection(CollectionKind::Mapping, anchor_id, tag);
+                self.defer_collection(CollectionKind::Mapping, anchor_id, tag, shape);
             }
 
             Event::MappingEnd => {
@@ -529,11 +575,13 @@ impl<'a, B: FormatterBackend> StreamingFormatter<'a, B> {
             }
 
             Event::Alias(anchor_id) => {
-                self.emit_alias(anchor_id);
+                self.emit_alias(anchor_id)?;
             }
 
+            Event::StreamEnd => self.write_document_comments()?,
+
             // Events that require no action
-            Event::StreamStart | Event::StreamEnd | Event::Nothing => {}
+            Event::StreamStart | Event::Nothing => {}
         }
         Ok(())
     }
@@ -545,7 +593,7 @@ impl<'a, B: FormatterBackend> StreamingFormatter<'a, B> {
         anchor_id: usize,
         tag: Option<&Tag>,
     ) -> EmitResult<()> {
-        let mut style = effective_style(value, style);
+        let mut style = effective_style(value, requote(style, self.config.style.quote));
         // saphyr reads an empty root block scalar together with the next `---` as one document
         if value.is_empty()
             && matches!(style, ScalarStyle::Literal | ScalarStyle::Folded)
@@ -557,12 +605,22 @@ impl<'a, B: FormatterBackend> StreamingFormatter<'a, B> {
             ScalarStyle::Literal | ScalarStyle::Folded => NodeShape::BlockScalar,
             _ => NodeShape::Inline,
         };
-        let ctx = self.begin_inline_node(shape);
+        if self.weave().is_some() && self.current_context() == Context::MappingKey {
+            self.move_properties_before();
+            if shape == NodeShape::BlockScalar && self.has_inner_comment() {
+                self.refuse_ignore()?;
+            }
+        }
+        let had_comment = self.has_inner_comment();
+        let ctx = self.begin_inline_node(shape)?;
         let node_start = self.output.len();
 
         self.emit_scalar_node(value, style, anchor_id, tag)?;
 
         if self.is_too_long_key(ctx, shape, node_start) {
+            if had_comment {
+                return Err(self.long_key_comment());
+            }
             self.begin_explicit_key(node_start);
             self.emit_scalar_node(value, style, anchor_id, tag)?;
             self.end_explicit_key(ctx);
@@ -589,6 +647,7 @@ impl<'a, B: FormatterBackend> StreamingFormatter<'a, B> {
 
     /// Rewinds to `node_start` and writes the explicit key indicator.
     fn begin_explicit_key(&mut self, node_start: usize) {
+        self.mark_unsettled();
         self.output.truncate(node_start);
         self.output.push_str("? ");
     }
@@ -610,7 +669,8 @@ impl<'a, B: FormatterBackend> StreamingFormatter<'a, B> {
     ) -> EmitResult<()> {
         let wrote_properties = self.emit_properties(anchor_id, tag)?;
         let tagged_empty = tag.is_some() && style == ScalarStyle::Plain && value.is_empty();
-        if wrote_properties && !tagged_empty {
+        let broke = wrote_properties && self.write_after_properties(self.node_column)?;
+        if wrote_properties && !tagged_empty && !broke {
             self.output.push(' ');
         }
 
@@ -619,25 +679,44 @@ impl<'a, B: FormatterBackend> StreamingFormatter<'a, B> {
         } else {
             ScalarTyping::Implicit
         };
-        self.emit_value_with_style(value, style, typing);
-        Ok(())
+        self.emit_value_with_style(value, style, typing)
     }
 
     /// Writes the pending newline and the context prefix of a scalar, alias or empty
     /// flow collection; returns the context the node was written in.
     ///
     /// A block scalar in key position is written as an explicit `? ` key.
-    fn begin_inline_node(&mut self, shape: NodeShape) -> Context {
+    fn begin_inline_node(&mut self, shape: NodeShape) -> EmitResult<Context> {
         self.begin_explicit_value();
         let ctx = self.current_context();
+        // Only comments between a node's properties and its content need the column.
+        if self.weave().is_some() {
+            self.node_column = match ctx {
+                Context::Sequence => self.column().0 + DASH_WIDTH,
+                Context::MappingValue => self.column().0 + self.indent.get(),
+                _ => self.column().0,
+            };
+        }
 
         // Handle pending newline from document start or collection start
-        self.flush_pending_newline();
+        self.flush_pending_newline()?;
 
         match ctx {
-            Context::Sequence => self.write_dash_prefix(),
+            Context::Sequence => {
+                let after = self.write_before_entry(ctx)?;
+                self.write_entry_indent();
+                self.mark_entry(ctx)?;
+                self.write_dash();
+                self.write_after_dash(after)?;
+            }
             Context::MappingKey => {
-                self.write_key_indent();
+                self.write_before_entry(ctx)?;
+                self.write_entry_indent();
+                if shape == NodeShape::BlockScalar {
+                    self.refuse_ignore()?;
+                } else {
+                    self.mark_entry(ctx)?;
+                }
                 if shape == NodeShape::BlockScalar {
                     self.output.push_str("? ");
                     self.last_char_newline = false;
@@ -645,16 +724,23 @@ impl<'a, B: FormatterBackend> StreamingFormatter<'a, B> {
             }
             // Root level needs no prefix; mapping value emits pending space.
             // Explicit* are consumed by begin_explicit_value and never current here.
-            Context::Root | Context::ExplicitKey | Context::ExplicitValue => {}
+            Context::Root => {
+                self.write_before_entry(ctx)?;
+                self.mark_entry(ctx)?;
+            }
+            Context::ExplicitKey | Context::ExplicitValue => {}
             Context::MappingValue => {
-                if self.pending_space {
+                if self.write_before_value()? {
+                    self.pending_space = false;
+                } else if self.pending_space {
                     self.output.push(' ');
                     self.pending_space = false;
                     self.last_char_newline = false;
                 }
             }
         }
-        ctx
+        self.set_just_opened(false);
+        Ok(ctx)
     }
 
     /// Writes the context suffix of a node started by `begin_inline_node`.
@@ -687,26 +773,32 @@ impl<'a, B: FormatterBackend> StreamingFormatter<'a, B> {
     }
 
     /// Writes the newline deferred after `---`, so the next node starts on its own line.
-    fn flush_pending_newline(&mut self) {
+    #[inline]
+    fn flush_pending_newline(&mut self) -> EmitResult<()> {
         if self.pending_newline {
+            self.write_marker_comments()?;
             self.output.push('\n');
             self.pending_newline = false;
             self.last_char_newline = true;
         }
+        Ok(())
     }
 
-    /// Writes the `"- "` prefix of a sequence entry.
-    fn write_dash_prefix(&mut self) {
-        if !self.take_after_dash() {
-            self.write_indent();
-        }
+    /// Writes the `"- "` indicator of a sequence entry.
+    fn write_dash(&mut self) {
         self.output.push_str("- ");
         self.last_char_newline = false;
     }
 
-    /// Writes the indentation of a mapping key, unless an outer dash already placed the cursor.
-    fn write_key_indent(&mut self) {
-        if !self.take_after_dash() {
+    /// Writes the indentation of an entry, unless an outer dash already placed the cursor.
+    fn write_entry_indent(&mut self) {
+        // Nothing may follow a comment on its line.
+        if self.comment_is_open() {
+            self.take_after_dash();
+            self.output.push('\n');
+            self.last_char_newline = true;
+            self.write_indent();
+        } else if !self.take_after_dash() {
             self.write_indent();
         }
     }
@@ -716,7 +808,12 @@ impl<'a, B: FormatterBackend> StreamingFormatter<'a, B> {
         std::mem::replace(&mut self.cursor, Cursor::Normal) == Cursor::AfterDash
     }
 
-    fn emit_value_with_style(&mut self, value: &str, style: ScalarStyle, typing: ScalarTyping) {
+    fn emit_value_with_style(
+        &mut self,
+        value: &str,
+        style: ScalarStyle,
+        typing: ScalarTyping,
+    ) -> EmitResult<()> {
         match style {
             ScalarStyle::Plain => {
                 let fixed = if typing == ScalarTyping::Implicit && value.is_empty() {
@@ -741,16 +838,17 @@ impl<'a, B: FormatterBackend> StreamingFormatter<'a, B> {
                 } else {
                     BlockStyle::Literal
                 };
-                self.emit_block_scalar(value, block);
+                self.emit_block_scalar(value, block)?;
             }
         }
+        Ok(())
     }
 
     /// Writes a literal or folded block scalar, always ending with a newline.
     ///
     /// Folded values that contain more-indented lines fall back to literal style,
     /// since those lines are exempt from folding.
-    fn emit_block_scalar(&mut self, value: &str, requested: BlockStyle) {
+    fn emit_block_scalar(&mut self, value: &str, requested: BlockStyle) -> EmitResult<()> {
         let body = value.trim_end_matches('\n');
         let trailing = value.len() - body.len();
         let folded = requested == BlockStyle::Folded
@@ -759,8 +857,13 @@ impl<'a, B: FormatterBackend> StreamingFormatter<'a, B> {
         let content_col = self.column().0 + self.indent.get();
 
         let indicator = if folded { '>' } else { '|' };
-        self.output
-            .push_str(&block_scalar_header(indicator, value, self.indent));
+        let header = block_scalar_header(indicator, value, self.indent);
+        // Blank lines after a keep-chomped scalar would become part of its value.
+        if header.contains('+') {
+            self.set_just_opened(true);
+        }
+        self.output.push_str(&header);
+        self.write_header_comment()?;
         self.output.push('\n');
 
         if body.is_empty() {
@@ -789,6 +892,7 @@ impl<'a, B: FormatterBackend> StreamingFormatter<'a, B> {
             }
         }
         self.last_char_newline = true;
+        Ok(())
     }
 
     /// Holds a collection start back until the next event shows whether it is empty.
@@ -797,11 +901,13 @@ impl<'a, B: FormatterBackend> StreamingFormatter<'a, B> {
         kind: CollectionKind,
         anchor_id: usize,
         tag: Option<Cow<'_, Tag>>,
+        shape: SourceShape,
     ) {
         self.pending_start = Some(PendingStart {
             kind,
             anchor_id,
             tag: tag.map(Cow::into_owned),
+            shape,
         });
     }
 
@@ -811,9 +917,10 @@ impl<'a, B: FormatterBackend> StreamingFormatter<'a, B> {
             kind,
             anchor_id,
             tag,
+            shape,
         }) = self.pending_start.take()
         {
-            self.start_collection(kind, anchor_id, tag.as_ref())?;
+            self.start_collection(kind, anchor_id, tag.as_ref(), shape)?;
         }
         Ok(())
     }
@@ -824,20 +931,31 @@ impl<'a, B: FormatterBackend> StreamingFormatter<'a, B> {
         kind: CollectionKind,
         anchor_id: usize,
         tag: Option<&Tag>,
+        shape: SourceShape,
     ) -> EmitResult<()> {
         self.begin_explicit_value();
         let ctx = self.current_context();
+        let column = self.child_column(ctx);
 
         // Handle pending newline
-        self.flush_pending_newline();
+        self.flush_pending_newline()?;
 
         // Write prefix and properties inline per context to avoid them landing on the wrong line.
         match ctx {
             Context::Sequence => {
-                self.write_dash_prefix();
+                let after = self.write_before_entry(ctx)?;
+                self.write_entry_indent();
+                self.mark_entry(ctx)?;
+                self.write_dash();
+                self.write_after_dash(after)?;
                 if self.emit_properties(anchor_id, tag)? {
                     // Properties occupy the "- " line, so children need fresh indentation.
-                    self.output.push('\n');
+                    self.write_after_properties(column.0)?;
+                    let trimmed = self.output.trim_end_matches(' ').len();
+                    self.output.truncate(trimmed);
+                    if !self.output.ends_with('\n') {
+                        self.output.push('\n');
+                    }
                     self.last_char_newline = true;
                 } else {
                     self.cursor = Cursor::AfterDash;
@@ -845,7 +963,11 @@ impl<'a, B: FormatterBackend> StreamingFormatter<'a, B> {
             }
             Context::MappingKey => {
                 // Collection as mapping key: explicit `?` entry, children on following lines.
-                self.write_key_indent();
+                self.mark_unsettled();
+                self.refuse_ignore()?;
+                self.move_properties_before();
+                self.write_before_entry(ctx)?;
+                self.write_entry_indent();
                 self.output.push('?');
                 self.emit_properties_after_space(anchor_id, tag)?;
                 self.output.push('\n');
@@ -854,14 +976,33 @@ impl<'a, B: FormatterBackend> StreamingFormatter<'a, B> {
             Context::MappingValue => {
                 // The pending_space after colon is dropped: "key: &anchor\n" or "key:\n".
                 self.pending_space = false;
-                self.emit_properties_after_space(anchor_id, tag)?;
-                self.output.push('\n');
+                if self.comment_is_open() && (anchor_id > 0 || tag.is_some()) {
+                    self.output.push('\n');
+                    self.push_spaces(column.0);
+                    self.emit_properties(anchor_id, tag)?;
+                } else {
+                    self.emit_properties_after_space(anchor_id, tag)?;
+                }
+                self.write_after_properties(column.0)?;
+                let trimmed = self.output.trim_end_matches(' ').len();
+                self.output.truncate(trimmed);
+                if !self.output.ends_with('\n') {
+                    self.output.push('\n');
+                }
                 self.last_char_newline = true;
             }
             // Explicit* are consumed by begin_explicit_value and never current here.
             Context::Root | Context::ExplicitKey | Context::ExplicitValue => {
+                let after = self.write_before_entry(ctx)?;
+                debug_assert!(after.is_empty());
+                if shape.column.is_none() {
+                    self.mark_entry(ctx)?;
+                }
                 if self.emit_properties(anchor_id, tag)? {
-                    self.output.push('\n');
+                    self.write_after_properties(column.0)?;
+                    if !self.output.ends_with('\n') {
+                        self.output.push('\n');
+                    }
                     self.last_char_newline = true;
                 }
             }
@@ -873,9 +1014,19 @@ impl<'a, B: FormatterBackend> StreamingFormatter<'a, B> {
             _ => {}
         }
 
-        let column = self.child_column(ctx);
+        let in_key =
+            ctx == Context::MappingKey || self.scopes.last().is_some_and(|scope| scope.in_key);
         self.backend.context_stack_mut().push(kind.entry_context());
-        self.columns.push(column);
+        self.scopes.push(Scope {
+            column,
+            source_column: shape.column,
+            in_key,
+        });
+        self.set_just_opened(true);
+        // Comments between `key:` and the first entry go on the lines after `key:`.
+        if ctx == Context::MappingValue {
+            self.write_before_entry(Context::MappingKey)?;
+        }
         Ok(())
     }
 
@@ -883,7 +1034,7 @@ impl<'a, B: FormatterBackend> StreamingFormatter<'a, B> {
         if let Some(PendingStart { anchor_id, tag, .. }) =
             self.pending_start.take_if(|pending| pending.kind == kind)
         {
-            let ctx = self.begin_inline_node(NodeShape::Inline);
+            let ctx = self.begin_inline_node(NodeShape::Inline)?;
             if self.emit_properties(anchor_id, tag.as_ref())? {
                 self.output.push(' ');
             }
@@ -899,16 +1050,17 @@ impl<'a, B: FormatterBackend> StreamingFormatter<'a, B> {
             "entry cursor left set at collection end"
         );
         self.cursor = Cursor::Normal;
+        self.write_collection_tail()?;
         self.backend.context_stack_mut().pop();
-        self.columns.pop();
+        self.scopes.pop();
         if self.current_context() == Context::ExplicitKey {
             self.set_context(Context::ExplicitValue);
         }
         Ok(())
     }
 
-    fn emit_alias(&mut self, anchor_id: usize) {
-        let ctx = self.begin_inline_node(NodeShape::Inline);
+    fn emit_alias(&mut self, anchor_id: usize) -> EmitResult<()> {
+        let ctx = self.begin_inline_node(NodeShape::Inline)?;
         let node_start = self.output.len();
 
         self.emit_alias_node(anchor_id);
@@ -922,10 +1074,11 @@ impl<'a, B: FormatterBackend> StreamingFormatter<'a, B> {
             self.begin_explicit_key(node_start);
             self.emit_alias_node(anchor_id);
             self.end_explicit_key(ctx);
-            return;
+            return Ok(());
         }
 
         self.end_inline_node(ctx, NodeShape::Inline);
+        Ok(())
     }
 
     /// Writes the alias reference `*name`.
@@ -958,12 +1111,21 @@ impl<'a, B: FormatterBackend> StreamingFormatter<'a, B> {
     }
 
     /// Completes formatting and returns the output.
-    pub(super) fn finish(mut self) -> String {
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EmitError::UnsupportedComment`] if a source comment was not written.
+    pub(super) fn finish(mut self) -> EmitResult<Formatted> {
+        self.verify_comments()?;
         // Ensure output ends with newline
         if !self.output.is_empty() && !self.last_char_newline {
             self.output.push('\n');
         }
-        self.output
+        self.verify_data()?;
+        Ok(Formatted {
+            recheck: self.recheck_position(),
+            text: self.output,
+        })
     }
 }
 
@@ -1193,7 +1355,7 @@ mod tests {
     fn strip_chomp_with_trailing_blanks_stable() {
         assert_eq!(
             assert_stable("a: |-\n  x\n\n\nb: 1\n"),
-            "a: |-\n  x\nb: 1\n"
+            "a: |-\n  x\n\nb: 1\n"
         );
     }
 

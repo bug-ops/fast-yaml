@@ -621,7 +621,7 @@ impl Value {
     }
 }
 
-fn key_order(left: &Value, right: &Value) -> Ordering {
+pub(crate) fn key_order(left: &Value, right: &Value) -> Ordering {
     match (left, right) {
         (Value::Bool(a), Value::Bool(b)) => a.cmp(b),
         (Value::String(a), Value::String(b)) => a.cmp(b),

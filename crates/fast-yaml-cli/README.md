@@ -5,7 +5,7 @@
 [![License](https://img.shields.io/crates/l/fast-yaml-cli)](LICENSE)
 [![MSRV](https://img.shields.io/badge/MSRV-1.99.0-blue)](https://blog.rust-lang.org/)
 
-Fast YAML command-line processor: parse, format, lint and convert. Built on [fast-yaml](https://github.com/bug-ops/fast-yaml) for high-performance YAML 1.2.2 processing.
+Fast YAML command-line processor: parse, format, lint, convert and serve diagnostics to editors. Built on [fast-yaml](https://github.com/bug-ops/fast-yaml) for high-performance YAML 1.2.2 processing.
 
 ## Installation
 
@@ -92,6 +92,37 @@ find . -name "*.yaml" | fy format -i --stdin-files
 git diff --name-only --diff-filter=d -- '*.yaml' '*.yml' | fy format -i --stdin-files
 ```
 
+#### Comments, blank lines and style
+
+Formatting keeps comments and collapses each run of blank lines to one:
+
+```bash
+printf '# app\nname:    demo\n\n\n\nport: 8080 # http\n' | fy format
+# # app
+# name: demo
+#
+# port: 8080 # http
+```
+
+A comment that has no place in the output (for example, inside a collection used as a mapping key, as in `? [a, b] # note`) fails the file and nothing is written. `--strip-comments` drops all comments instead.
+
+Put `# fy: format-ignore` above an entry to copy it verbatim:
+
+```yaml
+# fy: format-ignore
+matrix: [ 1,   2 ]
+```
+
+`fy format` reads the `format:` section of `.fast-yaml.yaml` (or `--config <FILE>`; `--no-config` skips it):
+
+```yaml
+format:
+  quote-style: single     # preserve (default), single or double
+  blank-lines: preserve   # 0 removes them, 1 (default) keeps one per run, preserve keeps them all
+```
+
+`quote-style` changes only scalars that are already quoted. A discovered config that does not load fails `fy format`.
+
 > [!TIP]
 > Batch mode automatically detects when processing multiple files, directories, or glob patterns. Use `-j N` to control parallelism (default: auto-detect CPU cores).
 
@@ -156,7 +187,63 @@ fy lint --format parsable .    # path:line:col: [level] message (code)
 
 Diagnostics can be suppressed inline with `# fy: disable [rules]`, `# fy: enable [rules]`, `# fy: disable-line [rules]` and `# fy: disable-file` (`# yamllint ...` is accepted too). `fy lint` reads `.fast-yaml.yaml` (or `--config <FILE>`, `--no-config` to skip) in yamllint style, including `extends: default|relaxed`, per-rule severity and options, `ignore` and `yaml-files`.
 
-`fy lint --max-diagnostics N` (or the `max-diagnostics` key of `.fast-yaml.yaml`) shows at most N diagnostics per file and then one `diagnostic-limit` summary whose severity is the highest of the omitted diagnostics. It limits output only: the exit code still follows every diagnostic, and the text footer counts the diagnostics shown.
+`fy lint` shows at most 10,000 diagnostics per file, or N with `--max-diagnostics N` (or the `max-diagnostics` key of `.fast-yaml.yaml`), and then one `diagnostic-limit` summary whose severity is the highest of the omitted diagnostics. It limits output only: the exit code still follows every diagnostic, and the text footer counts the diagnostics shown.
+
+`fy lint` also refuses a file that needs more than 16 Mi lint units (one per line and parser event, two per comment), which bounds memory; `--max-lint-nodes N` changes the budget:
+
+```bash
+fy lint --max-lint-nodes 1 config.yaml
+# error: Failed to lint YAML
+#   caused by[0] source needs more than 1 lint nodes (lines, parser events and comments)
+#   hint: raise with --max-lint-nodes
+```
+
+**Autofix:**
+
+`--fix` rewrites layout problems in place (spacing around `:`, `,`, braces and hyphens, comment spacing, blank lines, document markers, trailing whitespace, line endings and the final newline), then reports what is left. A fix is applied only when the data of every document stays the same.
+
+```bash
+printf 'name: demo   \nlist: [a,b]\n' > config.yaml
+
+fy lint --diff config.yaml   # print the changes, write nothing, exit 1 if anything would change
+fy lint --fix config.yaml    # apply them
+cat config.yaml
+# name: demo
+# list: [a, b]
+```
+
+`--fix` needs files (use `--diff` for stdin), works on directories and globs, and refuses symlinks. It applies all fixes, whatever `--max-diagnostics` says.
+
+**Validate against a JSON Schema:**
+
+```bash
+printf 'port: 99999\n' > config.yaml
+printf '{"properties": {"port": {"maximum": 65535}}}\n' > schema.json
+
+fy lint --format parsable --schema schema.json config.yaml
+# .../config.yaml:1:7: [error] 99999 is greater than the maximum of 65535 (schema)
+# exit code 2
+```
+
+Or name the schema in `.fast-yaml.yaml`, relative to the config file:
+
+```yaml
+rules:
+  schema:
+    path: schema.json
+```
+
+Every document of a stream is validated. A `$ref` may only name files in the directory of the schema; nothing is fetched over the network. A schema named by a config file that `fy` **discovers** on its own is restricted further, because a checked-out project controls it:
+
+- it must be inside the directory of that config file, after symlinks are followed;
+- `pattern`s run on a linear-time engine, so look-around and backreferences are refused;
+- `$dynamicRef`, `$recursiveRef` and schemas that can apply too many subschemas to one value are refused.
+
+To use a schema without these restrictions, pass `--schema` or `--config`.
+
+**Language server:**
+
+`fy lsp` speaks the Language Server Protocol on stdin and stdout and publishes lint diagnostics when a document is opened or changed (full-text sync; diagnostics only). Point your editor's LSP client at the command `fy lsp` for YAML files. `file:` documents use the config file found from the server's working directory, so start it in the project root; other documents use the defaults.
 
 `parsable` prints `info` and `hint` diagnostics as `warning`, like yamllint's two levels. Report formats list files in path order. Lines and columns (and the offsets of the `syntax` diagnostic) refer to the file text with a leading byte order mark removed. A file that cannot be parsed or read is reported as a `syntax` error, and the exit code and stderr message stay the same as with `--format text`. GitHub shows at most 10 annotations per level per step. The `github` format writes `file=` as an absolute path, which the runner maps relative to the workspace.
 
@@ -203,9 +290,9 @@ fy parse --max-input-bytes 500MiB huge.yaml
 
 ### Limits set in a config file
 
-A `.fast-yaml.yaml` that `fy lint` discovers on its own can lower `max-input-bytes` and `max-scan-ahead`, not raise
+A `.fast-yaml.yaml` that `fy lint` discovers on its own can lower `max-input-bytes`, `max-scan-ahead` and `max-diagnostics`, not raise
 them above the defaults: the key is ignored with a warning. To raise a limit, name the file with `--config <FILE>`
-or pass `--max-input-bytes` / `--max-scan-ahead`.
+or pass `--max-input-bytes` / `--max-scan-ahead` / `--max-diagnostics`.
 
 ### JSON size limit
 
@@ -220,7 +307,8 @@ worst measured peak memory is under 1 GB.
 | `parse` | Parse and validate YAML syntax |
 | `format` | Format YAML with consistent style |
 | `convert` | Convert between YAML and JSON |
-| `lint` | Lint YAML with diagnostics |
+| `lint` | Lint YAML with diagnostics, fixes and JSON Schema validation |
+| `lsp` | Language server that publishes lint diagnostics |
 
 ## Options
 
@@ -272,7 +360,7 @@ followed.
 | Feature | Default | Description |
 |---------|---------|-------------|
 | `colors` | Yes | Colored terminal output |
-| `linter` | Yes | YAML linting capabilities |
+| `linter` | Yes | The `lint` and `lsp` commands, JSON Schema validation and `.fast-yaml.yaml` |
 | `arena` | Yes | Arena-backed parsing in `fast-yaml-core` |
 | `all` | - | All features enabled |
 
@@ -283,7 +371,7 @@ cargo build --release --no-default-features
 ```
 
 > [!NOTE]
-> The `linter` feature adds the `lint` command. Without it, only `parse`, `format`, and `convert` are available.
+> The `linter` feature adds the `lint` and `lsp` commands. Without it, only `parse`, `format`, and `convert` are available, and `format` reads no config file.
 
 ## Debug Logging
 
@@ -299,7 +387,7 @@ RUST_LOG=fast_yaml_parallel=debug fy format -n configs/
 | Code | Meaning |
 |------|---------|
 | 0 | Success |
-| 1 | Run-time failure: invalid YAML, I/O, configuration, discovery or a size limit; for `fy format`, any file in a batch that failed |
+| 1 | Run-time failure: invalid YAML, I/O, configuration, discovery or a size limit; for `fy format`, any file in a batch that failed; for `fy lint --diff`, something would change |
 | 2 | Invalid arguments (a usage error from the argument parser), or `fy lint` found errors, or a lint batch had a file it could not read or parse |
 | 5 | `fy format --dry-run`: at least one file would change (1 takes precedence if any file failed) |
 

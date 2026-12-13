@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use fast_yaml_core::{Emitter, NormalizedInput, has_comments_normalized};
+use fast_yaml_core::{Emitter, NormalizedInput};
 use fast_yaml_parallel::{CommentPolicy, Error as ParallelError};
 
 use crate::config::{CommonConfig, FormatterConfig};
@@ -9,15 +9,11 @@ use crate::error::ExitCode;
 use crate::io::{InputOrigin, InputSource, OutputWriter, WriteTarget};
 use crate::reporter::{BatchStats, ReportEvent, Reporter};
 
-/// Hint appended to [`ParallelError::CommentsWouldBeStripped`] messages.
-const STRIP_COMMENTS_HINT: &str = "use --strip-comments to allow this";
-
-/// Renders a batch error for the CLI, adding the `--strip-comments` hint where it applies.
+/// Renders a batch error for the CLI.
 ///
 /// The reporter already prefixes the file path, so format errors omit it.
 pub fn error_message(error: &ParallelError) -> String {
     match error {
-        ParallelError::CommentsWouldBeStripped => format!("{error}; {STRIP_COMMENTS_HINT}"),
         ParallelError::Format { source, .. } => source.to_string(),
         _ => error.to_string(),
     }
@@ -143,16 +139,13 @@ impl FormatCommand {
 
     fn format(&self, input: &InputSource) -> Result<(String, FormatStatus)> {
         let normalized = NormalizedInput::new(input.as_str()).context("Failed to format YAML")?;
-        let emitter_config = self.format_config.to_emitter_config();
+        let emitter_config = self
+            .format_config
+            .with_file_style(&input.origin, self.config.output.is_verbose())?
+            .to_emitter_config()
+            .with_comments(self.comments);
         let formatted = Emitter::format_normalized(&normalized, &emitter_config)
             .context("Failed to format YAML")?;
-
-        if self.comments == CommentPolicy::Reject
-            && has_comments_normalized(&normalized, emitter_config.parse_limits.max_scan_ahead)
-                .context("Failed to scan YAML for comments")?
-        {
-            anyhow::bail!(error_message(&ParallelError::CommentsWouldBeStripped));
-        }
 
         let status = if formatted == input.as_str() {
             FormatStatus::Unchanged
@@ -187,7 +180,7 @@ mod tests {
         let output = OutputWriter::new(OutputTarget::File(temp_file.path().to_path_buf()));
 
         assert!(
-            make_cmd(CommentPolicy::Reject)
+            make_cmd(CommentPolicy::Keep)
                 .run(&input, &WriteMode::Emit(output))
                 .is_ok()
         );
@@ -205,7 +198,7 @@ mod tests {
         };
         let output = OutputWriter::stdout();
         assert!(
-            make_cmd(CommentPolicy::Reject)
+            make_cmd(CommentPolicy::Keep)
                 .run(&input, &WriteMode::Emit(output))
                 .is_err()
         );
@@ -223,7 +216,7 @@ mod tests {
 
         let format_config = FormatterConfig::new().with_indent(Indent::new(4).unwrap());
         assert!(
-            FormatCommand::new(CommonConfig::new(), format_config, CommentPolicy::Reject)
+            FormatCommand::new(CommonConfig::new(), format_config, CommentPolicy::Keep)
                 .run(&input, &WriteMode::Emit(output))
                 .is_ok()
         );
@@ -233,30 +226,21 @@ mod tests {
     }
 
     #[test]
-    fn test_format_with_comments_no_flag_errors() {
-        let input = InputSource {
-            content: "# top-level comment\nname: test".to_string(),
-            origin: InputOrigin::Stdin,
-        };
-        let output = OutputWriter::stdout();
-        let err = make_cmd(CommentPolicy::Reject)
-            .run(&input, &WriteMode::Emit(output))
-            .unwrap_err();
-        assert!(err.to_string().contains("--strip-comments"));
-    }
-
-    #[test]
-    fn test_format_with_comments_strip_flag_succeeds() {
+    fn test_format_keeps_or_strips_comments() {
         let input = InputSource {
             content: "# top-level comment\nname: test".to_string(),
             origin: InputOrigin::Stdin,
         };
         let temp_file = NamedTempFile::new().unwrap();
-        let output = OutputWriter::new(OutputTarget::File(temp_file.path().to_path_buf()));
-        assert!(
-            make_cmd(CommentPolicy::Strip)
+        for (policy, expected) in [
+            (CommentPolicy::Keep, "# top-level comment\nname: test\n"),
+            (CommentPolicy::Strip, "name: test\n"),
+        ] {
+            let output = OutputWriter::new(OutputTarget::File(temp_file.path().to_path_buf()));
+            make_cmd(policy)
                 .run(&input, &WriteMode::Emit(output))
-                .is_ok()
-        );
+                .unwrap();
+            assert_eq!(std::fs::read_to_string(temp_file.path()).unwrap(), expected);
+        }
     }
 }

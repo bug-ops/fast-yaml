@@ -1,6 +1,7 @@
 //! Rule to check truthy value representations.
 
 use super::RuleId;
+use crate::DiagnosticSink;
 use crate::config::RuleName;
 use serde::de::{self, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -192,7 +193,12 @@ impl super::LintRule for TruthyRule {
 }
 
 impl super::SourceRule for TruthyRule {
-    fn check(&self, context: &LintContext, config: &LintConfig) -> Vec<Finding> {
+    fn check_into(
+        &self,
+        context: &LintContext,
+        config: &LintConfig,
+        sink: &mut DiagnosticSink<'_>,
+    ) {
         let options = &config.rules.truthy.options;
         let allowed: Vec<&str> = options.allowed_values.iter().map(|v| v.as_str()).collect();
         let source_context = context.source_context();
@@ -201,7 +207,6 @@ impl super::SourceRule for TruthyRule {
         let documents = context.documents();
         let mut current = 0;
 
-        let mut diagnostics = Vec::new();
         for node in index.nodes() {
             let Node::Scalar(scalar) = node else {
                 continue;
@@ -224,11 +229,9 @@ impl super::SourceRule for TruthyRule {
             }
             if let Some(msg) = message(slot, schema, index.text(scalar), &allowed) {
                 let span = source_context.span_of_bytes(scalar.range);
-                diagnostics.push(Finding::new(msg, span));
+                sink.push(Finding::new(msg, span));
             }
         }
-
-        diagnostics
     }
 }
 

@@ -111,6 +111,25 @@ describe('Batch Processing', () => {
       expect(results).toHaveLength(5);
     });
 
+    it('should keep comments unless asked to strip them', () => {
+      const commented = path.join(tmpDir, 'commented.yaml');
+      fs.writeFileSync(commented, '# head\nkey:   value # tail\n');
+      const content = (comments?: 'keep' | 'strip') => {
+        const [r] = formatFiles([commented], undefined, { comments });
+        return r.status === 'formatted' ? r.content : r.error.message;
+      };
+
+      expect(content()).toBe('# head\nkey: value # tail\n');
+      expect(content('keep')).toBe('# head\nkey: value # tail\n');
+      expect(content('strip')).toBe('key: value\n');
+    });
+
+    it('should reject an unknown comments option', () => {
+      expect(() => formatFiles([], undefined, { comments: 'drop' as never })).toThrow(
+        "comments must be 'keep' or 'strip'"
+      );
+    });
+
     it('should not modify files', () => {
       const unformattedPath = path.join(tmpDir, 'unformatted.yaml');
       fs.writeFileSync(unformattedPath, 'key:     value\n');

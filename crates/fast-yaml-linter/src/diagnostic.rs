@@ -5,7 +5,7 @@ use std::cmp::Ordering;
 use std::fmt;
 use std::str::FromStr;
 
-use crate::config::{CustomRuleCode, MaxDiagnostics, RuleConfigError, RuleName};
+use crate::config::{CustomRuleCode, RuleConfigError, RuleName};
 use crate::rules::{OwnedRuleId, RuleId};
 use crate::{OneBased, Severity, Span};
 
@@ -107,84 +107,17 @@ pub enum DiagnosticCode {
     UndefinedAlias,
     /// A YAML syntax error in the CI report formats (`syntax`); never configurable.
     Syntax,
-    /// The summary of diagnostics left out by `--max-diagnostics` (`diagnostic-limit`); never
+    /// The summary of diagnostics left out by the cap (`diagnostic-limit`); never
     /// configurable.
     DiagnosticLimit,
 }
 
 impl Diagnostic {
-    /// Whether this is the summary [`MaxDiagnostics::truncate`] adds, not a finding of a rule.
+    /// Whether this is the summary of the diagnostics left out by
+    /// [`LintConfig::max_diagnostics`](crate::LintConfig::max_diagnostics), not a finding of a rule.
     #[must_use]
     pub fn is_limit_summary(&self) -> bool {
         self.code == DiagnosticCode::DiagnosticLimit
-    }
-}
-
-impl MaxDiagnostics {
-    /// Keeps the first diagnostics, in the order given, and replaces the rest with one summary.
-    ///
-    /// Nothing changes while `diagnostics` fits in the cap. Otherwise the summary has the code
-    /// [`DiagnosticCode::DiagnosticLimit`], the highest severity among the omitted diagnostics
-    /// (so an omitted error still shows as an error in every output format), the span of the first
-    /// omitted one and no excerpt. Callers decide whether the run failed before truncating, since
-    /// the omitted diagnostics no longer count.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use fast_yaml_linter::config::MaxDiagnostics;
-    /// use fast_yaml_linter::config::RuleName;
-    /// use fast_yaml_linter::{DiagnosticBuilder, Location, Severity, Span};
-    ///
-    /// let span = Span::new(Location::try_new(1, 1, 0).unwrap(), Location::try_new(1, 2, 1).unwrap());
-    /// let make = |severity| DiagnosticBuilder::new(RuleName::Colons, severity, "m", span).build();
-    /// let mut found = vec![make(Severity::Warning), make(Severity::Warning), make(Severity::Error)];
-    ///
-    /// "1".parse::<MaxDiagnostics>().unwrap().truncate(&mut found);
-    /// assert_eq!(found.len(), 2);
-    /// assert_eq!(found[1].severity, Severity::Error);
-    /// assert_eq!(
-    ///     found[1].message,
-    ///     "output truncated: 2 more diagnostics not shown (1 error, 1 warning); limit is 1 per file"
-    /// );
-    /// ```
-    pub fn truncate(self, diagnostics: &mut Vec<Diagnostic>) {
-        let limit = self.get();
-        if diagnostics.len() <= limit {
-            return;
-        }
-        let omitted = diagnostics.split_off(limit);
-        let Some(first) = omitted.first() else {
-            return;
-        };
-        let breakdown: Vec<String> = [
-            (Severity::Error, "error"),
-            (Severity::Warning, "warning"),
-            (Severity::Info, "info"),
-            (Severity::Hint, "hint"),
-        ]
-        .into_iter()
-        .filter_map(|(severity, noun)| {
-            let count = omitted.iter().filter(|d| d.severity == severity).count();
-            (count > 0).then(|| format!("{count} {noun}{}", if count == 1 { "" } else { "s" }))
-        })
-        .collect();
-        let summary = DiagnosticBuilder::new(
-            DiagnosticCode::DiagnosticLimit,
-            omitted
-                .iter()
-                .map(|d| d.severity)
-                .fold(first.severity, Ord::max),
-            format!(
-                "output truncated: {} more diagnostic{} not shown ({}); limit is {limit} per file",
-                omitted.len(),
-                if omitted.len() == 1 { "" } else { "s" },
-                breakdown.join(", "),
-            ),
-            first.span,
-        )
-        .build_without_excerpt();
-        diagnostics.push(summary);
     }
 }
 
@@ -397,6 +330,18 @@ pub struct ContextLine {
     pub highlights: Vec<(usize, usize)>,
 }
 
+/// Whether a suggestion may be applied without a person looking at it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "json-output", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "json-output", serde(rename_all = "lowercase"))]
+pub enum Applicability {
+    /// The edit changes layout only, so [`fix_source`](crate::fix_source) applies it.
+    Safe,
+    /// The edit may change the data or the meaning; it is only shown.
+    #[default]
+    Unsafe,
+}
+
 /// A suggested fix for a diagnostic.
 ///
 /// Represents a concrete fix that could be applied to resolve
@@ -412,6 +357,7 @@ pub struct ContextLine {
 ///     message: "Remove duplicate key".to_string(),
 ///     span: Span::new(Location::try_new(3, 1, 20).unwrap(), Location::try_new(3, 11, 30).unwrap()),
 ///     replacement: None,
+///     applicability: Default::default(),
 /// };
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -427,6 +373,9 @@ pub struct Suggestion {
         serde(skip_serializing_if = "Option::is_none")
     )]
     pub replacement: Option<String>,
+    /// Whether the edit may be applied automatically.
+    #[cfg_attr(feature = "json-output", serde(default))]
+    pub applicability: Applicability,
 }
 
 /// Builder for creating diagnostics.
@@ -519,6 +468,7 @@ impl DiagnosticBuilder {
             message: message.into(),
             span,
             replacement,
+            applicability: Applicability::Unsafe,
         });
         self
     }
@@ -636,8 +586,34 @@ impl Finding {
             message: message.into(),
             span,
             replacement,
+            applicability: Applicability::Unsafe,
         });
         self
+    }
+
+    /// Adds a suggestion that [`fix_source`](crate::fix_source) may apply: the text of
+    /// `span` becomes `replacement`.
+    #[must_use]
+    pub fn with_fix(
+        mut self,
+        message: impl Into<String>,
+        span: Span,
+        replacement: Option<String>,
+    ) -> Self {
+        self.suggestions.push(Suggestion {
+            message: message.into(),
+            span,
+            replacement,
+            applicability: Applicability::Safe,
+        });
+        self
+    }
+
+    /// Whether a suggestion of the finding may be applied automatically.
+    pub(crate) fn is_fixable(&self) -> bool {
+        self.suggestions
+            .iter()
+            .any(|s| s.applicability == Applicability::Safe)
     }
 
     /// Makes formatters show no source lines for the finding.
@@ -707,94 +683,6 @@ impl Finding {
 mod tests {
     use super::*;
     use crate::Location;
-
-    fn finding(severity: Severity, line: usize) -> Diagnostic {
-        let span = Span::new(
-            Location::try_new(line, 1, line).unwrap(),
-            Location::try_new(line, 2, line + 1).unwrap(),
-        );
-        DiagnosticBuilder::new(RuleName::Colons, severity, format!("m{line}"), span).build()
-    }
-
-    fn cap(limit: usize) -> MaxDiagnostics {
-        limit.to_string().parse().unwrap()
-    }
-
-    #[test]
-    fn truncate_keeps_the_first_in_order_and_summarizes_the_rest() {
-        let mut found: Vec<_> = (1..=5)
-            .map(|line| finding(Severity::Warning, line))
-            .collect();
-        cap(2).truncate(&mut found);
-        let lines: Vec<_> = found.iter().map(|d| d.span.start.line().get()).collect();
-        assert_eq!(lines, [1, 2, 3]);
-        let summary = &found[2];
-        assert_eq!(summary.code, DiagnosticCode::DiagnosticLimit);
-        assert_eq!(summary.severity, Severity::Warning);
-        assert_eq!(summary.excerpt, Excerpt::Omitted);
-        assert_eq!(
-            summary.message,
-            "output truncated: 3 more diagnostics not shown (3 warnings); limit is 2 per file"
-        );
-    }
-
-    #[test]
-    fn truncate_at_the_boundary_and_one_past_it() {
-        let make = |n| {
-            (1..=n)
-                .map(|line| finding(Severity::Info, line))
-                .collect::<Vec<_>>()
-        };
-        let mut exact = make(3);
-        cap(3).truncate(&mut exact);
-        assert_eq!(exact, make(3));
-
-        let mut one_past = make(4);
-        cap(3).truncate(&mut one_past);
-        assert_eq!(one_past.len(), 4);
-        assert_eq!(
-            one_past[3].message,
-            "output truncated: 1 more diagnostic not shown (1 info); limit is 3 per file"
-        );
-    }
-
-    #[test]
-    fn the_summary_counts_every_severity() {
-        let mut found = vec![
-            finding(Severity::Warning, 1),
-            finding(Severity::Error, 2),
-            finding(Severity::Info, 3),
-            finding(Severity::Hint, 4),
-            finding(Severity::Hint, 5),
-        ];
-        cap(1).truncate(&mut found);
-        assert_eq!(
-            found[1].message,
-            "output truncated: 4 more diagnostics not shown (1 error, 1 info, 2 hints); limit is 1 per file"
-        );
-    }
-
-    #[test]
-    fn truncate_leaves_a_list_within_the_cap_alone() {
-        let mut found = vec![finding(Severity::Error, 1), finding(Severity::Info, 2)];
-        let before = found.clone();
-        cap(2).truncate(&mut found);
-        assert_eq!(found, before);
-        cap(100).truncate(&mut found);
-        assert_eq!(found, before);
-    }
-
-    #[test]
-    fn the_summary_takes_the_highest_omitted_severity() {
-        let mut found: Vec<_> = (1..=4).map(|line| finding(Severity::Info, line)).collect();
-        found.push(finding(Severity::Error, 5));
-        cap(1).truncate(&mut found);
-        assert_eq!(found.last().unwrap().severity, Severity::Error);
-
-        let mut found = vec![finding(Severity::Error, 1), finding(Severity::Hint, 2)];
-        cap(1).truncate(&mut found);
-        assert_eq!(found.last().unwrap().severity, Severity::Hint);
-    }
 
     #[test]
     fn test_diagnostic_code_constants() {
@@ -884,6 +772,7 @@ mod tests {
             message: "Remove this".to_string(),
             span,
             replacement: None,
+            applicability: Applicability::Unsafe,
         };
 
         assert_eq!(suggestion.message, "Remove this");

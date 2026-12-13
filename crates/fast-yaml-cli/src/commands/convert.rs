@@ -1,9 +1,7 @@
 use anyhow::{Context, Result};
 use fast_yaml_cli::convert::json_to_yaml;
 use fast_yaml_core::limits::ParseLimits;
-use fast_yaml_core::value::quote_key;
-use fast_yaml_core::{KeyDomain, LoadOptions, Parser, Value};
-use serde_json;
+use fast_yaml_core::{KeyDomain, LoadOptions, Parser, value_to_json};
 
 use crate::cli::{ConvertFormat, JsonOutput};
 use crate::io::{InputSource, OutputWriter};
@@ -48,7 +46,7 @@ impl ConvertCommand {
             value_to_json(&docs[0])?
         } else {
             // Multi-document stream: output a JSON array
-            let arr: Result<Vec<_>> = docs.iter().map(value_to_json).collect();
+            let arr: Result<Vec<_>, _> = docs.iter().map(value_to_json).collect();
             serde_json::Value::Array(arr?)
         };
 
@@ -75,124 +73,12 @@ impl ConvertCommand {
     }
 }
 
-/// Coerce a YAML scalar key to its string representation for JSON output.
-///
-/// JSON only supports string keys. Scalar YAML keys are converted to their
-/// canonical string form: null -> "null", bool -> "true"/"false",
-/// integers and floats -> their decimal string representation.
-///
-/// # Errors
-///
-/// Returns an error for non-scalar key types (mappings, sequences, aliases)
-/// that have no meaningful string representation.
-fn yaml_key_to_string(key: &Value) -> Result<String> {
-    key.key_text()
-        .map(std::borrow::Cow::into_owned)
-        .ok_or_else(|| {
-            anyhow::anyhow!(
-                "Unsupported YAML map key type: only scalar keys (string, number, boolean, null) \
-             can be converted to JSON"
-            )
-        })
-}
-
-/// Inserts `value` under `key`, failing when distinct YAML keys produced the same JSON key.
-fn insert_unique(
-    map: &mut serde_json::Map<String, serde_json::Value>,
-    key: String,
-    value: serde_json::Value,
-) -> Result<()> {
-    if map.contains_key(&key) {
-        anyhow::bail!(
-            "distinct YAML keys convert to the same JSON key {} \
-             (for example `1` and `\"1\"`, `true` and `\"true\"`, or `1` and `1.0`)",
-            quote_key(&key)
-        );
-    }
-    map.insert(key, value);
-    Ok(())
-}
-
-/// Convert `fast_yaml_core::Value` to `serde_json::Value`
-fn value_to_json(value: &Value) -> Result<serde_json::Value> {
-    use serde_json::Value as JValue;
-
-    Ok(match value {
-        Value::Null => JValue::Null,
-        Value::Bool(b) => JValue::Bool(*b),
-        Value::Int(i) => JValue::Number((*i).into()),
-        Value::BigInt(big) => JValue::Number(
-            big.canonical()
-                .parse::<serde_json::Number>()
-                .with_context(|| format!("invalid big integer '{}'", big.canonical()))?,
-        ),
-        Value::Float(f) => serde_json::Number::from_f64(f.get())
-            .map(JValue::Number)
-            .ok_or_else(|| {
-                anyhow::anyhow!(
-                    "YAML value '{f}' cannot be represented in JSON \
-                     (JSON does not support infinity/NaN). \
-                     Consider replacing with a numeric sentinel value."
-                )
-            })?,
-        Value::String(s) => JValue::String(s.clone()),
-        Value::Sequence(arr) => {
-            let json_arr: Result<Vec<_>> = arr.iter().map(value_to_json).collect();
-            JValue::Array(json_arr?)
-        }
-        Value::Mapping(map) => {
-            let mut json_map = serde_json::Map::new();
-            for (k, v) in map {
-                insert_unique(&mut json_map, yaml_key_to_string(k)?, value_to_json(v)?)?;
-            }
-            JValue::Object(json_map)
-        }
-        Value::Set(set) => {
-            let mut json_map = serde_json::Map::new();
-            for member in set {
-                insert_unique(&mut json_map, yaml_key_to_string(member)?, JValue::Null)?;
-            }
-            JValue::Object(json_map)
-        }
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fast_yaml_core::BigInt;
 
     use crate::io::OutputTarget;
     use crate::io::input::InputOrigin;
-
-    #[test]
-    fn big_int_becomes_json_number() {
-        for (text, expected) in [
-            ("+99999999999999999999", "99999999999999999999"),
-            ("-99999999999999999999", "-99999999999999999999"),
-            (
-                "000000000000000000000123456789012345678901",
-                "123456789012345678901",
-            ),
-            ("0xFFFFFFFFFFFFFFFFFFFF", "1208925819614629174706175"),
-        ] {
-            let value = Value::BigInt(BigInt::parse(text).unwrap());
-            let json = value_to_json(&value).unwrap();
-            assert_eq!(serde_json::to_string(&json).unwrap(), expected);
-        }
-    }
-
-    #[test]
-    fn oversized_hex_text_stays_json_string() {
-        let over_cap = format!("0x1{}", "0".repeat(3571));
-        let Some(Value::String(text)) = Parser::parse_str(&over_cap).unwrap() else {
-            panic!("string expected");
-        };
-        assert_eq!(
-            value_to_json(&Value::String(text)).unwrap(),
-            serde_json::Value::String(over_cap)
-        );
-    }
 
     #[cfg(any(unix, windows))]
     #[test]
@@ -298,15 +184,6 @@ mod tests {
         let yaml_str = std::fs::read_to_string(&temp_path).unwrap();
         assert!(yaml_str.contains("name:"));
         assert!(yaml_str.contains("value:"));
-    }
-
-    #[test]
-    fn test_value_to_json_simple() {
-        let yaml = "name: test";
-        let value = Parser::parse_str(yaml).unwrap().unwrap();
-        let json = value_to_json(&value).unwrap();
-
-        assert_eq!(json["name"], "test");
     }
 
     #[test]
@@ -443,55 +320,5 @@ mod tests {
         let json_str = std::fs::read_to_string(&temp_path).unwrap();
         let json: serde_json::Value = serde_json::from_str(json_str.trim()).unwrap();
         assert_eq!(json["val"], 3, "!!int 3.14 should truncate to integer 3");
-    }
-
-    #[test]
-    fn test_value_to_json_null_key() {
-        let yaml = "null: value";
-        let value = Parser::parse_str(yaml).unwrap().unwrap();
-        let json = value_to_json(&value).unwrap();
-        assert_eq!(json["null"], "value");
-    }
-
-    #[test]
-    fn test_value_to_json_bool_key() {
-        let yaml = "true: yes_value";
-        let value = Parser::parse_str(yaml).unwrap().unwrap();
-        let json = value_to_json(&value).unwrap();
-        assert_eq!(json["true"], "yes_value");
-    }
-
-    #[test]
-    fn test_value_to_json_integer_key() {
-        let yaml = "42: answer";
-        let value = Parser::parse_str(yaml).unwrap().unwrap();
-        let json = value_to_json(&value).unwrap();
-        assert_eq!(json["42"], "answer");
-    }
-
-    fn json_of(yaml: &str) -> Result<serde_json::Value> {
-        value_to_json(&Parser::parse_str(yaml).unwrap().unwrap())
-    }
-
-    #[test]
-    fn distinct_yaml_keys_with_the_same_json_key_are_an_error() {
-        for yaml in [
-            "1: a\n1.0: b\n",
-            "1: a\n'1': b\n",
-            "true: a\n'true': b\n",
-            "null: a\n'null': b\n",
-            "0x10: a\n'16': b\n",
-            "99999999999999999999: a\n'99999999999999999999': b\n",
-        ] {
-            let err = json_of(yaml).unwrap_err().to_string();
-            assert!(err.contains("same JSON key"), "{yaml:?}: {err}");
-        }
-    }
-
-    #[test]
-    fn spellings_of_one_yaml_key_are_not_a_collision() {
-        let json = json_of("+99999999999999999999: a\n99999999999999999999: b\n").unwrap();
-        assert_eq!(json.to_string(), r#"{"99999999999999999999":"b"}"#);
-        assert!(json_of("1: a\n2: b\n'3': c\n").is_ok());
     }
 }

@@ -32,6 +32,8 @@
 #![warn(dead_code)]
 
 use anyhow::Result;
+#[cfg(feature = "linter")]
+use clap::CommandFactory as _;
 use fast_yaml_cli::color::ColorChoice;
 #[cfg(feature = "linter")]
 use fast_yaml_cli::file_filter;
@@ -156,15 +158,13 @@ fn run(cli: ResolvedCli) -> Result<ExitCode> {
         }
         #[cfg(feature = "linter")]
         Some(Command::Lint(flags)) => run_lint(ctx, flags),
+        #[cfg(feature = "linter")]
+        Some(Command::Lsp) => run_lsp(&ctx),
         None => {
             let mode =
                 stdin_write_mode(EditIntent::Write(WriteTarget::Output(OutputTarget::Stdout)))?;
-            FormatCommand::new(
-                ctx.common,
-                FormatterConfig::default(),
-                CommentPolicy::Reject,
-            )
-            .run(&InputSource::from_stdin(ctx.max_input)?, &mode)
+            FormatCommand::new(ctx.common, FormatterConfig::default(), CommentPolicy::Keep)
+                .run(&InputSource::from_stdin(ctx.max_input)?, &mode)
         }
     }
 }
@@ -173,7 +173,7 @@ fn run_format(ctx: Context, args: FormatArgs) -> Result<ExitCode> {
     let comments = if args.strip_comments {
         CommentPolicy::Strip
     } else {
-        CommentPolicy::Reject
+        CommentPolicy::Keep
     };
     let intent = EditIntent::resolve(
         if args.dry_run {
@@ -189,6 +189,8 @@ fn run_format(ctx: Context, args: FormatArgs) -> Result<ExitCode> {
         .with_max_depth(args.max_depth)
         .with_max_documents(args.max_documents)
         .with_max_scan_ahead(ctx.max_scan_ahead);
+    #[cfg(feature = "linter")]
+    let format_config = format_config.with_config_source(args.config.source());
 
     match Target::resolve(args.paths, args.stdin_files, &args.batch)? {
         Target::Stdin => {
@@ -223,6 +225,35 @@ fn run_format(ctx: Context, args: FormatArgs) -> Result<ExitCode> {
     }
 }
 
+/// `fy lsp`: the settings `fy lint` would use without flags of its own.
+#[cfg(feature = "linter")]
+fn run_lsp(ctx: &Context) -> Result<ExitCode> {
+    let limits = cli::ParseLimitArgs::default();
+    let args = commands::lint::LintArgs {
+        config: config::ConfigSource::Discover,
+        max_line_length: None,
+        indent_size: None,
+        format: cli::LintFormat::Text,
+        allow_duplicate_keys: None,
+        max_diagnostics: None,
+        max_lint_nodes: None,
+        schema: None,
+        max_input_bytes: ctx.explicit_max_input,
+        max_scan_ahead: ctx.explicit_max_scan_ahead,
+        limits,
+        output: OutputTarget::Stdout,
+    };
+    let cmd = commands::lint::LintCommand::build(
+        ctx.common.clone(),
+        args,
+        &io::input::InputOrigin::Stdin,
+    )?;
+    let plain = fast_yaml_linter::LintConfig::new()
+        .with_parse_limits(limits.parse_limits(ctx.max_scan_ahead))
+        .with_max_input_bytes(ctx.max_input);
+    commands::lsp::run(cmd, plain)
+}
+
 #[cfg(feature = "linter")]
 fn run_lint(ctx: Context, flags: LintFlags) -> Result<ExitCode> {
     let format = flags.format;
@@ -236,6 +267,8 @@ fn run_lint(ctx: Context, flags: LintFlags) -> Result<ExitCode> {
         format,
         allow_duplicate_keys: flags.duplicate_keys.choice(),
         max_diagnostics: flags.max_diagnostics,
+        max_lint_nodes: flags.max_lint_nodes,
+        schema: flags.schema,
         max_input_bytes: ctx.explicit_max_input,
         max_scan_ahead: ctx.explicit_max_scan_ahead,
         limits: flags.limits,
@@ -243,51 +276,61 @@ fn run_lint(ctx: Context, flags: LintFlags) -> Result<ExitCode> {
     };
     let common = ctx.common;
 
-    match target {
+    if flags.fix && matches!(target, Target::Stdin) {
+        cli::Cli::command()
+            .error(
+                clap::error::ErrorKind::ArgumentConflict,
+                "--fix needs a file to rewrite; use --diff to preview the fixes of stdin",
+            )
+            .exit();
+    }
+    // Config discovery is CWD-based, same as yamllint.
+    let origin = match &target {
+        Target::File(path) => io::input::InputOrigin::unidentified(path.clone()),
+        Target::Stdin | Target::Batch(_) => io::input::InputOrigin::Stdin,
+    };
+    let cmd = commands::lint::LintCommand::build(common.clone(), args, &origin)?;
+    let mut target = target;
+    if let Target::Batch(batch) = &mut target {
+        // The list is needed to find its symlinks and again to report, and stdin gives it once
+        if (flags.fix || flags.diff) && matches!(batch.source, discovery::BatchSource::StdinList) {
+            let list = InputSource::from_stdin(cmd.lint_config.max_input_bytes)?;
+            batch.source = discovery::BatchSource::Listed(list.as_str().to_owned());
+        }
+        batch.discovery.file_filter = cmd.file_filter.clone();
+        if batch.discovery.include == discovery::IncludePatterns::Default {
+            batch.discovery.include = discovery::IncludePatterns::DefaultWithYamllint;
+        }
+    }
+    if flags.diff {
+        return commands::fix::preview(&cmd, &target);
+    }
+    // The report that follows shows what is left to fix
+    let written = !flags.fix || commands::fix::apply(&cmd, &target)?;
+
+    let code = match target {
         Target::Stdin => {
-            let cmd =
-                commands::lint::LintCommand::build(common, args, &io::input::InputOrigin::Stdin)?;
             let input = InputSource::from_stdin(cmd.lint_config.max_input_bytes)
                 .map_err(|err| cmd.report_unreadable(None, err))?;
             cmd.execute(&input)
         }
+        // An ignored file must not be read.
+        Target::File(path) if cmd.is_ignored(&path) => cmd.execute_ignored(),
         Target::File(path) => {
-            // Config first: an ignored file must not be read.
-            let cmd = commands::lint::LintCommand::build(
-                common,
-                args,
-                &io::input::InputOrigin::unidentified(path.clone()),
-            )?;
-            if cmd.is_ignored(&path) {
-                cmd.execute_ignored()
-            } else {
-                let input = InputSource::from_file(&path, cmd.lint_config.max_input_bytes)
-                    .map_err(|err| cmd.report_unreadable(Some(&path), err))?;
-                cmd.execute(&input)
-            }
+            let input = InputSource::from_file(&path, cmd.lint_config.max_input_bytes)
+                .map_err(|err| cmd.report_unreadable(Some(&path), err))?;
+            cmd.execute(&input)
         }
-        Target::Batch(mut target) => {
-            // Config discovery is CWD-based, same as yamllint.
-            let cmd = commands::lint::LintCommand::build(
-                common.clone(),
-                args,
-                &io::input::InputOrigin::Stdin,
-            )?;
-            target.discovery.file_filter = cmd.file_filter.clone();
-            if target.discovery.include == discovery::IncludePatterns::Default {
-                target.discovery.include = discovery::IncludePatterns::DefaultWithYamllint;
-            }
-            commands::lint_batch::execute_lint_batch(
-                &common,
-                &target,
-                &cmd.lint_config,
-                format,
-                cmd.scan_ahead,
-                &cmd.output,
-                cmd.max_diagnostics,
-            )
-        }
-    }
+        Target::Batch(batch) => commands::lint_batch::execute_lint_batch(
+            &common,
+            &batch,
+            &cmd.lint_config,
+            format,
+            cmd.scan_ahead,
+            &cmd.output,
+        ),
+    }?;
+    Ok(if written { code } else { ExitCode::Failure })
 }
 
 /// Resolves the write mode for stdin input, which has no file to edit in place.

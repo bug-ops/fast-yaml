@@ -4,7 +4,10 @@
 //! between `fast_yaml_core::Value` and NAPI-RS JavaScript values.
 
 use fast_yaml_core::value::quote_key;
-use fast_yaml_core::{BigInt, DumpBudget, Float, LimitKind, Mapping, MaxDepth, Set, Value};
+use fast_yaml_core::{
+    BigInt, DumpBudget, DumpDocument, DumpError, Failure, Float, HostShape, HostTracker,
+    HostWalker, Step, Value, walk_host,
+};
 use napi::{Result as NapiResult, bindgen_prelude::*};
 use std::collections::HashSet;
 
@@ -128,9 +131,7 @@ fn yaml_key_to_string(yaml: &Value) -> NapiResult<String> {
         })
 }
 
-/// Convert a JavaScript value to a YAML value.
-///
-/// Handles JavaScript types including special float values (Infinity, -Infinity, NaN).
+/// Converts a JavaScript value into a document ready to emit, charging `budget`.
 ///
 /// # Type Mapping
 ///
@@ -145,116 +146,215 @@ fn yaml_key_to_string(yaml: &Value) -> NapiResult<String> {
 /// - `Map` → `Value::Mapping`
 ///
 /// A `Set` or `Map` is recognised by its `Symbol.toStringTag`, so one from another realm works
-/// too. An object that claims the tag without being one is an error.
+/// too. An object that claims the tag without being one is an error. A cycle through a value
+/// becomes an anchor and an alias.
 ///
 /// # Errors
 ///
 /// Returns an error if the JavaScript value contains non-serializable types (including binary
 /// data, `RegExp` and `Error` objects, which would otherwise be emitted lossily), two `Set` members
-/// or `Map` keys are the same YAML value, or converting it would exceed `budget`.
-pub fn js_to_yaml(env: Env, js_value: Unknown, budget: &mut DumpBudget) -> NapiResult<Value> {
-    let mut stack: Vec<OpenContainer> = Vec::new();
-    let mut keyed = KeyedCollections::new(env);
-    match classify(js_value, 0, budget, &mut keyed)? {
-        Classified::Scalar(value) => return Ok(value),
-        Classified::Container(open) => stack.push(open),
-    }
-    // The walk is iterative (explicit heap stack), so host stack size does not bound
-    // nesting; `MaxDepth::DEFAULT` does, which also catches self-referential values.
-    loop {
-        let depth = stack.len();
-        let Some(top) = stack.last_mut() else {
-            return Err(napi::Error::from_reason(
-                "internal error: empty conversion stack",
-            ));
-        };
-        if let Some(child) = top.next_child() {
-            match classify(child.value, depth, budget, &mut keyed)? {
-                Classified::Scalar(value) => top.accept(child.key, value)?,
-                Classified::Container(open) => {
-                    top.pending_key = child.key;
-                    stack.push(open);
-                }
-            }
-        } else if let Some(finished) = stack.pop() {
-            let value = finished.finish();
-            match stack.last_mut() {
-                Some(parent) => {
-                    let key = parent.pending_key.take();
-                    parent.accept(key, value)?;
-                }
-                None => return Ok(value),
-            }
-        }
-    }
+/// or `Map` keys are the same YAML value, a cycle runs through one, or converting it would
+/// exceed `budget`.
+pub fn js_to_yaml(
+    env: Env,
+    js_value: Unknown,
+    budget: &mut DumpBudget,
+) -> NapiResult<DumpDocument> {
+    let mut host = JsHost {
+        env,
+        keyed: KeyedCollections::new(env),
+    };
+    walk_host(&mut host, JsItem::Value(js_value), budget)
 }
 
-/// A child value plus, for object members, its property name.
-struct Child<'a> {
-    key: Option<String>,
-    value: Unknown<'a>,
+type Walk<T> = std::result::Result<T, Failure<napi::Error>>;
+
+/// A node to convert: a value, or a property name already read as text.
+#[derive(Clone)]
+enum JsItem<'a> {
+    Value(Unknown<'a>),
+    Key(String),
 }
 
-/// A container whose children are still being converted.
-struct OpenContainer<'a> {
-    children: std::vec::IntoIter<Child<'a>>,
-    /// Property name of the child container currently being converted.
-    pending_key: Option<String>,
-    done: Done,
+struct JsHost<'a> {
+    env: Env,
+    keyed: KeyedCollections<'a>,
 }
 
-enum Done {
-    Sequence(Vec<Value>),
-    Mapping(Mapping),
-    Set(Set),
-    /// A `Map`: children alternate key, value; `key` holds a key awaiting its value.
-    Map {
-        entries: Mapping,
-        key: Option<Value>,
+/// A container object and how its children are read.
+struct JsContainer<'a> {
+    object: Object<'a>,
+    source: Source,
+}
+
+#[derive(Clone, Copy)]
+enum Source {
+    Array,
+    Keyed(KeyedKind),
+    Object,
+}
+
+/// JavaScript run once per cyclic dump: the objects open on the walk's stack, by identity.
+const TRACKER_INTRINSICS: &str = r"(() => {
+  const depths = new Map();
+  const open = [];
+  const { get, set } = Map.prototype;
+  const drop = Map.prototype.delete;
+  return {
+    enter: (object) => {
+      const depth = get.call(depths, object);
+      if (depth !== undefined) return depth;
+      set.call(depths, object, open.length);
+      open.push(object);
+      return -1;
     },
+    leave: () => {
+      drop.call(depths, open.pop());
+    },
+  };
+})()";
+
+struct JsTracker<'a> {
+    enter: Function<'a, FnArgs<(Object<'a>,)>, i32>,
+    leave: Function<'a, (), ()>,
 }
 
-impl<'a> OpenContainer<'a> {
-    fn next_child(&mut self) -> Option<Child<'a>> {
-        self.children.next()
+impl<'a> HostTracker<Object<'a>> for JsTracker<'a> {
+    type Error = napi::Error;
+
+    fn enter(&mut self, object: &Object<'a>) -> NapiResult<Option<usize>> {
+        let depth = self.enter.call(FnArgs::from((*object,)))?;
+        Ok(usize::try_from(depth).ok())
     }
 
-    fn accept(&mut self, key: Option<String>, value: Value) -> NapiResult<()> {
-        match (&mut self.done, key) {
-            (Done::Mapping(map), Some(key)) => {
-                map.insert(Value::String(key), value);
-            }
-            (Done::Sequence(items), _) => items.push(value),
-            (Done::Mapping(_), None) => {}
-            (Done::Set(set), _) => {
-                if !set.insert(value) {
-                    return Err(napi::Error::from_reason(
-                        "cannot serialize to YAML: two Set members are the same YAML value",
-                    ));
-                }
-            }
-            (Done::Map { entries, key }, _) => match key.take() {
-                None => *key = Some(value),
-                Some(key) => {
-                    if entries.insert(key, value).is_some() {
-                        return Err(napi::Error::from_reason(
-                            "cannot serialize to YAML: two Map keys are the same YAML key",
-                        ));
-                    }
-                }
-            },
+    fn leave(&mut self) -> NapiResult<()> {
+        self.leave.call(())
+    }
+}
+
+impl<'a> HostWalker for JsHost<'a> {
+    type Item = JsItem<'a>;
+    type Container = JsContainer<'a>;
+    type Key = Object<'a>;
+    type Error = napi::Error;
+    type Tracker = JsTracker<'a>;
+
+    fn classify(
+        &mut self,
+        item: JsItem<'a>,
+        budget: &mut DumpBudget,
+    ) -> Walk<Step<JsContainer<'a>>> {
+        let value = match item {
+            // charged when the property was read
+            JsItem::Key(key) => return Ok(Step::Scalar(Value::String(key))),
+            JsItem::Value(value) => value,
+        };
+        let js_type = value.get_type().map_err(Failure::Host)?;
+        if js_type != ValueType::Object {
+            return Ok(Step::Scalar(scalar(value, js_type, budget)?));
         }
-        Ok(())
+        let object: Object = FromNapiValue::from_unknown(value).map_err(Failure::Host)?;
+        let (shape, source) = if object.is_array().map_err(Failure::Host)? {
+            (HostShape::Sequence, Source::Array)
+        } else {
+            match self.keyed.kind(object).map_err(Failure::Host)? {
+                Some(kind @ KeyedKind::Set) => (HostShape::Set, Source::Keyed(kind)),
+                Some(kind @ KeyedKind::Map) => (HostShape::Mapping, Source::Keyed(kind)),
+                None => (HostShape::Mapping, Source::Object),
+            }
+        };
+        Ok(Step::Container(shape, JsContainer { object, source }))
     }
 
-    fn finish(self) -> Value {
-        match self.done {
-            Done::Sequence(items) => Value::Sequence(items),
-            Done::Mapping(map) => Value::Mapping(map),
-            Done::Set(set) => Value::Set(set),
-            Done::Map { entries, .. } => Value::Mapping(entries),
+    fn children(
+        &mut self,
+        container: JsContainer<'a>,
+        budget: &mut DumpBudget,
+    ) -> Walk<Vec<JsItem<'a>>> {
+        let JsContainer { object, source } = container;
+        match source {
+            Source::Array => {
+                let len: u32 = object.get_array_length().map_err(Failure::Host)?;
+                budget.charge_nodes(len as usize)?;
+                (0..len)
+                    .map(|i| object.get_element(i).map(JsItem::Value))
+                    .collect::<NapiResult<_>>()
+                    .map_err(Failure::Host)
+            }
+            Source::Keyed(kind) => Ok(self
+                .keyed
+                .entries(object, kind, budget)?
+                .into_iter()
+                .map(JsItem::Value)
+                .collect()),
+            Source::Object => object_members(object, budget),
         }
     }
+
+    fn key(&self, container: &JsContainer<'a>) -> Object<'a> {
+        container.object
+    }
+
+    fn tracker(&mut self) -> NapiResult<JsTracker<'a>> {
+        let intrinsics: Object = self.env.run_script(TRACKER_INTRINSICS)?;
+        Ok(JsTracker {
+            enter: intrinsics.get_named_property("enter")?,
+            leave: intrinsics.get_named_property("leave")?,
+        })
+    }
+
+    fn dump_error(error: DumpError) -> napi::Error {
+        napi::Error::from_reason(error.to_string())
+    }
+}
+
+/// The enumerable properties of a plain object as `[k, v, k, v, ...]`.
+fn object_members<'a>(object: Object<'a>, budget: &mut DumpBudget) -> Walk<Vec<JsItem<'a>>> {
+    let names = object.get_property_names().map_err(Failure::Host)?;
+    let len = names.get_array_length().map_err(Failure::Host)?;
+    // Each member costs a key node and a value node.
+    budget.charge_nodes((len as usize).saturating_mul(2))?;
+    let mut children = Vec::with_capacity(len as usize * 2);
+    for i in 0..len {
+        let name: Unknown = names.get_element(i).map_err(Failure::Host)?;
+        let name: String = FromNapiValue::from_unknown(name).map_err(Failure::Host)?;
+        budget.charge(name.len())?;
+        let value: Unknown = object.get_named_property(&name).map_err(Failure::Host)?;
+        children.push(JsItem::Key(name));
+        children.push(JsItem::Value(value));
+    }
+    Ok(children)
+}
+
+/// Converts anything but an object, charging its text.
+fn scalar(value: Unknown, js_type: ValueType, budget: &mut DumpBudget) -> Walk<Value> {
+    Ok(match js_type {
+        ValueType::Null | ValueType::Undefined => Value::Null,
+        ValueType::Boolean => {
+            Value::Bool(FromNapiValue::from_unknown(value).map_err(Failure::Host)?)
+        }
+        ValueType::Number => {
+            number_to_scalar(FromNapiValue::from_unknown(value).map_err(Failure::Host)?)
+        }
+        ValueType::BigInt => {
+            let digits = value
+                .coerce_to_string()
+                .and_then(|text| text.into_utf8()?.into_owned())
+                .map_err(Failure::Host)?;
+            budget.charge(digits.len())?;
+            bigint_to_scalar(&digits).map_err(Failure::Host)?
+        }
+        ValueType::String => {
+            let text: String = FromNapiValue::from_unknown(value).map_err(Failure::Host)?;
+            budget.charge(text.len())?;
+            Value::String(text)
+        }
+        _ => {
+            return Err(Failure::Host(napi::Error::from_reason(format!(
+                "cannot serialize JavaScript value of type {js_type:?} to YAML"
+            ))));
+        }
+    })
 }
 
 /// Which keyed built-in a `Symbol.toStringTag` names.
@@ -490,7 +590,14 @@ impl<'a> KeyedCollections<'a> {
         object: Object<'a>,
         kind: KeyedKind,
         budget: &mut DumpBudget,
-    ) -> NapiResult<Vec<Unknown<'a>>> {
+    ) -> Walk<Vec<Unknown<'a>>> {
+        let count = self.declared_size(object, kind).map_err(Failure::Host)?;
+        budget.charge_nodes(count.saturating_mul(kind.nodes_per_entry()))?;
+        self.read_entries(object, kind, count)
+            .map_err(Failure::Host)
+    }
+
+    fn declared_size(&mut self, object: Object<'a>, kind: KeyedKind) -> NapiResult<usize> {
         let is_map = matches!(kind, KeyedKind::Map);
         let handles = self.handles()?;
         let size = handles.size.call(FnArgs::from((is_map, object)))?;
@@ -506,9 +613,22 @@ impl<'a> KeyedCollections<'a> {
             reason = "size is checked integral within 0..=u32::MAX before the cast"
         )]
         let count = size as usize;
-        budget
-            .charge_nodes(count.saturating_mul(kind.nodes_per_entry()))
-            .map_err(limit_error)?;
+        Ok(count)
+    }
+
+    fn read_entries(
+        &mut self,
+        object: Object<'a>,
+        kind: KeyedKind,
+        count: usize,
+    ) -> NapiResult<Vec<Unknown<'a>>> {
+        let is_map = matches!(kind, KeyedKind::Map);
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "count came from an f64 holding an integer within 0..=u32::MAX"
+        )]
+        let size = count as f64;
+        let handles = self.handles()?;
         let list = handles.entries.call(FnArgs::from((is_map, object, size)))?;
         let len = list.get_array_length()?;
         if len as usize > count.saturating_mul(kind.nodes_per_entry()) {
@@ -518,134 +638,6 @@ impl<'a> KeyedCollections<'a> {
             )));
         }
         (0..len).map(|i| list.get_element(i)).collect()
-    }
-}
-
-enum Classified<'a> {
-    Scalar(Value),
-    Container(OpenContainer<'a>),
-}
-
-/// Maps a dump limit violation to a JS error; depth overruns hint at self-reference.
-fn limit_error(kind: LimitKind) -> napi::Error {
-    napi::Error::from_reason(match kind {
-        LimitKind::Depth(_) => format!("cannot serialize to YAML: {kind} (circular reference?)"),
-        _ => format!("cannot serialize to YAML: {kind}"),
-    })
-}
-
-/// Enter one more container level, failing past [`MaxDepth::DEFAULT`].
-///
-/// The bound also catches self-referential containers, which would recurse forever.
-fn enter_container(depth: usize) -> NapiResult<usize> {
-    MaxDepth::DEFAULT.descend(depth).map_err(limit_error)
-}
-
-/// Convert a scalar, or open a container whose children are `depth` levels deep.
-///
-/// A node's fixed cost is charged by its parent, before any storage for the children is
-/// allocated; the root is free because its output is covered by its children and text.
-fn classify<'a>(
-    js_value: Unknown<'a>,
-    depth: usize,
-    budget: &mut DumpBudget,
-    keyed: &mut KeyedCollections<'a>,
-) -> NapiResult<Classified<'a>> {
-    let js_type = js_value.get_type()?;
-
-    match js_type {
-        ValueType::Null | ValueType::Undefined => Ok(Classified::Scalar(Value::Null)),
-
-        ValueType::Boolean => {
-            let b: bool = FromNapiValue::from_unknown(js_value)?;
-            Ok(Classified::Scalar(Value::Bool(b)))
-        }
-
-        ValueType::Number => {
-            let num: f64 = FromNapiValue::from_unknown(js_value)?;
-            Ok(Classified::Scalar(number_to_scalar(num)))
-        }
-
-        ValueType::BigInt => {
-            let digits = js_value.coerce_to_string()?.into_utf8()?.into_owned()?;
-            budget.charge(digits.len()).map_err(limit_error)?;
-            Ok(Classified::Scalar(bigint_to_scalar(&digits)?))
-        }
-
-        ValueType::String => {
-            let s: String = FromNapiValue::from_unknown(js_value)?;
-            budget.charge(s.len()).map_err(limit_error)?;
-            Ok(Classified::Scalar(Value::String(s)))
-        }
-
-        ValueType::Object => {
-            let js_obj: Object = FromNapiValue::from_unknown(js_value)?;
-            enter_container(depth)?;
-
-            if js_obj.is_array()? {
-                let len: u32 = js_obj.get_array_length()?;
-                budget.charge_nodes(len as usize).map_err(limit_error)?;
-                let mut children = Vec::with_capacity(len as usize);
-                for i in 0..len {
-                    children.push(Child {
-                        key: None,
-                        value: js_obj.get_element(i)?,
-                    });
-                }
-                return Ok(Classified::Container(OpenContainer {
-                    children: children.into_iter(),
-                    pending_key: None,
-                    done: Done::Sequence(Vec::with_capacity(len as usize)),
-                }));
-            }
-
-            if let Some(kind) = keyed.kind(js_obj)? {
-                let entries = keyed.entries(js_obj, kind, budget)?;
-                let capacity = entries.len() / kind.nodes_per_entry();
-                return Ok(Classified::Container(OpenContainer {
-                    children: entries
-                        .into_iter()
-                        .map(|value| Child { key: None, value })
-                        .collect::<Vec<_>>()
-                        .into_iter(),
-                    pending_key: None,
-                    done: match kind {
-                        KeyedKind::Set => Done::Set(Set::new()),
-                        KeyedKind::Map => Done::Map {
-                            entries: Mapping::with_capacity(capacity),
-                            key: None,
-                        },
-                    },
-                }));
-            }
-
-            let property_names = js_obj.get_property_names()?;
-            let len = property_names.get_array_length()?;
-            // Each member costs a key node and a value node.
-            budget
-                .charge_nodes((len as usize).saturating_mul(2))
-                .map_err(limit_error)?;
-            let mut children = Vec::with_capacity(len as usize);
-            for i in 0..len {
-                let key: Unknown = property_names.get_element(i)?;
-                let key_str: String = FromNapiValue::from_unknown(key)?;
-                budget.charge(key_str.len()).map_err(limit_error)?;
-                let value: Unknown = js_obj.get_named_property(&key_str)?;
-                children.push(Child {
-                    key: Some(key_str),
-                    value,
-                });
-            }
-            Ok(Classified::Container(OpenContainer {
-                children: children.into_iter(),
-                pending_key: None,
-                done: Done::Mapping(Mapping::with_capacity(len as usize)),
-            }))
-        }
-
-        _ => Err(napi::Error::from_reason(format!(
-            "cannot serialize JavaScript value of type {js_type:?} to YAML"
-        ))),
     }
 }
 

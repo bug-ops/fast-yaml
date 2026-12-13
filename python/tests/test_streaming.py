@@ -8,6 +8,7 @@ import tempfile
 from pathlib import Path
 
 import pytest
+from _fy_support import safe_load
 
 import fast_yaml
 
@@ -180,7 +181,7 @@ class TestSafeDumpTo:
         data = {"int": 42, "float": 3.14, "bool": True, "null": None}
         fast_yaml.safe_dump_to(data, stream)
         content = stream.getvalue()
-        reparsed = fast_yaml.safe_load(content)
+        reparsed = safe_load(content)
         assert reparsed["int"] == 42
         assert reparsed["float"] == 3.14
         assert reparsed["bool"] is True
@@ -196,7 +197,7 @@ class TestSafeDumpTo:
         }
         fast_yaml.safe_dump_to(original_data, stream)
         content = stream.getvalue()
-        loaded_data = fast_yaml.safe_load(content)
+        loaded_data = safe_load(content)
         assert loaded_data == original_data
 
     def test_dump_to_multiple_calls_same_stream(self):

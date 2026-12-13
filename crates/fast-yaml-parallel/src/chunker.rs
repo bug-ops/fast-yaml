@@ -53,6 +53,9 @@ enum State {
     RootBlockLead,
     /// Inside a block scalar whose content starts at column 0; only `...` ends it, as in `saphyr`.
     RootBlockScalar,
+    /// After a header with indentation indicator `n` and only empty lines since; a `---` here
+    /// does not split, because `saphyr` rejects it as a wrongly indented scalar line (#821).
+    RootIndicatedLead(usize),
 }
 
 /// What the rest of a line holds when a root node may start on it.
@@ -62,16 +65,30 @@ enum RootNode {
     Pending,
     /// `|` or `>` with optional chomping and no indentation indicator.
     BlockScalar,
+    /// `|` or `>` with an indentation indicator.
+    IndicatedBlockScalar(usize),
     Other,
 }
 
 impl RootNode {
+    /// The node a header token such as `|-` or `>2+` announces.
+    fn header(token: &str) -> Option<Self> {
+        let mut rest = token.strip_prefix(['|', '>'])?;
+        rest = rest.strip_prefix(['-', '+']).unwrap_or(rest);
+        let indent = rest.chars().next().and_then(|c| c.to_digit(10));
+        if let Some(indent) = indent.filter(|&indent| indent > 0) {
+            rest = &rest[1..];
+            if !token[1..].starts_with(['-', '+']) {
+                rest = rest.strip_prefix(['-', '+']).unwrap_or(rest);
+            }
+            return rest
+                .is_empty()
+                .then_some(Self::IndicatedBlockScalar(indent as usize));
+        }
+        rest.is_empty().then_some(Self::BlockScalar)
+    }
+
     fn of(text: &str) -> Self {
-        let is_header = |token: &str| {
-            token
-                .strip_prefix(['|', '>'])
-                .is_some_and(|rest| matches!(rest, "" | "-" | "+"))
-        };
         let mut tokens = text.split([' ', '\t']).filter(|token| !token.is_empty());
         for token in tokens.by_ref() {
             if token.starts_with(['!', '&']) {
@@ -80,13 +97,12 @@ impl RootNode {
             if token.starts_with('#') {
                 return Self::Pending;
             }
-            if !is_header(token) {
+            let Some(node) = Self::header(token) else {
                 return Self::Other;
-            }
+            };
             return match tokens.next() {
-                None => Self::BlockScalar,
-                Some(rest) if rest.starts_with('#') => Self::BlockScalar,
-                Some(_) => Self::Other,
+                Some(rest) if !rest.starts_with('#') => Self::Other,
+                _ => node,
             };
         }
         Self::Pending
@@ -97,6 +113,7 @@ impl RootNode {
         match Self::of(text) {
             Self::Pending => State::RootProperties,
             Self::BlockScalar => State::RootBlockLead,
+            Self::IndicatedBlockScalar(indent) => State::RootIndicatedLead(indent),
             Self::Other => State::Document,
         }
     }
@@ -113,7 +130,9 @@ impl RootNode {
 /// - Input without boundaries is a single chunk unless it is completely empty
 /// - A column-0 `---` inside an unindented top-level block scalar (no indentation indicator,
 ///   first content line at column 0) stays in one chunk; `saphyr` 0.3.4 ends the scalar there, so
-///   that chunk parses to several documents. Indented scalars and `|N` headers split at it (#407)
+///   that chunk parses to several documents. Indented scalars split at it (#407)
+/// - After a top-level `|N` header, a column-0 `---` with only empty lines in between stays in the
+///   chunk, so the chunk is rejected as `saphyr` rejects the whole input (#821)
 ///
 /// # Performance
 ///
@@ -176,6 +195,12 @@ pub fn chunk_documents<'a>(
                     } else {
                         State::RootBlockScalar
                     };
+                }
+                None
+            }
+            (State::RootIndicatedLead(indent), _) => {
+                if line.text.len() > indent || line.text.bytes().any(|b| b != b' ') {
+                    state = State::Document;
                 }
                 None
             }
@@ -463,10 +488,27 @@ mod tests {
 
     #[test]
     fn test_chunk_indented_or_indicated_root_block_scalar_splits() {
+        for input in ["--- |\n  x\n---\nb", "--- |2\n  x\n---\nb"] {
+            assert_eq!(contents(input).len(), 2, "{input:?}");
+        }
+    }
+
+    #[test]
+    fn test_chunk_empty_indicated_root_block_scalar_keeps_the_marker() {
         for input in [
-            "--- |\n  x\n---\nb",
-            "--- |2\n  x\n---\nb",
             "--- |2\n---\nb",
+            ">3\r---",
+            "|-2\n\n  \n---",
+            ">2+ # c\n---",
+            "&a\n|2\n---",
+        ] {
+            assert_eq!(contents(input).len(), 1, "{input:?}");
+        }
+        for input in [
+            "|2\n   \n---",
+            "|2\n  #c\n---",
+            "|2\n  \t\n---",
+            "a: |2\n---",
         ] {
             assert_eq!(contents(input).len(), 2, "{input:?}");
         }

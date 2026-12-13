@@ -4,15 +4,17 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use fast_yaml_parallel::{
-    AtomicWriteError, CommentPolicy, Error as ParallelError, FileProcessor, HardLinkPolicy,
-    InPlaceTarget, ScanAheadPolicy,
+    AtomicWriteError, CommentPolicy, Error as ParallelError, FileProcessor, InPlaceTarget,
+    ScanAheadPolicy,
 };
 
 use crate::commands::format::error_message;
 use crate::config::{CommonConfig, FormatterConfig, ParallelConfig};
-use crate::discovery::{DiscoveryOrigin, FileDiscovery};
+use crate::discovery::FileDiscovery;
 use crate::error::ExitCode;
 use crate::invocation::BatchTarget;
+use crate::io::in_place::{HARD_LINK_HINT, hard_link_policy};
+use crate::io::input::InputOrigin;
 use crate::reporter::{BatchStats, ReportEvent, Reporter};
 use fast_yaml_core::limits::MaxInputBytes;
 
@@ -23,17 +25,6 @@ pub enum BatchWrite {
     InPlace,
     /// Report what would change without writing
     DryRun,
-}
-
-const HARD_LINK_HINT: &str = "found by a directory walk or glob; name the file as a path argument to write through its links";
-
-/// Files named by the user are written through their hard links; files found by a walk or glob
-/// are refused so that an unrelated name for the same inode is never rewritten silently.
-const fn hard_link_policy(origin: DiscoveryOrigin) -> HardLinkPolicy {
-    match origin {
-        DiscoveryOrigin::DirectPath | DiscoveryOrigin::StdinList => HardLinkPolicy::WriteInPlace,
-        DiscoveryOrigin::DirectoryWalk | DiscoveryOrigin::GlobExpansion => HardLinkPolicy::Refuse,
-    }
 }
 
 fn batch_error_message(error: &ParallelError) -> String {
@@ -85,7 +76,9 @@ pub fn execute_batch(
 
     let file_paths: Vec<PathBuf> = files.iter().map(|f| f.path.clone()).collect();
 
-    let emitter_config = format_config.to_emitter_config();
+    let emitter_config = format_config
+        .with_file_style(&InputOrigin::Stdin, common.output.is_verbose())?
+        .to_emitter_config();
 
     let processor = FileProcessor::with_config(
         ParallelConfig::new()

@@ -236,6 +236,12 @@ describe('Per-rule severity overrides', () => {
     ).toThrow(/unknown rule 'nonexistent-rule'/);
   });
 
+  it('the schema rule is CLI only', () => {
+    expect(() => lint(VALID_YAML, { rules: { schema: { path: 's.json' } } as never })).toThrow(
+      /unknown rule 'schema'/
+    );
+  });
+
   it('empty rules map does not change behavior', () => {
     const withoutRules = lint(DUPLICATE_KEYS_YAML);
     const withEmptyRules = lint(DUPLICATE_KEYS_YAML, { rules: {} });

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+from _fy_support import load_all, parse_parallel, safe_load, safe_load_all
 
 import fast_yaml
 from fast_yaml import parallel as yaml_parallel
@@ -19,9 +20,9 @@ NESTED_300 = "- " * 300 + "x"
 
 LOADERS = [
     pytest.param(fast_yaml.safe_load, id="safe_load"),
-    pytest.param(lambda s, **kw: next(iter(fast_yaml.safe_load_all(s, **kw))), id="safe_load_all"),
+    pytest.param(lambda s, **kw: next(iter(safe_load_all(s, **kw))), id="safe_load_all"),
     pytest.param(fast_yaml.load, id="load"),
-    pytest.param(lambda s, **kw: next(iter(fast_yaml.load_all(s, **kw))), id="load_all"),
+    pytest.param(lambda s, **kw: next(iter(load_all(s, **kw))), id="load_all"),
 ]
 
 
@@ -84,43 +85,43 @@ class TestLoaders:
 
 def test_error_message_exact():
     with pytest.raises(ValueError) as info:
-        fast_yaml.safe_load("a: 1", max_depth=0)
+        safe_load("a: 1", max_depth=0)
     assert str(info.value) == "max_depth must be between 1 and 512, got 0"
 
 
 def test_limits_are_keyword_only():
     with pytest.raises(TypeError):
-        fast_yaml.safe_load("a: 1", 512)  # type: ignore[call-arg]  # deliberately invalid input
+        safe_load("a: 1", 512)
 
 
 class TestParallelConfig:
     def test_default_rejects_alias_heavy(self):
         with pytest.raises(ValueError, match="alias expansion exceeds"):
-            yaml_parallel.parse_parallel(ALIAS_HEAVY)
+            parse_parallel(ALIAS_HEAVY)
 
     def test_ctor_kwarg_raises_budget(self):
         config = yaml_parallel.ParallelConfig(max_alias_bytes=256 * MIB)
-        assert len(yaml_parallel.parse_parallel(ALIAS_HEAVY, config)[0]["b"]) == 1500
+        assert len(parse_parallel(ALIAS_HEAVY, config)[0]["b"]) == 1500
 
     def test_builder_raises_budget(self):
         config = yaml_parallel.ParallelConfig().with_max_alias_bytes(256 * MIB)
-        assert len(yaml_parallel.parse_parallel(ALIAS_HEAVY, config)[0]["b"]) == 1500
+        assert len(parse_parallel(ALIAS_HEAVY, config)[0]["b"]) == 1500
 
     def test_ctor_kwarg_raises_depth(self):
         config = yaml_parallel.ParallelConfig(max_depth=MAX_DEPTH)
-        assert yaml_parallel.parse_parallel(NESTED_300, config)
+        assert parse_parallel(NESTED_300, config)
 
     def test_builder_lowers_depth(self):
         config = yaml_parallel.ParallelConfig().with_max_depth(2)
         with pytest.raises(ValueError, match="nesting depth exceeds 2"):
-            yaml_parallel.parse_parallel("[[[1]]]", config)
+            parse_parallel("[[[1]]]", config)
 
     def test_builders_preserve_each_other(self):
         config = (
             yaml_parallel.ParallelConfig().with_max_depth(MAX_DEPTH).with_max_alias_bytes(256 * MIB)
         )
-        assert yaml_parallel.parse_parallel(NESTED_300, config)
-        assert yaml_parallel.parse_parallel(ALIAS_HEAVY, config)
+        assert parse_parallel(NESTED_300, config)
+        assert parse_parallel(ALIAS_HEAVY, config)
 
     @pytest.mark.parametrize("value", [0, -1, MAX_DEPTH + 1])
     def test_invalid_depth(self, value):
@@ -254,7 +255,7 @@ class TestConfigs:
 def test_parallel_builder_none_restores_default_behavior():
     config = yaml_parallel.ParallelConfig(max_depth=MAX_DEPTH).with_max_depth(None)
     with pytest.raises(ValueError, match="nesting depth exceeds 256"):
-        yaml_parallel.parse_parallel(NESTED_300, config)
+        parse_parallel(NESTED_300, config)
 
 
 def test_lint_builder_none_restores_default_behavior():
@@ -378,9 +379,9 @@ class TestScanAheadConfigs:
     def test_parallel(self):
         low = yaml_parallel.ParallelConfig(max_scan_ahead=64)
         with pytest.raises(ValueError, match=SCAN_AHEAD):
-            yaml_parallel.parse_parallel(ROOT_FLOW, low)
+            parse_parallel(ROOT_FLOW, low)
         high = yaml_parallel.ParallelConfig().with_max_scan_ahead(MIB)
-        assert yaml_parallel.parse_parallel(ROOT_FLOW, high)
+        assert parse_parallel(ROOT_FLOW, high)
 
     def test_lint(self):
         with pytest.raises(ValueError, match=SCAN_AHEAD):
@@ -421,4 +422,4 @@ class TestInvalidCharacterAfterHugeFlow:
         big = "[" + ",".join(["1"] * 400_000) + "]"
         source = f"a\n---\n- {big}\n--- b\n--- c\x01"
         with pytest.raises(ValueError, match=r"U\+0001 is not allowed.*\(document 4\)"):
-            list(fast_yaml.safe_load_all(source, max_scan_ahead=64 * 1024))
+            list(safe_load_all(source, max_scan_ahead=64 * 1024))

@@ -1,0 +1,6 @@
+[tools]
+python = "3.14"
+
+# mise pins no free-threaded build, so uv downloads and runs one
+[env]
+UV_PYTHON = "3.14t"

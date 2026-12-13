@@ -164,11 +164,13 @@ const written = formatFilesInPlace(['config.yaml']);
 console.log(`Changed ${written.changed} files`);
 ```
 
-`formatFilesInPlace` does not overwrite what it could damage. These files are listed in `errors` and left unchanged unless the third argument allows them:
+Formatting keeps comments, collapses runs of blank lines to one and copies an entry below `# fy: format-ignore` verbatim.
+
+`formatFilesInPlace` does not overwrite what it could damage. These files are listed in `errors` and left unchanged unless the third argument allows them (`comments` is also accepted by `formatFiles`):
 
 | Option           | Default    | Other value | Applies to                                                        |
 | ---------------- | ---------- | ----------- | ----------------------------------------------------------------- |
-| `comments`       | `'reject'` | `'strip'`   | Files with comments, which formatting drops                       |
+| `comments`       | `'keep'`   | `'strip'`   | Comments: kept (a comment with no place in the output fails the file) or dropped |
 | `followSymlinks` | `false`    | `true`      | Paths that are symlinks; symlinked parent directories are followed |
 | `hardLinks`      | `'refuse'` | `'write'`   | Files with several hard links (detected on Unix only)             |
 
@@ -180,6 +182,18 @@ import { formatFilesInPlace } from 'fastyaml-rs';
 const stripped = formatFilesInPlace(['config.yaml'], undefined, { comments: 'strip' });
 console.log(`Changed ${stripped.changed}, refused ${stripped.failed}`);
 ```
+
+`baseDir` confines writing to one directory. A path with `..`, outside it or behind a symlinked directory below it fails; a followed symlink must resolve inside it. Use it for paths you did not choose yourself:
+
+```typescript
+import { formatFilesInPlace } from 'fastyaml-rs';
+
+const confined = formatFilesInPlace(['project/a.yaml', 'other.yaml'], undefined, { baseDir: 'project' });
+console.log(confined.errors[0]?.error.message);
+// failed to read 'other.yaml': path is outside the base directory
+```
+
+The checks are stat-based, so a concurrent directory swap is not stopped, and `hardLinks: 'write'` rewrites a file that other names, possibly outside the directory, share.
 
 ### BatchConfig Options
 
@@ -235,6 +249,31 @@ for (const d of lint('a: 1\n', config)) {
 }
 const linter = new Linter(config);
 ```
+
+A lint reports at most 10,000 diagnostics, then one `diagnostic-limit` summary; set `maxDiagnostics` to change the cap. A source that needs more than 16 Mi lint units (one per line and parser event, two per comment) is rejected.
+
+```typescript
+import { lint } from 'fastyaml-rs';
+
+for (const d of lint('a: 1\na: 2\na: 3\na: 4\n', { maxDiagnostics: 2 })) {
+  console.log(d.code, d.message);
+}
+// duplicate-key duplicate key 'a' (first defined at line 1)
+// duplicate-key duplicate key 'a' (first defined at line 1)
+// diagnostic-limit output truncated: 1 more diagnostic not shown (1 error); limit is 2 per file
+```
+
+Cyclic data is dumped with anchors and aliases:
+
+```typescript
+import { safeDump } from 'fastyaml-rs';
+
+const list: unknown[] = [1];
+list.push(list);
+safeDump(list); // '&anchor1\n- 1\n- *anchor1\n'
+```
+
+The loaders reject recursive aliases, so this output cannot be loaded back.
 
 `rules` is the same mapping as `rules:` in the `fy lint --config` file, so option keys are
 kebab-case. An entry is a severity (`error`, `warning`, `info`, `hint`, any case), `'enable'`,

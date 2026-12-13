@@ -17,9 +17,11 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from ._core import lint as _lint_module
+from ._types import RuleName, RulesConfig, SeverityName
 
 if TYPE_CHECKING:
     import os
+    from typing import Literal
 
 # Re-export from the submodule
 ContextLine = _lint_module.ContextLine
@@ -42,7 +44,10 @@ __all__ = [
     "LintConfig",
     "Linter",
     "Location",
+    "RuleName",
+    "RulesConfig",
     "Severity",
+    "SeverityName",
     "Span",
     "Suggestion",
     "TextFormatter",
@@ -90,7 +95,7 @@ def lint(
 
 def format_diagnostics(
     diagnostics: list[Diagnostic],
-    format: str = "text",
+    format: Literal["text", "json"] = "text",
     *,
     use_colors: bool = True,
 ) -> str:

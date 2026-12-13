@@ -3,6 +3,7 @@
 import math
 
 import pytest
+from _fy_support import parse_parallel, safe_load, safe_load_all
 
 import fast_yaml
 from fast_yaml import parallel
@@ -26,7 +27,7 @@ def test_cross_kind_collision_is_rejected(doc, incoming, kept, line, column):
         f".*at line {line}, column {column}"
     )
     with pytest.raises(ValueError, match=message):
-        fast_yaml.safe_load(doc)
+        safe_load(doc)
 
 
 @pytest.mark.parametrize(("doc", "incoming", "kept", "line", "column"), COLLIDING)
@@ -36,13 +37,13 @@ def test_parallel_path_reports_the_same_collision_position(doc, incoming, kept, 
         f".*at line {line}, column {column}"
     )
     with pytest.raises(ValueError, match=message):
-        parallel.parse_parallel(doc)
+        parse_parallel(doc)
 
 
 def test_parallel_collision_position_in_a_later_document():
     doc = "a: 1\n---\nb: 2\n---\nm:\n  1: x\n  true: y\n"
     with pytest.raises(ValueError, match=r"bool key true.*at line 7, column 3 \(document 3\)"):
-        parallel.parse_parallel(doc)
+        parse_parallel(doc)
 
 
 @pytest.mark.parametrize(
@@ -50,45 +51,45 @@ def test_parallel_collision_position_in_a_later_document():
     ["1: a\n'1': b\n", "1: a\n1.5: b\n", "null: a\n'null': b\n", "1e300: a\n10: b\n"],
 )
 def test_parallel_path_keeps_unequal_keys_apart(doc):
-    assert len(parallel.parse_parallel(doc)[0]) == 2
-    assert len(fast_yaml.safe_load(doc)) == 2
+    assert len(parse_parallel(doc)[0]) == 2
+    assert len(safe_load(doc)) == 2
 
 
 def test_float_and_big_int_keys_follow_exact_value():
     big = "1" + "0" * 300
-    assert len(parallel.parse_parallel(f"1e300: a\n{big}: b\n")[0]) == 2
-    assert len(fast_yaml.safe_load(f"1e300: a\n{big}: b\n")) == 2
-    assert len(parallel.parse_parallel("9223372036854775808: a\n9223372036854775807: b\n")[0]) == 2
+    assert len(parse_parallel(f"1e300: a\n{big}: b\n")[0]) == 2
+    assert len(safe_load(f"1e300: a\n{big}: b\n")) == 2
+    assert len(parse_parallel("9223372036854775808: a\n9223372036854775807: b\n")[0]) == 2
     exact = "9223372036854775808.0: a\n9223372036854775808: b\n"
     with pytest.raises(ValueError, match="is distinct in YAML"):
-        parallel.parse_parallel(exact)
+        parse_parallel(exact)
     with pytest.raises(ValueError, match="is distinct in YAML"):
-        fast_yaml.safe_load(exact)
+        safe_load(exact)
 
 
 @pytest.mark.parametrize("newline", ["\n", "\r\n"])
 def test_collision_position_in_second_document(newline):
     doc = newline.join(["a: 1", "---", "1: a", "true: b", ""])
     with pytest.raises(ValueError, match=r"bool key true.*at line 4, column 1"):
-        fast_yaml.safe_load_all(doc)
+        safe_load_all(doc)
 
 
 def test_collision_between_merge_source_and_explicit_key():
     doc = "b: &b {1: one}\nc:\n  <<: *b\n  true: z\n"
     with pytest.raises(ValueError, match=r"bool key true.*merge key.*at line 3, column 3"):
-        fast_yaml.safe_load(doc)
+        safe_load(doc)
 
 
 def test_collision_between_merged_sources_points_at_merge_key():
     doc = "a: &a {1: one}\nb: &b {true: t}\nc:\n  <<: [*a, *b]\n"
     with pytest.raises(ValueError, match=r"bool key true.*at line 4, column 3"):
-        fast_yaml.safe_load(doc)
+        safe_load(doc)
 
 
 def test_collision_with_explicit_key_added_after_merge():
     doc = "b: &x {true: b}\nc: {<<: *x, 1: z}\n"
     with pytest.raises(ValueError, match=r"int key 1.*merge key.*at line 2, column 5"):
-        fast_yaml.safe_load(doc)
+        safe_load(doc)
 
 
 @pytest.mark.parametrize(
@@ -100,17 +101,17 @@ def test_collision_with_explicit_key_added_after_merge():
 )
 def test_set_collision_is_rejected(doc):
     with pytest.raises(ValueError, match="is distinct in YAML"):
-        fast_yaml.safe_load(doc)
+        safe_load(doc)
 
 
 def test_set_collision_through_parse_parallel():
     with pytest.raises(ValueError, match="bool key true"):
-        parallel.parse_parallel("!!set {1, true}")
+        parse_parallel("!!set {1, true}")
 
 
 def test_set_collision_reports_position():
     with pytest.raises(ValueError, match=r"bool key true.*at line 3, column 5"):
-        fast_yaml.safe_load("s: !!set\n  ? 1\n  ? true\n")
+        safe_load("s: !!set\n  ? 1\n  ? true\n")
 
 
 @pytest.mark.parametrize(
@@ -126,11 +127,11 @@ def test_set_collision_reports_position():
 )
 def test_resolved_scalar_spellings_collide(doc, incoming):
     with pytest.raises(ValueError, match=incoming):
-        fast_yaml.safe_load(doc)
+        safe_load(doc)
 
 
 def test_float_beyond_2_pow_53_does_not_collide_with_nearby_int():
-    loaded = fast_yaml.safe_load("9007199254740993: a\n9007199254740992.0: b\n")
+    loaded = safe_load("9007199254740993: a\n9007199254740992.0: b\n")
     assert len(loaded) == 2
 
 
@@ -148,43 +149,43 @@ def test_float_beyond_2_pow_53_does_not_collide_with_nearby_int():
     ],
 )
 def test_non_colliding_keys_are_unchanged(doc, expected):
-    assert fast_yaml.safe_load(doc) == expected
+    assert safe_load(doc) == expected
 
 
 def test_same_kind_duplicate_keeps_first_position_and_last_value():
-    loaded = fast_yaml.safe_load("1: a\nx: 0\n1: b\n")
+    loaded = safe_load("1: a\nx: 0\n1: b\n")
     assert list(loaded.items()) == [(1, "b"), ("x", 0)]
 
 
 def test_nan_keys_collapse_to_one_entry():
-    loaded = fast_yaml.safe_load(".nan: a\n.nan: b\n")
+    loaded = safe_load(".nan: a\n.nan: b\n")
     ((key, value),) = loaded.items()
     assert math.isnan(key)
     assert value == "b"
 
 
 def test_nan_key_is_overridden_after_merge():
-    loaded = fast_yaml.safe_load("b: &x {.nan: b}\nc: {<<: *x, .nan: z}\n")
+    loaded = safe_load("b: &x {.nan: b}\nc: {<<: *x, .nan: z}\n")
     ((key, value),) = loaded["c"].items()
     assert math.isnan(key)
     assert value == "z"
 
 
 def test_nan_keys_collapse_across_spellings():
-    assert len(fast_yaml.safe_load(".nan: a\n.NaN: b\n.NAN: c\n")) == 1
+    assert len(safe_load(".nan: a\n.NaN: b\n.NAN: c\n")) == 1
 
 
 def test_nan_members_collapse_in_set():
-    assert len(fast_yaml.safe_load("!!set {.nan, .NaN}")) == 1
+    assert len(safe_load("!!set {.nan, .NaN}")) == 1
 
 
 def test_nan_key_does_not_collide_with_int_key():
-    assert len(fast_yaml.safe_load(".nan: a\n1: b\n")) == 2
+    assert len(safe_load(".nan: a\n1: b\n")) == 2
 
 
 def test_nan_is_not_shared_across_loads():
-    first = next(iter(fast_yaml.safe_load(".nan: a")))
-    second = next(iter(fast_yaml.safe_load(".nan: a")))
+    first = next(iter(safe_load(".nan: a")))
+    second = next(iter(safe_load(".nan: a")))
     assert first is not second
 
 
@@ -245,9 +246,9 @@ MERGED_COLLISIONS = [
 def test_collision_with_a_merged_key_is_reported_at_the_merge_key_everywhere(doc, line, column):
     message = rf"through merge key `<<`\) at line {line}, column {column}"
     with pytest.raises(ValueError, match=message):
-        fast_yaml.safe_load(doc)
+        safe_load(doc)
     with pytest.raises(ValueError, match=message):
-        parallel.parse_parallel(doc)
+        parse_parallel(doc)
 
 
 def test_explicit_collision_next_to_a_merge_is_reported_at_the_explicit_key():
@@ -290,11 +291,11 @@ def test_float_keys_read_the_same_in_every_message(doc):
     ],
 )
 def test_errors_name_the_document(doc, message):
-    for load in (fast_yaml.safe_load, lambda text: list(fast_yaml.safe_load_all(text))):
+    for load in (fast_yaml.safe_load, lambda text: list(safe_load_all(text))):
         with pytest.raises(ValueError, match=rf"{message}.* \(document 2\)$"):
             load(doc)
 
 
 def test_first_document_error_has_no_document_suffix():
     with pytest.raises(ValueError, match=r"at line 2, column 1$"):
-        fast_yaml.safe_load("1: a\ntrue: b\n")
+        safe_load("1: a\ntrue: b\n")

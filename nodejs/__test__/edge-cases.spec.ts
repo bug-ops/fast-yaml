@@ -574,10 +574,10 @@ describe('Edge Cases - Emitter', () => {
       expect(() => safeDump({ regex: /test/gi })).toThrow(/RegExp/);
     });
 
-    it('should reject circular references', () => {
+    it('should write circular references as an anchor and an alias', () => {
       const circular: Record<string, unknown> = { a: 1 };
       circular.self = circular;
-      expect(() => safeDump(circular)).toThrow(/nesting depth/);
+      expect(safeDump(circular)).toBe('&anchor1\na: 1\nself: *anchor1\n');
     });
   });
 });

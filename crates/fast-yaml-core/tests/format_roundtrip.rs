@@ -53,7 +53,10 @@ fn percent_lines_inside_block_scalars_are_content() {
 #[test]
 fn real_directives_are_still_hoisted() {
     let out = check("# c\n%TAG !e! tag:x,2000:\n---\n!e!a b");
-    assert!(out.starts_with("%TAG !e! tag:x,2000:\n---\n"), "{out:?}");
+    assert!(
+        out.starts_with("# c\n%TAG !e! tag:x,2000:\n---\n"),
+        "{out:?}"
+    );
     let out = check("%YAML 1.2\n---\na: 1\n");
     assert!(out.starts_with("%YAML 1.2\n---\n"), "{out:?}");
 }

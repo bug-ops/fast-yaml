@@ -1,17 +1,21 @@
-// TODO(#374): DumpGraph lands with Python/Node dump integration
 mod flow;
+mod graph;
+mod host;
 mod scalar;
 mod walk;
 
 use crate::error::EmitResult;
 use crate::input::NormalizedInput;
 use crate::limits::{Indent, MaxDepth, ParseLimits};
+use crate::streaming::{CommentPolicy, FormatStyle};
 use crate::value::Value;
 use flow::FlowWriter;
+pub use graph::DumpDocument;
+pub use host::{DumpError, Failure, HostShape, HostTracker, HostWalker, Step, walk_host};
 use scalar::MultilineStrings;
 pub(crate) use walk::EventSink;
 pub use walk::Layout;
-use walk::{WalkOptions, walk};
+use walk::{View, WalkOptions, walk};
 
 /// Configuration for YAML emission.
 ///
@@ -55,6 +59,12 @@ pub struct EmitterConfig {
     /// The formatter never expands aliases, so its alias budget is not applied; depth, `%TAG`
     /// prefix bytes and [`max_scan_ahead`](ParseLimits::max_scan_ahead) are.
     pub parse_limits: ParseLimits,
+
+    /// Comment policy of [`Emitter::format_with_config`] (default: [`CommentPolicy::Keep`]).
+    pub comments: CommentPolicy,
+
+    /// Style of [`Emitter::format_with_config`] (default: [`FormatStyle::default`]).
+    pub style: FormatStyle,
 }
 
 impl Default for EmitterConfig {
@@ -66,6 +76,8 @@ impl Default for EmitterConfig {
             multiline_strings: false,
             max_emit_depth: MaxDepth::MAX,
             parse_limits: ParseLimits::default(),
+            comments: CommentPolicy::default(),
+            style: FormatStyle::default(),
         }
     }
 }
@@ -117,6 +129,20 @@ impl EmitterConfig {
     #[must_use]
     pub const fn with_parse_limits(mut self, parse_limits: ParseLimits) -> Self {
         self.parse_limits = parse_limits;
+        self
+    }
+
+    /// Set the comment policy of formatting.
+    #[must_use]
+    pub const fn with_comments(mut self, comments: CommentPolicy) -> Self {
+        self.comments = comments;
+        self
+    }
+
+    /// Set the style of formatting.
+    #[must_use]
+    pub const fn with_style(mut self, style: FormatStyle) -> Self {
+        self.style = style;
         self
     }
 
@@ -186,6 +212,39 @@ impl Emitter {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn emit_str_with_config(value: &Value, config: &EmitterConfig) -> EmitResult<String> {
+        Self::emit_view(View::Value(value), config)
+    }
+
+    /// Emit a document converted from a host object graph, with its anchors and aliases.
+    ///
+    /// For acyclic input the output is that of
+    /// [`emit_str_with_config`](Self::emit_str_with_config).
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`emit_str_with_config`](Self::emit_str_with_config), and
+    /// `EmitError::AnchorLimitExceeded` when the document needs more anchors than the writer
+    /// holds.
+    pub fn emit_document_str(
+        document: &DumpDocument,
+        config: &EmitterConfig,
+    ) -> EmitResult<String> {
+        Self::emit_view(document.view(), config)
+    }
+
+    /// Emit several host documents with document separators.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`emit_document_str`](Self::emit_document_str).
+    pub fn emit_documents_str(
+        documents: &[DumpDocument],
+        config: &EmitterConfig,
+    ) -> EmitResult<String> {
+        Self::emit_stream(documents.iter().map(DumpDocument::view), config)
+    }
+
+    fn emit_view(view: View<'_>, config: &EmitterConfig) -> EmitResult<String> {
         let options = WalkOptions {
             layout: config.layout,
             multiline: if config.multiline_strings {
@@ -197,10 +256,10 @@ impl Emitter {
         };
         if config.layout == Layout::Flow {
             let mut writer = FlowWriter::new(config);
-            walk(value, options, &mut writer)?;
+            walk(view, options, &mut writer)?;
             return Ok(writer.finish());
         }
-        crate::streaming::emit_block(config, |sink| walk(value, options, sink))
+        crate::streaming::emit_block(config, |sink| walk(view, options, sink))
     }
 
     /// Emit a single YAML document to a string with default configuration.
@@ -245,6 +304,13 @@ impl Emitter {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn emit_all_with_config(values: &[Value], config: &EmitterConfig) -> EmitResult<String> {
+        Self::emit_stream(values.iter().map(View::Value), config)
+    }
+
+    fn emit_stream<'v>(
+        views: impl Iterator<Item = View<'v>>,
+        config: &EmitterConfig,
+    ) -> EmitResult<String> {
         let mut output = String::new();
 
         // Create single config variant for non-first documents (avoids cloning per document)
@@ -253,7 +319,7 @@ impl Emitter {
             ..*config
         };
 
-        for (i, value) in values.iter().enumerate() {
+        for (i, view) in views.enumerate() {
             // Add document separator before each document (except first if explicit_start is false)
             if i > 0 || config.explicit_start {
                 output.push_str("---\n");
@@ -261,7 +327,7 @@ impl Emitter {
 
             // Always use inner_config (with explicit_start=false) since we handle
             // document separators explicitly above
-            let doc = Self::emit_str_with_config(value, &inner_config)?;
+            let doc = Self::emit_view(view, &inner_config)?;
             output.push_str(&doc);
 
             // Ensure document ends with newline for proper separation
@@ -1379,7 +1445,7 @@ mod tests {
     fn test_format_with_config_keeps_a_leading_bom() {
         let out =
             Emitter::format_with_config("\u{FEFF}# c\na: 1\n", &EmitterConfig::default()).unwrap();
-        assert_eq!(out, "\u{FEFF}a: 1\n");
+        assert_eq!(out, "\u{FEFF}# c\na: 1\n");
         let again = Emitter::format_with_config(&out, &EmitterConfig::default()).unwrap();
         assert_eq!(again, out);
     }

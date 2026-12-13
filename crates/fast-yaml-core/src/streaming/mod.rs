@@ -22,22 +22,27 @@
 //! assert!(formatted.contains("key: value"));
 //! ```
 
-use crate::error::{EmitError, EmitResult, ParseError};
+use crate::error::{EmitError, EmitResult, ParseError, UnsupportedCommentKind};
 use crate::limits::{LimitGuard, LimitKind, MaxAliasBytes, ParseLimits};
+use crate::position::SourcePosition;
 
 mod anchors;
 mod directives;
 mod formatter;
 mod std_backend;
+mod style;
 mod traits;
+mod trivia;
 
 #[cfg(feature = "arena")]
 mod arena_backend;
 
+pub(crate) use anchors::generated_anchor_name;
 pub(crate) use formatter::write_double_quoted;
 
 // Re-export public API
 pub use std_backend::format_streaming;
+pub use style::{BlankLines, CommentPolicy, FormatStyle, QuoteStyle};
 
 #[cfg(feature = "arena")]
 pub use arena_backend::format_streaming_arena;
@@ -63,11 +68,49 @@ pub(crate) fn emit_block(
     config: &crate::EmitterConfig,
     drive: impl FnOnce(&mut dyn crate::emitter::EventSink) -> EmitResult<()>,
 ) -> EmitResult<String> {
-    let backend = std_backend::StdBackend::new(EMIT_CONTEXT_CAPACITY, EMIT_ANCHOR_CAPACITY);
+    let backend =
+        std_backend::StdBackend::<false>::new(EMIT_CONTEXT_CAPACITY, EMIT_ANCHOR_CAPACITY);
     let mut formatter =
         formatter::StreamingFormatter::new(config, EMIT_OUTPUT_CAPACITY, backend, "");
     drive(&mut formatter)?;
-    Ok(formatter.finish())
+    formatter.finish().map(|formatted| formatted.text)
+}
+
+/// Output of one formatting pass.
+struct Formatted {
+    text: String,
+    /// Source position of a comment near a shape whose placement a second pass may not repeat.
+    recheck: Option<SourcePosition>,
+}
+
+/// Formats again until a pass changes nothing, for the shapes that need it.
+///
+/// A comment next to an explicit key or an empty node with properties can move, or end up
+/// where it cannot be kept, only when the output is read back.
+fn settle(input: &str, format_once: impl Fn(&str) -> EmitResult<Formatted>) -> EmitResult<String> {
+    let first = format_once(input)?;
+    let Some(position) = first.recheck else {
+        return Ok(first.text);
+    };
+    let mut text = first.text;
+    for _ in 0..2 {
+        let next = format_once(&text)
+            .map_err(|error| match error {
+                EmitError::UnsupportedComment { kind, .. } => {
+                    EmitError::UnsupportedComment { position, kind }
+                }
+                other => other,
+            })?
+            .text;
+        if next == text {
+            return Ok(text);
+        }
+        text = next;
+    }
+    Err(EmitError::UnsupportedComment {
+        position,
+        kind: UnsupportedCommentKind::Unplaced,
+    })
 }
 
 /// Guard enforcing the depth cap and the tag-prefix budget; the formatter never expands aliases.

@@ -1,6 +1,7 @@
 """Tests for PyYAML-compatible loader classes."""
 
 import pytest
+from _fy_support import load
 
 import fast_yaml
 
@@ -139,7 +140,7 @@ city: NYC
 - banana
 - cherry
 """
-        result = fast_yaml.load(yaml_str)
+        result = load(yaml_str)
         assert list(result) == ["apple", "banana", "cherry"]
 
     def test_load_nested(self):

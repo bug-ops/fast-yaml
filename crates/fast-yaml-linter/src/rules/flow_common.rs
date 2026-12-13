@@ -5,6 +5,7 @@ use std::ops::Range;
 use serde::{Deserialize, Serialize};
 
 use super::spacing::SpaceViolation;
+use crate::DiagnosticSink;
 use crate::{
     Finding, LintContext, SourceContext,
     config::{
@@ -150,7 +151,8 @@ pub fn check_flow_collection(
     context: &LintContext,
     settings: &RuleSettings<FlowCollectionOptions>,
     kind: FlowCollection,
-) -> Vec<Finding> {
+    sink: &mut DiagnosticSink<'_>,
+) {
     let source = context.source();
     let tokenizer = context.flow_tokenizer();
     let options = &settings.options;
@@ -158,24 +160,23 @@ pub fn check_flow_collection(
     let opens = tokenizer.find_all(kind.open());
     let closes = tokenizer.find_all(kind.close());
     let pairs = pair_delimiters(&opens, &closes);
-    let mut diagnostics = Vec::new();
 
     match options.forbid {
         Forbid::All => {
             let message = format!("{} forbidden (forbid: all)", kind.noun());
             for token in &opens {
-                diagnostics.push(Finding::new(message.clone(), token.span));
+                sink.push(Finding::new(message.clone(), token.span));
             }
-            return diagnostics;
+            return;
         }
         Forbid::NonEmpty => {
             let message = format!("non-empty {} forbidden (forbid: non-empty)", kind.noun());
             for (open, close) in &pairs {
                 if !is_empty_collection(source, open.span.end.offset(), close.span.start.offset()) {
-                    diagnostics.push(Finding::new(message.clone(), open.span));
+                    sink.push(Finding::new(message.clone(), open.span));
                 }
             }
-            return diagnostics;
+            return;
         }
         Forbid::No => {}
     }
@@ -206,14 +207,12 @@ pub fn check_flow_collection(
             max: max_spaces,
             kind,
         };
-        diagnostics.extend(spacing.after_opening());
+        sink.extend(spacing.after_opening());
         // An empty collection has one gap, reported once, as yamllint does
         if !is_empty {
-            diagnostics.extend(spacing.before_closing());
+            sink.extend(spacing.before_closing());
         }
     }
-
-    diagnostics
 }
 
 /// Pairs opening and closing delimiter tokens by nesting depth.
@@ -323,6 +322,8 @@ impl FlowSpacing<'_> {
         Some(kind.finding(
             self.lines,
             ending_token,
+            spaces,
+            limit,
             format!(
                 "too {problem} spaces inside {empty}{name} (expected at {bound} {limit}, found {spaces})"
             ),

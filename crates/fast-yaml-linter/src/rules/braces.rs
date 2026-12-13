@@ -1,9 +1,10 @@
 //! Rule to check flow mapping braces `{}` formatting.
 
 use super::RuleId;
+use crate::DiagnosticSink;
 use crate::config::RuleName;
 use crate::{
-    Finding, LintConfig, LintContext, Severity,
+    LintConfig, LintContext, Severity,
     rules::flow_common::{FlowCollection, check_flow_collection},
 };
 
@@ -45,8 +46,13 @@ impl super::LintRule for BracesRule {
 }
 
 impl super::SourceRule for BracesRule {
-    fn check(&self, context: &LintContext, config: &LintConfig) -> Vec<Finding> {
-        check_flow_collection(context, &config.rules.braces, FlowCollection::Mapping)
+    fn check_into(
+        &self,
+        context: &LintContext,
+        config: &LintConfig,
+        sink: &mut DiagnosticSink<'_>,
+    ) {
+        check_flow_collection(context, &config.rules.braces, FlowCollection::Mapping, sink);
     }
 }
 

@@ -174,7 +174,7 @@ mod unix {
         let result = FileProcessor::new().format_in_place(
             &only_paths,
             &EmitterConfig::new(),
-            CommentPolicy::Reject,
+            CommentPolicy::Keep,
         );
 
         assert_eq!(result.failed(), 0);
@@ -209,7 +209,7 @@ mod unix {
         let result = FileProcessor::new().format_in_place(
             &targets,
             &EmitterConfig::new(),
-            CommentPolicy::Reject,
+            CommentPolicy::Keep,
         );
 
         assert_eq!(
@@ -262,7 +262,7 @@ mod unix {
         let result = FileProcessor::with_config(config).format_in_place(
             &targets,
             &EmitterConfig::new(),
-            CommentPolicy::Reject,
+            CommentPolicy::Keep,
         );
 
         // The second name finds the file already formatted only when it runs after the first

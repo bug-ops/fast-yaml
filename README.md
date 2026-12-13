@@ -19,7 +19,7 @@ Near drop-in replacement for PyYAML and js-yaml (exception: `safe_dump(width=...
 
 ```bash
 # Python
-pip install fastyaml-rs
+pip install fastyaml-rs   # free-threaded CPython 3.14t wheels: Linux and macOS
 
 # Node.js
 npm install fastyaml-rs
@@ -32,7 +32,7 @@ cargo install fast-yaml-cli
 ```
 
 > [!WARNING]
-> Requires Rust 1.99+, Python 3.10+ or Node.js 22+ (only for building from source — the prebuilt CLI binary has no runtime dependencies)
+> Requires Rust 1.99+, Python 3.11+ or Node.js 22+ (only for building from source — the prebuilt CLI binary has no runtime dependencies)
 
 > [!NOTE]
 > `scripts/install.sh` detects the host OS/arch/libc (including musl) and downloads the matching prebuilt `fy` binary with checksum verification from the [GitHub releases](https://github.com/bug-ops/fast-yaml/releases). Linux aarch64 musl (e.g. Alpine on ARM64) has no prebuilt binary yet — use `cargo install fast-yaml-cli` instead. Pin a version with `FASTYAML_VERSION=v0.8.0`, or change the install directory with `FASTYAML_INSTALL_DIR`.
@@ -59,7 +59,7 @@ fast-yaml is organized as a modular Rust workspace with clear separation of conc
 
 ```
 fast-yaml/
-├── crates/fast-yaml-cli/      # fy CLI (parse, format, lint, convert)
+├── crates/fast-yaml-cli/      # fy CLI (parse, format, lint, convert, lsp)
 ├── crates/fast-yaml-core/     # Parser + Emitter + Streaming Formatter
 ├── crates/fast-yaml-linter/   # Linter + Diagnostic Formatters
 ├── crates/fast-yaml-parallel/ # Multi-threaded processing
@@ -126,12 +126,16 @@ const yamlStr = safeDump(data);
 ```bash
 # Single file operations
 fy parse config.yaml           # Validate syntax
-fy format -i config.yaml       # Format in-place (exits with error if comments detected)
-fy format -i --strip-comments config.yaml  # Format and strip comments silently
+fy format -i config.yaml       # Format in-place (comments are kept)
+fy format -i --strip-comments config.yaml  # Format and drop comments
 fy format --dry-run config.yaml            # Preview: exit 5 if the file would change
 fy convert json config.yaml    # YAML → JSON
 fy lint config.yaml            # Lint with diagnostics
 fy lint --format github .      # CI output: github, sarif or parsable
+fy lint --diff config.yaml     # Preview mechanical fixes
+fy lint --fix config.yaml      # Apply them
+fy lint --schema schema.json config.yaml  # Validate against a JSON Schema
+fy lsp                         # Language server for editors (stdio)
 
 # Batch mode (directories, globs, multiple files)
 fy format -i src/              # Format entire directory
@@ -141,7 +145,7 @@ fy lint --exclude "tests/**" . # Lint all except tests
 fy lint --max-input-bytes 10MiB big.yaml  # Reject inputs over 10 MiB (KiB/MiB/GiB suffixes)
 ```
 
-Every `fy` command rejects inputs over 100 MiB by default, like the library and bindings; `--max-input-bytes` (alias `--max-input-size`) raises or lowers it. `fy lint` also reads the limit from `max-input-bytes: <integer bytes>` in `.fast-yaml.yaml` (fast-yaml-only key, no size suffixes; leave it out of files shared with yamllint); the flag overrides the config key. A config file that `fy lint` discovers on its own can only lower `max-input-bytes` and `max-scan-ahead`; raise them with `--config <FILE>` or the flag.
+Every `fy` command rejects inputs over 100 MiB by default, like the library and bindings; `--max-input-bytes` (alias `--max-input-size`) raises or lowers it. `fy lint` also reads the limit from `max-input-bytes: <integer bytes>` in `.fast-yaml.yaml` (fast-yaml-only key, no size suffixes; leave it out of files shared with yamllint); the flag overrides the config key. A config file that `fy lint` discovers on its own can only lower `max-input-bytes`, `max-scan-ahead` and `max-diagnostics`; raise them with `--config <FILE>` or the flag.
 
 `fy lint` reads yamllint-style configuration: `extends: default|relaxed|<file>`, yamllint rule names (`trailing-spaces`, `key-duplicates`, `anchors`), per-rule `ignore`/`ignore-from-file`, `locale: C` and the `indentation` options `spaces`, `indent-sequences` and `check-multi-line-strings`. `indentation`, `quoted-strings`, `key-ordering` and `empty-values` are checked against yamllint 1.38 output; remaining differences are listed in `specs/003-lint/spec.md`.
 
@@ -154,8 +158,37 @@ Every `fy` command rejects inputs over 100 MiB by default, like the library and 
 > [!WARNING]
 > `fy format --dry-run` exits with code 5 when any file would change (1 = a file failed, takes precedence).
 
-> [!WARNING]
-> `fy format` does **not** preserve YAML comments. If the input contains comments, the command exits with an error (exit code 1). Pass `--strip-comments` to acknowledge this and allow formatting to proceed — comments will be removed from the output.
+### Formatting keeps comments
+
+`fy format` writes comments back and collapses each run of blank lines to one. A comment that has no place in the output (for example, inside a collection used as a mapping key, as in `? [a, b] # note`) fails the file, and nothing is written; `--strip-comments` drops comments instead. Put `# fy: format-ignore` above an entry to copy it verbatim:
+
+```yaml
+# fy: format-ignore
+matrix: [ 1,   2 ]
+```
+
+Quote style and blank-line handling are set in the `format:` section of `.fast-yaml.yaml`:
+
+```yaml
+format:
+  quote-style: single   # preserve (default), single or double
+  blank-lines: 0        # 0, 1 (default) or preserve
+```
+
+See the [CLI README](crates/fast-yaml-cli/README.md#format-yaml) for the details.
+
+### Lint, fix and validate
+
+`fy lint --fix` rewrites layout problems (spacing, trailing whitespace, final newline and the like) without changing the data, `--diff` previews the rewrite, and `--schema` (or `rules.schema.path` in the config file) validates each document against a local JSON Schema:
+
+```bash
+printf 'port: 99999\n' > config.yaml
+printf '{"properties": {"port": {"maximum": 65535}}}\n' > schema.json
+fy lint --format parsable --schema schema.json config.yaml
+# .../config.yaml:1:7: [error] 99999 is greater than the maximum of 65535 (schema)
+```
+
+`fy lsp` publishes the same diagnostics to an editor over stdio. See the [CLI README](crates/fast-yaml-cli/README.md#lint-yaml).
 
 ## Features
 
@@ -163,7 +196,8 @@ Every `fy` command rejects inputs over 100 MiB by default, like the library and 
 - **YAML 1.2.2** — Full Core Schema compliance
 - **Familiar API** — PyYAML/js-yaml-shaped (`safe_dump` no longer accepts `width` or `allow_unicode`)
 - **Batch Processing** — Multi-file operations with parallel workers, glob patterns, .gitignore support
-- **Linting** — Rich diagnostics with line/column tracking
+- **Linting** — Rich diagnostics with line/column tracking, safe autofixes, JSON Schema validation and a language server
+- **Formatting** — Keeps comments, with `# fy: format-ignore` and configurable quote style and blank lines
 - **Parallel** — Multi-threaded processing for large files
 - **Safe** — Memory-safe Rust with minimal `unsafe` (FFI boundaries only, explicitly documented)
 
@@ -401,6 +435,8 @@ yaml_str = fast_yaml.safe_dump_all([doc1, doc2, doc3])
 
 Floats are written with a dot and a signed exponent so YAML 1.1 readers such as PyYAML read them as floats (`1e300` becomes `1.0e+300`).
 
+Loaders are typed as returning `fast_yaml.YamlValue`, the recursive union of the types above.
+
 </details>
 
 ## Security
@@ -418,6 +454,10 @@ Input validation prevents denial-of-service attacks.
 | Max nesting depth | 256 | Yes (1 to 512, `--max-depth`); flow collections (`[]`, `{}`) stop at 255 levels |
 | Max alias expansion | 64 MiB | Yes (1 byte to 1 GiB, `--max-alias-bytes`) |
 | Max parser scan-ahead | 4 Mi characters | Yes (1 to 1 Gi, `--max-scan-ahead`, `fy lint` config key `max-scan-ahead`) |
+| Max diagnostics per file (lint) | 10,000 | Yes (`fy lint --max-diagnostics`, `max_diagnostics` / `maxDiagnostics`) |
+| Max lint units per file | 16 Mi (one per line and parser event, two per comment) | `fy lint --max-lint-nodes`; fixed in Python and Node.js |
+
+See [SECURITY.md](SECURITY.md) for what these limits bound and what they do not.
 
 </details>
 
@@ -450,7 +490,7 @@ fast-yaml/
 | Node.js Bindings | [NAPI-RS](https://napi.rs/) |
 | Parallelism | [Rayon](https://github.com/rayon-rs/rayon) |
 
-**Rust 2024 Edition** • **Python 3.10+** • **Node.js 22+**
+**Rust 2024 Edition** • **Python 3.11+** (including free-threaded 3.14t) • **Node.js 22+**
 
 </details>
 

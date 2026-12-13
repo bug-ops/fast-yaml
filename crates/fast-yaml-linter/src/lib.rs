@@ -42,6 +42,7 @@ mod context;
 mod diagnostic;
 mod directives;
 mod echo;
+mod fix;
 mod lint_source;
 mod linter;
 mod location;
@@ -49,6 +50,8 @@ mod nodes;
 mod scan;
 mod set_members;
 mod severity;
+mod sink;
+mod units;
 
 pub mod config;
 pub mod formatter;
@@ -60,14 +63,18 @@ pub use comments::{Comment, CommentKind};
 pub use config::{ConfigFile, ConfigFileError};
 pub use context::{LineMetadata, LintContext, MAX_CONTEXT_COLUMNS, SourceContext};
 pub use diagnostic::{
-    ContextLine, Diagnostic, DiagnosticBuilder, DiagnosticCode, DiagnosticContext, Excerpt,
-    Finding, Suggestion,
+    Applicability, ContextLine, Diagnostic, DiagnosticBuilder, DiagnosticCode, DiagnosticContext,
+    Excerpt, Finding, Suggestion,
 };
+pub use fix::{Change, Edited, FixOutcome, Fixed, apply_fixes, fix_source};
 pub use formatter::{Coloring, Excerpts, Formatter, TextFormatter};
 pub use lint_source::LintSource;
 pub use linter::{LintConfig, LintError, Linter};
 pub use location::{Location, OneBased, Span};
+#[cfg(feature = "schema")]
+pub use rules::schema::{Schema, SchemaError, SchemaFile};
 pub use severity::{ParseSeverityError, Severity};
+pub use sink::DiagnosticSink;
 
 #[cfg(feature = "json-output")]
 pub use formatter::{JsonFormatter, JsonLayout};

@@ -8,9 +8,10 @@ use fast_yaml_core::fs::{DisplayPath, ReadFileError};
 use fast_yaml_core::limits::{
     Bounded, Bounds, LimitRangeError, MaxInputBytes, MaxScanAhead, ParseLimits,
 };
-use fast_yaml_core::{DecodeError, ParseError, Parser};
+use fast_yaml_core::{DecodeError, FormatStyle, ParseError, Parser};
 use serde_norway::Value;
 
+use crate::config::format_section;
 use crate::config::ignore_source::{
     IgnoreFileCause, TextReadError, ignore_file_names, ignore_file_patterns, ignore_lines,
     read_config_text, string_items,
@@ -95,6 +96,17 @@ pub struct ConfigFile {
     pub selection: FileSelection,
     /// The file's own `locale`, or `None` when it has none; never inherited through `extends`.
     pub locale: Option<LocaleName>,
+    /// Formatter style from the `format` section, inherited through `extends` key by key, or
+    /// `None` when no file of the chain has one.
+    ///
+    /// A CLI setting that [`ConfigFile::into_parts`] does not carry into the [`LintConfig`].
+    pub format: Option<FormatStyle>,
+    /// JSON Schema file from `rules.schema.path`, resolved against the directory of the file
+    /// that sets it and inherited through `extends`.
+    ///
+    /// The caller loads it, as [`ConfigFile::into_parts`] reads no file.
+    #[cfg(feature = "schema")]
+    pub schema: Option<crate::SchemaFile>,
 }
 
 /// The `ignore` and `yaml-files` settings of a config file.
@@ -128,6 +140,8 @@ pub enum TopLevelKey {
     MaxDiagnostics,
     /// `locale`
     Locale,
+    /// `format`
+    Format,
 }
 
 impl TopLevelKey {
@@ -144,6 +158,7 @@ impl TopLevelKey {
             Self::MaxScanAhead => "max-scan-ahead",
             Self::MaxDiagnostics => "max-diagnostics",
             Self::Locale => "locale",
+            Self::Format => "format",
         }
     }
 
@@ -158,6 +173,7 @@ impl TopLevelKey {
             Self::MaxScanAhead,
             Self::MaxDiagnostics,
             Self::Locale,
+            Self::Format,
         ]
         .into_iter()
         .find(|candidate| candidate.as_str() == key)
@@ -268,7 +284,7 @@ pub enum ConfigFileError {
 
     /// A top-level key is not recognized.
     #[error(
-        "config file '{}': unknown top-level key '{}', expected 'rules', 'extends', 'ignore', 'ignore-from-file', 'yaml-files', 'locale', 'max-input-bytes', 'max-scan-ahead' or 'max-diagnostics'",
+        "config file '{}': unknown top-level key '{}', expected 'rules', 'extends', 'ignore', 'ignore-from-file', 'yaml-files', 'locale', 'format', 'max-input-bytes', 'max-scan-ahead' or 'max-diagnostics'",
         DisplayPath::new(.path),
         echo(.key, KEY_LIMIT)
     )]
@@ -362,6 +378,9 @@ struct TopLevel {
     max_scan_ahead: Option<MaxScanAhead>,
     max_diagnostics: Option<MaxDiagnostics>,
     locale: Option<LocaleName>,
+    format: Option<Value>,
+    #[cfg(feature = "schema")]
+    schema: Option<crate::SchemaFile>,
 }
 
 /// What `extends` names.
@@ -386,6 +405,33 @@ fn config_dir(path: &Path) -> &Path {
     path.parent()
         .filter(|parent| !parent.is_empty())
         .unwrap_or_else(|| Path::new("."))
+}
+
+/// Removes `rules.schema`, which is not a built-in rule, and returns its schema file.
+#[cfg(feature = "schema")]
+fn take_schema(
+    path: &Path,
+    rules: &mut Value,
+) -> Result<Option<crate::SchemaFile>, ConfigFileError> {
+    let Value::Mapping(rules) = rules else {
+        return Ok(None);
+    };
+    let Some(entry) = rules.shift_remove("schema") else {
+        return Ok(None);
+    };
+    match &entry {
+        Value::Mapping(options) if options.len() == 1 => {
+            options.get("path").and_then(Value::as_str)
+        }
+        _ => None,
+    }
+    .filter(|file| !file.is_empty())
+    .map(|file| Some(crate::SchemaFile::new(config_dir(path).join(file))))
+    .ok_or_else(|| ConfigFileError::InvalidKey {
+        path: path.to_owned(),
+        key: TopLevelKey::Rules,
+        message: "'schema' takes exactly one option, 'path'".to_owned(),
+    })
 }
 
 /// Reads a config file, mapping each way it can fail to the matching [`ConfigFileError`].
@@ -624,7 +670,12 @@ impl ConfigFile {
             })
             .transpose()?;
         let inherited = base.unwrap_or_default();
+        let format = match top.format {
+            Some(section) => Some(format_section::apply(path, &section, inherited.format)?),
+            None => inherited.format,
+        };
         Ok(Self {
+            format,
             rules,
             max_input_bytes: top.max_input_bytes.or(inherited.max_input_bytes),
             max_scan_ahead: top.max_scan_ahead.or(inherited.max_scan_ahead),
@@ -634,6 +685,8 @@ impl ConfigFile {
                 yaml_files,
             },
             locale: top.locale,
+            #[cfg(feature = "schema")]
+            schema: top.schema.or(inherited.schema),
         })
     }
 
@@ -659,7 +712,13 @@ impl ConfigFile {
                 message,
             };
             match known {
-                TopLevelKey::Rules => top.rules = value,
+                TopLevelKey::Rules => {
+                    top.rules = value;
+                    #[cfg(feature = "schema")]
+                    {
+                        top.schema = take_schema(path, &mut top.rules)?;
+                    }
+                }
                 TopLevelKey::Extends => top.extends = Some(extends_of(&value).map_err(invalid)?),
                 TopLevelKey::Ignore => {
                     top.ignore = Some(ignore_lines(value).map_err(|e| invalid(e.to_string()))?);
@@ -689,6 +748,7 @@ impl ConfigFile {
                     };
                     top.locale = Some(LocaleName::from(name.as_str()));
                 }
+                TopLevelKey::Format => top.format = Some(value),
             }
         }
         Ok(top)
@@ -715,11 +775,12 @@ impl ConfigFile {
         None
     }
 
-    /// Unsets `max-input-bytes` and `max-scan-ahead` unless they lower the default.
+    /// Unsets `max-input-bytes`, `max-scan-ahead` and `max-diagnostics` unless they lower the
+    /// default.
     ///
     /// For a config the user did not name, such as one found by [`ConfigFile::discover`]: the
     /// repository being linted controls that file, so it must not raise the bounds on parser
-    /// memory. A value equal to the default is unset too, as it would still pin every parallel
+    /// and diagnostic memory. A value equal to the default is unset too, as it would still pin every parallel
     /// worker to the full scan-ahead limit. Returns the keys that asked for more than the
     /// default, so the caller can report them.
     ///
@@ -751,6 +812,14 @@ impl ConfigFile {
                 refused.push(TopLevelKey::MaxScanAhead);
             }
             self.max_scan_ahead = None;
+        }
+        if let Some(limit) = self.max_diagnostics
+            && limit.get() >= MaxDiagnostics::DEFAULT.get()
+        {
+            if limit.get() > MaxDiagnostics::DEFAULT.get() {
+                refused.push(TopLevelKey::MaxDiagnostics);
+            }
+            self.max_diagnostics = None;
         }
         (self, refused)
     }
@@ -865,6 +934,43 @@ mod tests {
 
     fn load_str(content: &str) -> Result<ConfigFile, ConfigFileError> {
         ConfigFile::load(write_temp(content).path())
+    }
+
+    #[cfg(feature = "schema")]
+    #[test]
+    fn schema_path_is_relative_to_the_file_that_sets_it() {
+        let file = write_temp("rules:\n  schema:\n    path: s.json\n");
+        let config = ConfigFile::load(file.path()).unwrap();
+        assert_eq!(
+            config.schema,
+            Some(crate::SchemaFile::new(
+                config_dir(file.path()).join("s.json")
+            ))
+        );
+        for invalid in ["enable", "{}", "{path: ''}", "{path: s.json, level: error}"] {
+            let error = load_str(&format!("rules:\n  schema: {invalid}\n")).unwrap_err();
+            assert!(error.to_string().contains("'schema'"), "{error}");
+        }
+    }
+
+    #[test]
+    fn restrict_to_default_limits_refuses_a_higher_diagnostic_cap() {
+        let default = MaxDiagnostics::DEFAULT.get();
+        for (value, kept, refused) in [
+            (10, true, false),
+            (default, false, false),
+            (default + 1, false, true),
+        ] {
+            let (config, keys) = load_str(&format!("max-diagnostics: {value}\n"))
+                .unwrap()
+                .restrict_to_default_limits();
+            assert_eq!(config.max_diagnostics.is_some(), kept, "{value}");
+            assert_eq!(
+                keys.contains(&TopLevelKey::MaxDiagnostics),
+                refused,
+                "{value}"
+            );
+        }
     }
 
     #[test]

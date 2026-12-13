@@ -40,7 +40,7 @@ impl<'a> DirectiveScanner<'a> {
     /// Blank and comment lines between directives are skipped; reserved directives are kept.
     /// The block must start the stream or follow a `...` document end marker, otherwise its
     /// lines are content; `None` when nothing remains.
-    pub(super) fn before(&mut self, marker_line: usize) -> Option<String> {
+    pub(super) fn before(&mut self, marker_line: usize, keep_comments: bool) -> Option<String> {
         if !self.may_have_directive {
             return None;
         }
@@ -50,7 +50,11 @@ impl<'a> DirectiveScanner<'a> {
             let line = &self.source[start..end];
             if line.starts_with('%') {
                 if is_directive(line) {
-                    directives.push(strip_directive_comment(line));
+                    directives.push(if keep_comments {
+                        line.trim_end()
+                    } else {
+                        strip_directive_comment(line)
+                    });
                 }
             } else if !(line.trim().is_empty() || line.trim_start().starts_with('#')) {
                 if !is_document_end(line) {
@@ -140,7 +144,7 @@ mod tests {
     use super::*;
 
     fn before(source: &str, marker_line: usize) -> Option<String> {
-        DirectiveScanner::new(source).before(marker_line)
+        DirectiveScanner::new(source).before(marker_line, false)
     }
 
     #[test]
@@ -217,8 +221,8 @@ mod tests {
     #[test]
     fn successive_lookups_advance_the_cursor() {
         let mut scanner = DirectiveScanner::new("%YAML 1.2\n---\na\n...\n%YAML 1.1\n---\nb\n");
-        assert_eq!(scanner.before(2).as_deref(), Some("%YAML 1.2\n"));
-        assert_eq!(scanner.before(6).as_deref(), Some("%YAML 1.1\n"));
+        assert_eq!(scanner.before(2, false).as_deref(), Some("%YAML 1.2\n"));
+        assert_eq!(scanner.before(6, false).as_deref(), Some("%YAML 1.1\n"));
     }
 
     #[test]

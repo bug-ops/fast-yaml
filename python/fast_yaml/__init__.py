@@ -21,7 +21,7 @@ For drop-in replacement of PyYAML:
 from __future__ import annotations
 
 import inspect
-from typing import IO, TYPE_CHECKING, Any, overload
+from typing import IO, TYPE_CHECKING, overload
 
 from . import lint, parallel
 
@@ -55,6 +55,7 @@ from ._core import safe_dump_to as _safe_dump_to
 from ._core import safe_load as _safe_load
 from ._core import safe_load_all as _safe_load_all
 from ._core import version as _version
+from ._types import YamlScalar, YamlValue
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Iterator
@@ -81,6 +82,8 @@ __all__ = [
     "ScannerError",
     # Exceptions
     "YAMLError",
+    "YamlScalar",
+    "YamlValue",
     "__version__",
     "dump",
     "dump_all",
@@ -155,7 +158,7 @@ def safe_load(
     max_alias_bytes: int | None = None,
     max_scan_ahead: int | None = None,
     max_documents: int | None = None,
-) -> Any:  # noqa: ANN401  # parsed YAML is dynamically typed
+) -> YamlValue:
     """
     Parse a YAML document and return a Python object.
 
@@ -208,7 +211,7 @@ def safe_load_all(
     max_alias_bytes: int | None = None,
     max_scan_ahead: int | None = None,
     max_documents: int | None = None,
-) -> Iterator[Any]:
+) -> Iterator[YamlValue]:
     """
     Parse all YAML documents in a stream and return an iterator.
 
@@ -463,7 +466,7 @@ def load(
     max_alias_bytes: int | None = None,
     max_scan_ahead: int | None = None,
     max_documents: int | None = None,
-) -> Any:  # noqa: ANN401  # parsed YAML is dynamically typed
+) -> YamlValue:
     """
     Parse a YAML document with an optional Loader.
 
@@ -530,7 +533,7 @@ def load_all(
     max_alias_bytes: int | None = None,
     max_scan_ahead: int | None = None,
     max_documents: int | None = None,
-) -> Iterator[Any]:
+) -> Iterator[YamlValue]:
     """
     Parse all YAML documents in a stream with an optional Loader.
 

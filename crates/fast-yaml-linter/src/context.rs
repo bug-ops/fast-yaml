@@ -1187,7 +1187,7 @@ impl<'a> LintContext<'a> {
     /// guarded loader pass: the one [`Linter`](crate::Linter) runs while it loads the documents,
     /// or, for a context built here, a lazy pass under the default
     /// [`ParseLimits`](fast_yaml_core::limits::ParseLimits) (see
-    /// [`SourceRule::check`](crate::rules::SourceRule::check)).
+    /// [`SourceRule::check_into`](crate::rules::SourceRule::check_into)).
     ///
     /// # Examples
     ///
@@ -1287,6 +1287,26 @@ impl<'a> LintContext<'a> {
         self.scan.get_or_init(|| {
             SourceScan::of_source(self.source, &self.source_context, self.parse_limits)
         })
+    }
+
+    /// Whether an edit of `span` would change the content of a block or quoted scalar.
+    pub(crate) fn in_scalar_content(&self, span: Span) -> bool {
+        self.touches_scalar(span, false)
+    }
+
+    /// Whether an edit of `span` would change the content of a block scalar.
+    pub(crate) fn edits_block_scalar(&self, span: Span) -> bool {
+        self.touches_scalar(span, true)
+    }
+
+    fn touches_scalar(&self, span: Span, blocks_only: bool) -> bool {
+        let edit = ByteRange::new(
+            ByteOffset::new(span.start.offset()),
+            ByteOffset::new(span.end.offset()),
+        );
+        self.scan_with(ScanNeeds::FLOW)
+            .scalars
+            .touches_scalar(edit, blocks_only)
     }
 
     /// Whether the scan parsed the whole source; only then are its comments all there.

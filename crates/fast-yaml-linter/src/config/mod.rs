@@ -1,6 +1,7 @@
 //! Typed rule configuration, config files and builders.
 
 pub mod config_file;
+mod format_section;
 mod ignore_source;
 mod indent;
 mod locale;
@@ -30,7 +31,8 @@ pub use rules::{
 pub(crate) use rules::{IgnoreBase, default_rules};
 pub use values::{
     AlwaysTrue, EmptyInsideLimit, IndentSize, InvalidIndentSize, InvalidMaxDiagnostics,
-    InvalidPatternList, InvalidRegexPattern, Limit, MarkerPresence, MaxDiagnostics, PatternList,
+    InvalidMaxLintNodes, InvalidPatternList, InvalidRegexPattern, Limit, MarkerPresence,
+    MaxDiagnostics, MaxLintNodes, PatternList,
 };
 pub(crate) use values::{BoolOrName, deserialize_bool_or_name};
 

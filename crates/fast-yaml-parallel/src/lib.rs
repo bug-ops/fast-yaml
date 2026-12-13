@@ -100,7 +100,10 @@ pub use fast_yaml_core::Value;
 pub use fast_yaml_core::limits::{MaxDocuments, MaxInputBytes};
 
 // File-level parallelism
-pub use files::{CommentPolicy, FileProcessor, FormatOutput, InPlaceTarget};
+pub use files::{
+    BaseDir, BaseDirError, BaseDirRefused, CommentPolicy, FileProcessor, FormatOutput,
+    InPlaceTarget, Rewrite, RewriteError,
+};
 pub use io::{read_file, read_file_identified};
 pub use pool::shared_pool;
 pub use result::{BatchResult, FileOutcome, FileResult};
@@ -128,8 +131,8 @@ pub use workers::{WorkerCount, Workers};
 /// A column-0 `---` inside a top-level literal or folded block scalar is content for both this
 /// function and `saphyr` (`Parser::parse_all`) when the header has no indentation indicator
 /// and the first content line starts at column 0 (`--- |\nx\n---\nb: 1\n` is one document).
-/// With an indented body or an explicit indent indicator the marker ends the document; for
-/// `--- |2\n---\nb: 1\n` `parse_all` fails where this function returns two documents. A
+/// With an indented body the marker ends the document; `--- |2\n---\nb: 1\n`, an empty scalar
+/// with an explicit indent indicator, is an error in both. A
 /// column-0 `...` ends the scalar in both.
 ///
 /// An unclosed quoted scalar or flow collection cut by `---` is an error in both; the
