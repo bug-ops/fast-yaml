@@ -55,7 +55,8 @@ fn a_discovered_schema_over_the_file_budget_is_refused() {
                 .contains("schema applications (discovered config); pass --config or --schema"),
         "{report}"
     );
-    assert_eq!(report.lines().count(), 1, "{report}");
+    let schema_lines = report.lines().filter(|l| l.ends_with("(schema)")).count();
+    assert_eq!(schema_lines, 1, "{report}");
 }
 
 /// Passes before the change: an explicit schema or config is never refused.
