@@ -17,9 +17,9 @@ related:
 # Feature: Python API (`fast_yaml`)
 
 > [!info] Metadata
-> **Package**: PyPI `fastyaml-rs`, import name `fast_yaml` (PyO3 0.30, abi3, Python >= 3.10, version 0.8.0)
+> **Package**: PyPI `fastyaml-rs`, import name `fast_yaml` (PyO3 0.30, abi3 for Python >= 3.11 plus free-threaded 3.14t wheels, version 0.8.0)
 > **Sources of truth**: `python/src/*.rs`, `python/fast_yaml/*.py`, `python/fast_yaml/_core.pyi`, `python/tests/`
-> **Baseline**: v0.7.0 at `dbe1f2b` (`release/v0.7.0`), reverse-specified from v0.6.6 (`e5e6cfb`) and kept in sync through #637.
+> **Baseline**: v0.7.0 at `dbe1f2b` (`release/v0.7.0`), reverse-specified from v0.6.6 (`e5e6cfb`) and kept in sync through #637 and the #821/#792/#822/#374/#764/#768/#789/#771/#805/#804/#765/#766/#767/#826/#786/#785 batch (and #831).
 > **Verified**: examples below were run against the extension built from HEAD (`safe_load`, `ParallelConfig`, `Location`, `LintConfig` checks repeated at v0.7.0). `python/fast_yaml/_core*.so` is an untracked build output; always rebuild (`maturin develop` in a scratch venv) before testing.
 
 ## 1. Purpose and value
@@ -183,21 +183,25 @@ AS A typed-Python user I WANT the package to ship `py.typed` and stubs SO THAT m
 | FR-009 | THE SYSTEM SHALL cap single-input size at 100 MiB (UTF-8 bytes) for loaders and SHALL stop reading a file-like object at the cap, raising `ValueError` (#808). | must |
 | FR-010 | `safe_dump`/`safe_dump_all` SHALL accept `stream`, `sort_keys`, `indent` (1..=9, default 2), `explicit_start`, `default_flow_style` (`True` writes flow collections, `None`/`False` block); `width` and `allow_unicode` are not accepted (`TypeError`); invalid values raise `ValueError`/`TypeError`. `sort_keys` orders keys and set members in core (`Value::sort_keys`): by kind, numbers by value, strings by code point. | must |
 | FR-011 | WHEN dumping strings that YAML 1.1 or 1.2 parsers could read as non-strings (`yes`, `null`, `1`, `a: b`, leading `- `/`#`), THE SYSTEM SHALL quote them; plain `y`, `n` and non-ASCII text (`é`) stay plain. | must |
-| FR-012 | WHEN dumped data nests deeper than 256 or is self-referential, THE SYSTEM SHALL raise an error instead of recursing. | must |
+| FR-012 | WHEN dumped data nests deeper than 256 THE SYSTEM SHALL raise `ValueError` instead of recursing. WHEN a list or dict contains itself THE SYSTEM SHALL write anchors and aliases (`&anchor1` / `*anchor1`, FR-029) instead of raising (#374). | must |
 | FR-013 | WHEN dumping an unsupported type (`datetime.date`, arbitrary objects, and `bytes`, `bytearray` or `memoryview`, which are not turned into integer lists) THE SYSTEM SHALL raise `TypeError` (#810). WHEN two entries of a mapping become the same YAML key THE SYSTEM SHALL raise `ValueError` (`two mapping keys are the same YAML key`) instead of dropping one (#811). | must |
 | FR-014 | `lint.lint` SHALL return diagnostics sorted by location, using all default rules when `config` is `None`; `LintConfig` SHALL apply the `rules` patch first, then the keyword arguments you set (`max_line_length`: omitted keeps 80, `None` removes the limit, `bool` is a `TypeError`; `indent_size`: omitted leaves the width `consistent`, the same as `config=None` (the `indent_size` property is then `None`), and a `rules` patch can set a fixed width; the boolean options act only when `True`), then `disabled_rules`, and SHALL accept `max_line_length`, `indent_size`, `require_document_start/end`, `allow_duplicate_keys`, `disabled_rules`, `rules` (per-rule patch, same schema as the CLI config file; yamllint rule names such as `trailing-spaces` are accepted there and in `disabled_rules`; per-rule `ignore`, also via `with_rule_config`, needs the `path` argument and is relative to the process working directory), and the four limits (`max_depth`, `max_alias_bytes`, `max_input_bytes`, `max_scan_ahead`). `lint.lint(source, config=None, *, path=None)` and `Linter.lint(source, path=None)` take an optional `str` or `os.PathLike` naming the file, which per-rule `ignore` is matched against; the path is resolved only when a rule has `ignore` (a path that does not exist is resolved through its parent, an unresolvable parent raises `ValueError`); otherwise the file system is not consulted. `Diagnostic.context` is filled from the BOM-free source. | must |
 | FR-015 | `lint.Linter(config).lint(source)` SHALL give the same diagnostics as `lint.lint(source, config)`. | must |
 | FR-016 | `format_diagnostics(diagnostics, format='text', *, use_colors=True)` SHALL support `format="text"` and `"json"` (any other value raises `ValueError`); neither it nor the formatter classes take the source, and `use_colors` is keyword-only (#787, #794). | must |
 | FR-017 | `parse_parallel` SHALL preserve document order, honor `ParallelConfig` (`thread_count`: `None` auto, `0` sequential, `1..=128` a fixed pool on the shared per-process pool, out of range `ValueError` with `thread_count must be between 0 and 128, got N`; `min_chunk_size`, `max_input_bytes`, `max_documents`, limits; `max_chunk_size` and `auto_tune` no longer exist and raise `TypeError` as unknown keywords) and release the GIL while parsing. | must |
-| FR-018 | `process_files`, `format_files` and `format_files_in_place` SHALL release the GIL, never raise for a per-file failure (including `document count exceeds N`), and report it per file; `format_files_in_place` writes atomically, refuses read-only files, and takes keyword-only `hard_links='refuse'|'write'` (default `refuse`, Unix only), `follow_symlinks=False` and `comments='reject'|'strip'` (default `reject`); a refused file is listed in the result's errors and any other choice value raises `ValueError` (#812). Files are read into memory; there is no `mmap_threshold` option and no `sequential_threshold` option (passing it raises `TypeError`; the batch cut-offs are fixed, [[005-batch-parallel/spec]] FR-011, #696). An explicit `max_scan_ahead` in `BatchConfig` is final (no scaling, no retry); `BatchConfig.workers` takes the same `None`/`0`/`1..=128` range as `thread_count`. `format_files_in_place` writes each distinct target once, in turn, even when several targets (hard link, symlink) name one file; with `hard_links='write'` a hard-linked file is written through, and an atomic-write failure is reported as a `Write` `FileError` (`test_two_names_of_one_file`). | must |
+| FR-018 | `process_files`, `format_files` (which also takes keyword-only `comments`) and `format_files_in_place` SHALL release the GIL, never raise for a per-file failure (including `document count exceeds N`), and report it per file; `format_files_in_place` writes atomically, refuses read-only files, and takes keyword-only `hard_links='refuse'|'write'` (default `refuse`, Unix only), `follow_symlinks=False` `comments='keep'|'strip'` (default `keep`) and `base_dir` (str or path-like, [[005-batch-parallel/spec]] FR-014); a refused file is listed in the result's errors and any other choice value raises `ValueError` (#812). Files are read into memory; there is no `mmap_threshold` option and no `sequential_threshold` option (passing it raises `TypeError`; the batch cut-offs are fixed, [[005-batch-parallel/spec]] FR-011, #696). An explicit `max_scan_ahead` in `BatchConfig` is final (no scaling, no retry); `BatchConfig.workers` takes the same `None`/`0`/`1..=128` range as `thread_count`. `format_files_in_place` writes each distinct target once, in turn, even when several targets (hard link, symlink) name one file; with `hard_links='write'` a hard-linked file is written through, and an atomic-write failure is reported as a `Write` `FileError` (`test_two_names_of_one_file`). | must |
 | FR-019 | `BatchConfig` SHALL validate `indent` (1..=9) and the limits at construction; its builder methods (`with_workers`, `with_indent`, `with_max_depth`, `with_max_alias_bytes`, `with_max_scan_ahead`, `with_max_documents`) SHALL return a new/updated config. It has no `width` or `sort_keys`: batch formatting is the comment-preserving text formatter and never reorders keys. | should |
 | FR-020 | THE SYSTEM SHALL ship `py.typed` and a `_core.pyi` whose signatures match the runtime. `safe_dump*` and `dump*` SHALL be typed to return `str` without a stream and `None` with one, and SHALL accept any iterable of documents and `Loader`/`Dumper` classes or instances; strict mypy over `fast_yaml` and `scripts` blocks CI, tests included (#788). | should |
-| FR-021 | WHEN the wheel is built for abi3, THE SYSTEM SHALL work on every CPython >= 3.10 without a rebuild. | must |
+| FR-021 | WHEN the abi3 wheel is installed THE SYSTEM SHALL work on every CPython >= 3.11 without a rebuild; free-threaded CPython 3.14t SHALL have its own wheel, and the module SHALL declare `gil_used = false` so importing it does not re-enable the GIL (#789, #771). | must |
 | FR-022 | WHEN a key collision or merge error occurs in the Nth document (N >= 2) of a stream THE SYSTEM SHALL end the `ValueError` message with ` (document N)`; an error in the first document carries no suffix. | must |
 | FR-024 | `lint.Location(line, column, offset)` SHALL raise `ValueError` when `line` or `column` is 0 (positions are one-based), and every location a diagnostic returns SHALL hold line and column >= 1. `lint.ContextLine(line_number, ...)` rejects `line_number` 0 the same way; negative `offset`, `column_offset` or `highlights` columns raise `ValueError` (never `OverflowError`) and `bool` raises `TypeError`, all through the shared `extract_in_range` message. | must |
 | FR-025 | Option validation messages SHALL share one shape, `<option> must be between N and M, got V` (`ValueError`), for limits, `indent`, worker counts, `min_chunk_size` and `chunk_size`; a negative or oversized int is a range error (never `OverflowError`), `bool` and non-integers are `TypeError`. | should |
 | FR-026 | `BatchConfig(workers=None, max_input_bytes=None, *, indent=None, max_depth=None, max_alias_bytes=None, max_scan_ahead=None, max_documents=None)` SHALL take `indent` and the limits after `max_input_bytes` by keyword only (a positional value raises `TypeError`); `batch.format_files`/`process_files` and `BatchConfig` SHALL NOT accept `width`, `sort_keys` or `sequential_threshold` (`TypeError`). | must |
 | FR-027 | `safe_dump*` SHALL consume input within the dump node budget, charging while iterating, so an endless iterable raises instead of exhausting memory; in `safe_dump_all` / `dump_all` the first document is free ([[009-limits-security/spec]] FR-005, #809). | must |
+| FR-028 | WHEN two members of a `set` are the same YAML value (two `float("nan")`) THE SYSTEM SHALL raise `ValueError` (`two set members are the same YAML value`) (#822). | must |
+| FR-029 | Python and Node.js SHALL share one host-graph walker in core (`walk_host`): acyclic input pays nothing for cycle detection; when the depth, node or output-byte limit is hit, open containers are compared by identity and the walk is cut back at the first repetition, which becomes an anchor and an alias, without reading any host object twice (a cycle behind a consumed iterator keeps its items, #831). A cycle through a mapping key or set member raises `ValueError`; without a repeat the original limit error is raised. Loading recursive aliases is not supported (#830) (#374, #792). | must |
+| FR-030 | Loaders and `parse_parallel` SHALL be typed to return `YamlValue` (exported with `YamlScalar` from `fast_yaml`), and lint rule configuration SHALL be typed with `RulesConfig`, `RuleName` and `SeverityName` (`fast_yaml.lint`); a test fails when they drift from the linter registry (#785, #786). | should |
+| FR-031 | `LintConfig` SHALL accept `max_diagnostics` (positive int, default 10000, also `with_max_diagnostics`); lint input over the 16 Mi lint-unit budget raises `ValueError` ([[003-lint/spec]] FR-093). The `schema` rule is not offered by the bindings. | must |
 | FR-023 | `safe_dump*` SHALL escape U+0085, U+2028 and U+2029 in double-quoted output (`"a\x85b"`), write a flow-style key longer than 1024 characters as `? key`, quote a scalar containing `?` in flow context (`{a: ["x?y", "?"]}`) and dump `-0.0` as `-0.0`; the output SHALL load back to the same data. | must |
 
 ## 4. Key entities
@@ -211,7 +215,7 @@ AS A typed-Python user I WANT the package to ship `py.typed` and stubs SO THAT m
 | `ParallelConfig` | Thread count (`Workers`: auto, sequential, fixed 1..=128), `min_chunk_size`, doc/size limits; no `max_chunk_size` or `auto_tune`. `Workers.Auto` auto-tunes in `dump_parallel` only; `parse_parallel` uses all cores. |
 | `BatchConfig`, `BatchResult{total, success, changed, failed, duration_ms; is_success(), files_per_second(), errors()}` (attribute names unchanged; read from the core getters, #697), `FormatResult`, `FileError`, `FileErrorKind` | Batch model; `errors()` is a method returning `list[tuple[path, FileError]]`; `format_files` returns `list[FormatResult]`, a complex enum `Formatted(path, content)` / `Failed(path, error)`; `FileError{kind, message}` with `kind` one of `Io`, `Decode`, `Parse`, `Limit`, `Format`, `EmptyDocument`, `Comments`, `Write`, `ThreadPool` (classified by the inner cause, so any limit is `Limit`). Paths are accepted as `str` or `os.PathLike` and returned as `str` (`os.fsdecode` encoding, lossless). |
 
-Python version policy: `requires-python >=3.10` (the supported-versions policy is open, see X-15); large-int conversion respects `sys.get_int_max_str_digits()`.
+Python version policy: `requires-python >=3.11` (the supported-versions policy is open, see X-15); large-int conversion respects `sys.get_int_max_str_digits()`.
 
 ## 5. Edge cases
 
@@ -228,6 +232,7 @@ Python version policy: `requires-python >=3.10` (the supported-versions policy i
 | `safe_dump(b"x")` | `TypeError` |
 | `lint.lint` on source over `max_input_bytes` | `ValueError` "input size N bytes exceeds maximum allowed M bytes" |
 | `format_files` on a nonexistent path | tuple with `error` set, no raise |
+| A list containing itself | dumps as `&anchor1` / `*anchor1`; `safe_load` of that text fails (#830) |
 | `Location` objects | compare equal by value; currently unhashable |
 | `safe_dump_to(..., chunk_size=0)` or above 1048576 | `ValueError` "chunk_size must be between 1024 and 1048576, got N" |
 
@@ -244,7 +249,7 @@ Python version policy: `requires-python >=3.10` (the supported-versions policy i
 ## 7. Non-goals
 
 - PyYAML extension API: `add_constructor`, `add_representer`, custom `Loader` subclasses, `yaml_tag` classes, `!!python/*` object construction.
-- Round-trip editing with comment preservation.
+- Round-trip object editing (comments survive text formatting only, [[012-comment-preservation/spec]]).
 - Streaming/event API (`yaml.parse`, `yaml.scan`, `compose`).
 - Windows/musl guarantees beyond what CI wheels cover.
 
@@ -271,7 +276,7 @@ Python version policy: `requires-python >=3.10` (the supported-versions policy i
 |-------|------------------------------|----------|
 | Exception types (GAP-PY-002) | Every parse/dump error is a plain `ValueError`; `YAMLError` and subclasses exist but are never raised; `Mark` never attached; `isinstance(ValueError(), YAMLError)` is False; stub documents `problem_mark` etc. | [NEEDS CLARIFICATION] Raise typed PyYAML-compatible errors with marks (and make them `ValueError` subclasses for backward compat), or declare `ValueError` the contract and trim stubs/tests? (X-13) **Proposed:** raise typed exceptions with marks; one error-code table for Node. |
 | `default_flow_style=None` (#639) | `None` and `False` both write block style; PyYAML's `None` writes leaf collections in flow style | accepted deviation |
-| Comment loss in `format_files` (GAP-PY-014) | `format_files` returns content with comments stripped; `format_files_in_place` rejects commented files by default | [NEEDS CLARIFICATION] Also reject in `format_files`? (X-10) |
+| Comment loss in `format_files` (GAP-PY-014) | Resolved by #764: `format_files` and `format_files_in_place` keep comments by default; `comments="strip"` drops them | closed |
 | Datetimes on dump (GAP-PY-003) | `date`/`datetime` raise `TypeError`, as do bytes-like values (FR-013); PyYAML emits timestamps and `!!binary` | [NEEDS CLARIFICATION] Emit `!!binary` and timestamps? |
 | Loader size cap (GAP-PY-021) | `safe_load*` and `load*` have no `max_input_bytes`; fixed 100 MiB | Add keyword? |
 | `max_documents` on dump paths | `dump`, `dump_all`, `safe_dump*` take no `max_documents`; `dump_parallel` honors `ParallelConfig.max_documents` ("cannot serialize to YAML: document count exceeds N") | [NEEDS CLARIFICATION: add to the dump functions?] |
@@ -283,12 +288,12 @@ Python version policy: `requires-python >=3.10` (the supported-versions policy i
 | Non-UTF-8 bytes (GAP-PY-012) | UTF-16 bytes raise `UnicodeDecodeError` | Document or sniff BOM |
 | Performance claims (GAP-PY-016) | README claims 5-10x (loader) and 3-6x (parallel); no Python benchmark in repo | Which claims are contractual? (X-15) **Proposed:** add a reproducible benchmark before keeping speed claims. |
 | Docstring drift (GAP-PY-018) | `help(_core.safe_load)` still says repeated `<<` keeps the last value; actual behavior is an error | Fix docstrings |
-| Python versions | CI exercises a subset of 3.10-3.14 | [NEEDS CLARIFICATION] Confirm the supported-versions policy (X-15) **Proposed:** support the latest minors and test the oldest and newest in CI. |
+| Python versions | CI exercises 3.11, 3.14 and 3.14t | 3.12 and 3.13 are covered only by the abi3 wheel (X-15) |
 | `max_line_length` range | `LintConfig(max_line_length=...)` accepts any positive int, while the CLI and Node.js cap it at 4294967295 | Align the upper bound with the other surfaces |
 | Constructor keyword-only scope (#639, #713) | Only `BatchConfig` makes `indent` and the limits keyword-only; `LintConfig` and `ParallelConfig` still take every limit positionally | [NEEDS CLARIFICATION] Make `LintConfig`/`ParallelConfig` limits keyword-only too? |
 | Stub order drift | `LintConfig.__init__` stub lists `max_scan_ahead` before `max_input_bytes`; runtime signature is the reverse | Fix the stub and add stubtest |
-| Symlinked parents in batch | `format_files_in_place(follow_symlinks=False)` still follows symlinked parent directories | open, #826 |
-| Set members equal as YAML values | A `set` with two members equal in YAML (two `float('nan')`) is silently deduplicated; mappings and Node.js reject the same case | open, #822 |
+| Symlinked parents in batch | Resolved by #826: pass `base_dir` to confine; without it parents are followed | closed |
+| Set members equal as YAML values | Resolved by #822 (FR-028) | closed |
 | Prebuilt artifact | `python/fast_yaml/_core*.so` is an untracked build output and may predate HEAD | Rebuild before any parity check |
 
 ## 10. Parity with CLI / core
@@ -297,12 +302,20 @@ Python version policy: `requires-python >=3.10` (the supported-versions policy i
 |------------|-----|------|--------|
 | Parse, YAML 1.2.2, dup keys first-position/last-value | `fy parse` | yes | `safe_load*` yes |
 | Parse limits (depth, alias bytes, scan-ahead, documents) | flags, config (`--max-documents` is a flag only) | `ParseLimits` | keywords on loaders, configs; input cap fixed |
-| Format | `fy format` (refuses comments by default) | emitter | `safe_dump` formats data (not text); `format_files` strips comments, `format_files_in_place` rejects them by default |
+| Format | `fy format` (keeps comments by default) | emitter | `safe_dump` formats data (not text); `format_files` and `format_files_in_place` keep comments by default |
 | Lint formats | text, json, github, sarif, parsable | n/a | text, json |
 | Lint config | `.fast-yaml.yaml` | `LintConfig` | `LintConfig` object (no file discovery) |
 | Parallel/batch | `-j`, globs, discovery | `fast-yaml-parallel` | explicit path lists, no discovery |
 | Convert YAML<->JSON | `fy convert` | n/a | use `json` stdlib on loaded data |
 | Exit codes | yes | n/a | exceptions |
+
+## Deviations recorded with the #374 / #792 walker
+
+| Deviation | Approval |
+|-----------|----------|
+| The walk cuts back at the first repeated container instead of the planned restart in graph mode; this also resolves #831 (closed by this batch, approved by the user) | team lead |
+| The cut restores the budget snapshot taken before the repeated container, so `safe_dump_all` stays within one budget; output-byte limits trigger it too | no separate approval recorded |
+| `fast_yaml.YamlValue`, `YamlScalar` and the lint type aliases are public exports | team lead |
 
 ## 11. See also
 

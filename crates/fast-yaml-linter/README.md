@@ -91,7 +91,7 @@ the documents only when an enabled `DocumentRule` is registered.
 ```rust
 use fast_yaml_linter::config::CustomRuleCode;
 use fast_yaml_linter::rules::{LintRule, Rule, RuleId, SourceRule};
-use fast_yaml_linter::{Finding, LintConfig, LintContext, Linter, Severity};
+use fast_yaml_linter::{DiagnosticSink, LintConfig, LintContext, Linter, Severity};
 
 struct NoTodo(CustomRuleCode);
 
@@ -105,9 +105,8 @@ impl LintRule for NoTodo {
 }
 
 impl SourceRule for NoTodo {
-    fn check(&self, _context: &LintContext, _config: &LintConfig) -> Vec<Finding> {
-        Vec::new()
-    }
+    // Push each finding with `sink.push(..)` as soon as you find it
+    fn check_into(&self, _context: &LintContext, _config: &LintConfig, _sink: &mut DiagnosticSink<'_>) {}
 }
 
 let mut linter = Linter::default();
@@ -138,6 +137,9 @@ config = LintConfig(
 )
 linter = Linter(config)
 diagnostics = linter.lint(yaml_source)
+
+# Show at most 100 diagnostics, then one summary (default 10,000)
+config = LintConfig(max_diagnostics=100)
 
 # Format output
 formatter = TextFormatter(use_colors=True)
@@ -196,6 +198,37 @@ The linter includes 25 rules covering syntax, style, and best practices:
 
 > [!NOTE]
 > All rules are configurable. Disable specific rules via `LintConfig::with_disabled_rule(RuleName::LineLength)`.
+
+## Fixes
+
+`fix_source` applies the suggestions marked `Applicability::Safe` (layout rules only) and accepts a pass only when the data of every document is unchanged:
+
+```rust
+use fast_yaml_linter::{FixOutcome, Linter, fix_source};
+
+let FixOutcome::Fixed(fixed) = fix_source(&Linter::default(), "a: 1   \n", None)? else {
+    panic!("expected a fix");
+};
+assert_eq!(fixed.text, "a: 1\n");
+# Ok::<(), fast_yaml_linter::LintError>(())
+```
+
+## JSON Schema
+
+With the `schema` feature, `SchemaFile::load` compiles a local JSON Schema and `LintConfig::with_schema` enables the `schema` rule. A `$ref` may only name files in the directory of the schema.
+
+```rust,no_run
+use std::sync::Arc;
+use fast_yaml_linter::{LintConfig, Linter, SchemaFile};
+
+let schema = SchemaFile::new("schema.json").load()?;
+let linter = Linter::with_config(LintConfig::new().with_schema(Arc::new(schema)));
+# Ok::<(), fast_yaml_linter::SchemaError>(())
+```
+
+## Limits
+
+A lint reports at most 10,000 diagnostics (`LintConfig::max_diagnostics`), then one `diagnostic-limit` summary, and rejects a source over 16 Mi lint units (`LintError::TooManyNodes`): one unit per line and parser event, two per comment.
 
 ## Inline Directives
 
@@ -365,7 +398,7 @@ rules:
   `locale` and per-rule `ignore` are rejected explicitly.
 
 Custom rules added with `Linter::add_rule` are configured with
-`LintConfig::with_custom_rule(CustomRuleCode, RuleSettings)`. A rule returns `Finding`s; the
+`LintConfig::with_custom_rule(CustomRuleCode, RuleSettings)`. A rule pushes `Finding`s into its `DiagnosticSink`; the
 linter gives each the rule's code and the severity configured for it (`LintConfig::severity_for`),
 falling back to the rule's `default_severity`.
 
@@ -458,6 +491,7 @@ Files are always named by absolute path (`ReportPath` strips Windows `\\?\` pref
 | `json-output` | Enable JSON formatter |
 | `sarif-output` | Enable `ReportFormat::Sarif` (SARIF 2.1.0) |
 | `all-formats` | Enable `json-output` and `sarif-output` |
+| `schema` | Enable the `schema` rule (JSON Schema validation) |
 
 ## Diagnostic Types
 

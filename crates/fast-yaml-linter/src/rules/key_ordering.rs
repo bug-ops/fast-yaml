@@ -1,6 +1,7 @@
 //! Rule to check key ordering in mappings.
 
 use super::RuleId;
+use crate::DiagnosticSink;
 use crate::config::RuleName;
 use serde::{Deserialize, Serialize};
 
@@ -97,11 +98,15 @@ impl super::LintRule for KeyOrderingRule {
 }
 
 impl super::SourceRule for KeyOrderingRule {
-    fn check(&self, context: &LintContext, config: &LintConfig) -> Vec<Finding> {
+    fn check_into(
+        &self,
+        context: &LintContext,
+        config: &LintConfig,
+        sink: &mut DiagnosticSink<'_>,
+    ) {
         let options = &config.rules.key_ordering.options;
         let index = context.nodes();
         let source_context = context.source_context();
-        let mut diagnostics = Vec::new();
         // One entry per open collection; `None` for sequences.
         let mut stack: Vec<Option<Vec<Accepted<'_>>>> = Vec::new();
 
@@ -143,7 +148,7 @@ impl super::SourceRule for KeyOrderingRule {
                         continue;
                     };
                     let line = source_context.span_of_bytes(prev.range).start.line();
-                    diagnostics.push(Finding::new(
+                    sink.push(Finding::new(
                         format!(
                             "key '{key}' should be ordered before '{}' (line {line})",
                             prev.text
@@ -154,7 +159,6 @@ impl super::SourceRule for KeyOrderingRule {
                 Node::Scalar(_) | Node::Alias { .. } => {}
             }
         }
-        diagnostics
     }
 }
 

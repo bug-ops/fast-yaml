@@ -11,7 +11,7 @@ use crate::conversion::value_to_python;
 use crate::limits;
 use crate::{check_output_len, check_output_size};
 use fast_yaml_core::limits::{AliasBytes, Depth, Documents, InputBytes, ScanAhead};
-use fast_yaml_core::{Emitter, EmitterConfig, KeyDomain, Layout, MaxDocuments, Value};
+use fast_yaml_core::{DumpDocument, Emitter, EmitterConfig, KeyDomain, Layout, MaxDocuments};
 use fast_yaml_parallel::{
     Config as RustParallelConfig, Error as ParallelError, MIN_PARALLEL_ITEMS, WorkerCount, Workers,
     parse_parallel_with_config, shared_pool,
@@ -335,11 +335,11 @@ fn dump_parallel(
     let max_docs = config.map_or(MaxDocuments::DEFAULT, |cfg| {
         cfg.inner.parse_limits().max_documents
     });
-    let mut yaml_values = crate::convert_documents(documents, Some(max_docs))?;
+    let mut yaml_values = crate::dump::convert_documents(documents, Some(max_docs))?;
 
     // Sort keys if requested (serial, before parallel phase)
     if sort_keys {
-        yaml_values.iter_mut().for_each(Value::sort_keys);
+        yaml_values.iter_mut().for_each(DumpDocument::sort_keys);
     }
 
     // Create emitter config
@@ -356,7 +356,7 @@ fn dump_parallel(
             } else {
                 yaml_values
                     .iter()
-                    .map(crate::estimate_dump_yaml_size)
+                    .map(DumpDocument::estimated_yaml_len)
                     .sum::<usize>()
                     / yaml_values.len()
             };
@@ -371,7 +371,7 @@ fn dump_parallel(
             // Sequential for small workloads
             yaml_values
                 .iter()
-                .map(|v| Emitter::emit_str_with_config(v, &emitter_config))
+                .map(|v| Emitter::emit_document_str(v, &emitter_config))
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(|e| PyValueError::new_err(e.to_string()))?
         } else {
@@ -381,7 +381,7 @@ fn dump_parallel(
                 pool.install(|| {
                     yaml_values
                         .par_iter()
-                        .map(|v| Emitter::emit_str_with_config(v, &emitter_config))
+                        .map(|v| Emitter::emit_document_str(v, &emitter_config))
                         .collect::<Result<Vec<_>, _>>()
                         .map_err(|e| PyValueError::new_err(e.to_string()))
                 })

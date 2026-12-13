@@ -1,6 +1,7 @@
 //! Rule to check float value representations.
 
 use super::RuleId;
+use crate::DiagnosticSink;
 use crate::config::RuleName;
 use serde::{Deserialize, Serialize};
 
@@ -79,12 +80,16 @@ impl super::LintRule for FloatValuesRule {
 }
 
 impl super::SourceRule for FloatValuesRule {
-    fn check(&self, context: &LintContext, config: &LintConfig) -> Vec<Finding> {
+    fn check_into(
+        &self,
+        context: &LintContext,
+        config: &LintConfig,
+        sink: &mut DiagnosticSink<'_>,
+    ) {
         let options = &config.rules.float_values.options;
         let source_context = context.source_context();
         let index = context.nodes();
 
-        let mut diagnostics = Vec::new();
         for node in index.nodes() {
             let Node::Scalar(scalar) = node else {
                 continue;
@@ -102,11 +107,9 @@ impl super::SourceRule for FloatValuesRule {
             };
             let span = source_context.span_of_bytes(scalar.range);
             for msg in messages(text, float, options) {
-                diagnostics.push(Finding::new(msg, span));
+                sink.push(Finding::new(msg, span));
             }
         }
-
-        diagnostics
     }
 }
 

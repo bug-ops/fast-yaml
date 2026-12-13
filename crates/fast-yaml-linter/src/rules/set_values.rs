@@ -1,6 +1,7 @@
 //! Rule to detect `!!set` members that carry a value.
 
 use super::RuleId;
+use crate::DiagnosticSink;
 use crate::config::RuleName;
 use crate::echo::{KEY_LIMIT, echo};
 use crate::set_members::SetMember;
@@ -33,9 +34,14 @@ impl super::LintRule for SetValuesRule {
 }
 
 impl super::SourceRule for SetValuesRule {
-    fn check(&self, context: &LintContext, _config: &LintConfig) -> Vec<Finding> {
+    fn check_into(
+        &self,
+        context: &LintContext,
+        _config: &LintConfig,
+        sink: &mut DiagnosticSink<'_>,
+    ) {
         let source_context = context.source_context();
-        context
+        let findings = context
             .set_members()
             .iter()
             .map(|SetMember { key, range }| {
@@ -46,8 +52,8 @@ impl super::SourceRule for SetValuesRule {
                 let message =
                     format!("!!set member{member} has a value; set members are keys only");
                 Finding::new(message, span)
-            })
-            .collect()
+            });
+        sink.extend(findings);
     }
 }
 

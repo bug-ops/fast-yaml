@@ -135,7 +135,7 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.10"
+          python-version: "3.11"
 
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
@@ -151,7 +151,14 @@ jobs:
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
           target: ${{ matrix.target }}
-          args: --release --out dist --manifest-path python/Cargo.toml -i python3.10
+          args: --release --out dist --manifest-path python/Cargo.toml -i python3.11
+          manylinux: auto
+
+      - name: Build free-threaded wheel
+        uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
+        with:
+          target: ${{ matrix.target }}
+          args: --release --out dist --manifest-path python/Cargo.toml -i python3.14t
           manylinux: auto
 
       - name: Upload wheels
@@ -179,7 +186,7 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.10"
+          python-version: "3.11"
 
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
@@ -195,7 +202,14 @@ jobs:
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
           target: ${{ matrix.target }}
-          args: --release --out dist --manifest-path python/Cargo.toml -i python3.10
+          args: --release --out dist --manifest-path python/Cargo.toml -i python3.11
+          manylinux: musllinux_1_2
+
+      - name: Build free-threaded wheel
+        uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
+        with:
+          target: ${{ matrix.target }}
+          args: --release --out dist --manifest-path python/Cargo.toml -i python3.14t
           manylinux: musllinux_1_2
 
       - name: Upload wheels
@@ -223,7 +237,9 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.10"
+          python-version: |
+            3.11
+            3.14t
 
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
@@ -239,7 +255,13 @@ jobs:
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
           target: ${{ matrix.target }}
-          args: --release --out dist --manifest-path python/Cargo.toml -i python3.10
+          args: --release --out dist --manifest-path python/Cargo.toml -i python3.11
+
+      - name: Build free-threaded wheel
+        uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
+        with:
+          target: ${{ matrix.target }}
+          args: --release --out dist --manifest-path python/Cargo.toml -i python3.14t
 
       - name: Upload wheels
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -266,7 +288,7 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.10"
+          python-version: "3.11"
 
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
@@ -282,7 +304,7 @@ jobs:
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
           target: ${{ matrix.target }}
-          args: --release --out dist --manifest-path python/Cargo.toml -i python3.10
+          args: --release --out dist --manifest-path python/Cargo.toml -i python3.11
 
       - name: Upload wheels
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -325,7 +347,7 @@ jobs:
           path: dist/*.tar.gz
           retention-days: 7
 
-  # The abi3 wheel is built once on Python 3.10; verify it imports on the oldest and newest supported interpreters
+  # The abi3 wheel is built once on Python 3.11, plus one for free-threaded 3.14t; verify each imports on its interpreters
   smoke-python-wheel:
     name: Smoke Test Python Wheel (Python ${{ matrix.python }})
     needs: [build-python-linux]
@@ -334,7 +356,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python: ["3.10", "3.14"]
+        python: ["3.11", "3.14", "3.14t"]
     steps:
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -349,8 +371,8 @@ jobs:
 
       - name: Install wheel and parse a document
         run: |
-          ls dist/*cp310-abi3*.whl
-          pip install dist/*.whl
+          ls dist/*cp311-abi3*.whl dist/*cp314-cp314t*.whl
+          pip install --no-index --find-links dist fastyaml-rs
           python -c "import fast_yaml; assert fast_yaml.safe_load('a: [1, 2]\nb: true\n') == {'a': [1, 2], 'b': True}"
 
   # Publish Python package to PyPI
@@ -775,7 +797,7 @@ jobs:
           - macOS: x86_64, Apple Silicon (aarch64)
           - Windows: x64
 
-          **Supported Python versions:** 3.10, 3.11, 3.12, 3.13, 3.14
+          **Supported Python versions:** 3.11, 3.12, 3.13, 3.14, 3.14 free-threaded (Linux and macOS)
 
           ## Node.js Package (npm)
           ```bash
@@ -787,7 +809,7 @@ jobs:
           - macOS: x86_64, Apple Silicon (aarch64)
           - Windows: x64, ARM64
 
-          **Supported Node.js versions:** 20, 22
+          **Supported Node.js versions:** 22 or later (tested on 22, 24 and 26)
 
           ## Changes
 

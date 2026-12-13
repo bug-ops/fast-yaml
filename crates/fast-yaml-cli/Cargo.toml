@@ -18,12 +18,14 @@ path = "src/main.rs"
 anyhow = { workspace = true }
 clap = { workspace = true, features = ["derive", "cargo", "env", "wrap_help"] }
 colored = { workspace = true, optional = true }
-fast-yaml-core = { workspace = true }
+fast-yaml-core = { workspace = true, features = ["json"] }
 fast-yaml-linter = { workspace = true, optional = true, features = ["json-output", "sarif-output"] }
 fast-yaml-parallel = { workspace = true, features = ["tracing"] }
 glob = { workspace = true }
 globset = { workspace = true }
 ignore = { workspace = true }
+lsp-server = { workspace = true, optional = true }
+lsp-types = { workspace = true, optional = true }
 rayon = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true, features = ["arbitrary_precision", "preserve_order"] }
@@ -42,7 +44,7 @@ tempfile = { workspace = true }
 [features]
 default = ["colors", "linter", "arena"]
 colors = ["dep:colored"]
-linter = ["dep:fast-yaml-linter"]
+linter = ["dep:fast-yaml-linter", "fast-yaml-linter/schema", "dep:lsp-server", "dep:lsp-types"]
 arena = ["fast-yaml-core/arena"]
 all = ["colors", "linter", "arena"]
 

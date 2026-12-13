@@ -64,7 +64,7 @@ def test_format_files_keeps_a_leading_bom(tmp_path):
     path = _write(tmp_path, "bom.yaml", f"{BOM}# c\na:   1\n".encode())
     [result] = batch.format_files([path])
     assert isinstance(result, batch.FormatResult.Formatted)
-    assert result.content == f"{BOM}a: 1\n"
+    assert result.content == f"{BOM}# c\na: 1\n"
 
 
 def test_format_files_in_place_leaves_a_formatted_bom_file_unchanged(tmp_path):

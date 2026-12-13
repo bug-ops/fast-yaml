@@ -234,3 +234,17 @@ fn exactly_the_cap_and_one_more() {
     assert_eq!(past.len(), total);
     assert_eq!(past[total - 1]["code"], "diagnostic-limit");
 }
+
+#[test]
+fn quiet_warnings_over_the_cap_still_pass() {
+    let dir = TempDir::new().unwrap();
+    let file = write(dir.path(), "a.yaml", "---\na: 1 \nb: 2 \nc: 3 \n");
+    let output = fy()
+        .args(["--quiet", "lint", "--no-config", "--format", "json"])
+        .args(["--max-diagnostics", "1"])
+        .arg(&file)
+        .output()
+        .unwrap();
+    assert_eq!(json(&output), Vec::<serde_json::Value>::new());
+    assert_eq!(output.status.code(), Some(0));
+}

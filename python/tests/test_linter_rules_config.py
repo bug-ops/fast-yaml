@@ -7,7 +7,7 @@ import subprocess
 from typing import TYPE_CHECKING
 
 import pytest
-from _fy_support import fy_binary
+from _fy_support import fy_binary, untyped_lint_config
 
 from fast_yaml._core import lint
 
@@ -68,38 +68,42 @@ class TestRuleOptions:
 class TestSeverityStrings:
     @pytest.mark.parametrize("value", ["error", "ERROR", "Warning", "INFO", "hint"])
     def test_case_insensitive(self, value: str):
-        lint.LintConfig(rules={"duplicate-key": value})
+        untyped_lint_config(rules={"duplicate-key": value})
 
     def test_invalid_severity_names_rule(self):
         with pytest.raises(ValueError, match=r"rule 'duplicate-key'.*critical"):
-            lint.LintConfig(rules={"duplicate-key": "critical"})
+            untyped_lint_config(rules={"duplicate-key": "critical"})
 
 
 class TestConfigErrors:
     def test_unknown_rule(self):
         with pytest.raises(ValueError, match="unknown rule 'no-such-rule'"):
-            lint.LintConfig(rules={"no-such-rule": "error"})
+            untyped_lint_config(rules={"no-such-rule": "error"})
+
+    def test_schema_rule_is_cli_only(self):
+        with pytest.raises(ValueError, match="unknown rule 'schema'"):
+            untyped_lint_config(rules={"schema": {"path": "s.json"}})
 
     def test_unknown_rule_has_no_yamllint_hint(self):
         with pytest.raises(ValueError) as info:
-            lint.LintConfig(rules={"no-such-rule": "enable"})
+            untyped_lint_config(rules={"no-such-rule": "enable"})
         assert "yamllint" not in str(info.value)
 
     def test_quote_type_typo_names_rule_and_key(self):
         with pytest.raises(ValueError, match=r"rule 'quoted-strings', option 'quote-type'.*singel"):
-            lint.LintConfig(rules={"quoted-strings": {"quote-type": "singel"}})
+            untyped_lint_config(rules={"quoted-strings": {"quote-type": "singel"}})
 
     def test_unknown_option_key(self):
         with pytest.raises(ValueError, match=r"rule 'line-length'.*maxx"):
-            lint.LintConfig(rules={"line-length": {"maxx": 10}})
+            untyped_lint_config(rules={"line-length": {"maxx": 10}})
 
     def test_wrong_type(self):
         with pytest.raises(ValueError, match="rule 'line-length', option 'max'"):
-            lint.LintConfig(rules={"line-length": {"max": "wide"}})
+            untyped_lint_config(rules={"line-length": {"max": "wide"}})
 
     def test_null_option_is_error(self):
         with pytest.raises(ValueError, match="rule 'indentation', option 'indent-size'"):
-            lint.LintConfig(rules={"indentation": {"indent-size": None}})
+            untyped_lint_config(rules={"indentation": {"indent-size": None}})
 
     def test_rules_must_be_mapping(self):
         with pytest.raises(ValueError, match="mapping"):
@@ -108,7 +112,7 @@ class TestConfigErrors:
     def test_check_multi_line_strings_is_supported(self):
         lint.LintConfig(rules={"indentation": {"check-multi-line-strings": True}})
         with pytest.raises(ValueError, match="check-multi-line-string"):
-            lint.LintConfig(rules={"indentation": {"check-multi-line-string": True}})
+            untyped_lint_config(rules={"indentation": {"check-multi-line-string": True}})
 
     def test_document_end_present_false_forbids_marker(self):
         config = lint.LintConfig(rules={"document-end": {"present": False}})
@@ -151,8 +155,8 @@ class TestConfigErrors:
     @pytest.mark.parametrize(
         "build",
         [
-            lambda: lint.LintConfig(disabled_rules=["nope"]),
-            lambda: lint.LintConfig().with_disabled_rule("nope"),
+            lambda: untyped_lint_config(disabled_rules=["nope"]),
+            lambda: untyped_lint_config().with_disabled_rule("nope"),
         ],
         ids=["kwarg", "builder"],
     )
@@ -167,7 +171,7 @@ class TestConfigErrors:
 
     def test_unquoted_bool_in_truthy_allowed_values(self):
         with pytest.raises(ValueError, match=r"unquoted boolean.*quote the spelling"):
-            lint.LintConfig(rules={"truthy": {"allowed-values": [True]}})
+            untyped_lint_config(rules={"truthy": {"allowed-values": [True]}})
 
 
 class TestYamllintForms:
@@ -189,7 +193,7 @@ class TestYamllintForms:
 
     def test_with_rule_config_unknown_rule(self):
         with pytest.raises(ValueError, match="unknown rule 'nope'"):
-            lint.LintConfig().with_rule_config("nope", severity="error")
+            untyped_lint_config().with_rule_config("nope", severity="error")
 
 
 class TestTruthinessIsNotCoerced:
@@ -198,15 +202,15 @@ class TestTruthinessIsNotCoerced:
     @pytest.mark.parametrize("value", ["false", "", "no", 0, 1, [], [False]])
     def test_non_bool_enabled_is_rejected(self, value: object):
         with pytest.raises(ValueError, match="rule 'duplicate-key'"):
-            lint.LintConfig(rules={"duplicate-key": {"enabled": value}})
+            untyped_lint_config(rules={"duplicate-key": {"enabled": value}})
 
     def test_string_false_does_not_enable_or_disable(self):
         with pytest.raises(ValueError, match="expected a boolean"):
-            lint.LintConfig(rules={"duplicate-key": {"enabled": "false"}})
+            untyped_lint_config(rules={"duplicate-key": {"enabled": "false"}})
 
     def test_non_bool_document_start_present_is_rejected(self):
         with pytest.raises(ValueError, match="document-start"):
-            lint.LintConfig(rules={"document-start": {"present": "yes please"}})
+            untyped_lint_config(rules={"document-start": {"present": "yes please"}})
 
 
 class TestKwargSemantics:
@@ -282,7 +286,7 @@ def _cli_diagnostics(config_yaml: str, source: str, tmp_path: Path) -> list[tupl
 def _py_diagnostics(
     rules: dict[str, str | Mapping[str, object]], source: str
 ) -> list[tuple[object, ...]]:
-    config = lint.LintConfig(rules=rules)
+    config = untyped_lint_config(rules=rules)
     return [
         (d.code, str(d.severity), d.span.start.line, d.message) for d in lint.lint(source, config)
     ]
@@ -332,7 +336,7 @@ class TestCliParity:
             check=False,
         )
         with pytest.raises(ValueError) as exc:
-            lint.LintConfig(rules={"quoted-strings": {"quote-type": "singel"}})
+            untyped_lint_config(rules={"quoted-strings": {"quote-type": "singel"}})
         assert str(exc.value) in result.stderr
 
 
@@ -377,13 +381,13 @@ class TestYamllintParityOptions:
         url = "http://localhost/very/very/very/very/very/very/very/very/long/url"
         base = {"max": 20}
         assert "line-length" not in codes(
-            lint.lint(f"- {url}\n", lint.LintConfig(rules={"line-length": base}))
+            lint.lint(f"- {url}\n", untyped_lint_config(rules={"line-length": base}))
         )
-        strict = lint.LintConfig(
+        strict = untyped_lint_config(
             rules={"line-length": {**base, "allow-non-breakable-words": False}}
         )
         assert "line-length" in codes(lint.lint(f"- {url}\n", strict))
-        inline = lint.LintConfig(
+        inline = untyped_lint_config(
             rules={"line-length": {**base, "allow-non-breakable-inline-mappings": True}}
         )
         assert "line-length" not in codes(lint.lint(f"key: {url}\n", inline))
@@ -426,9 +430,9 @@ class TestShorthandPrecedence:
 
     def test_max_line_length_omitted_none_and_int(self):
         rules = {"line-length": {"max": 100}}
-        assert lint.LintConfig(rules=rules).max_line_length == 100
-        assert lint.LintConfig(max_line_length=None, rules=rules).max_line_length is None
-        assert lint.LintConfig(max_line_length=120, rules=rules).max_line_length == 120
+        assert untyped_lint_config(rules=rules).max_line_length == 100
+        assert untyped_lint_config(max_line_length=None, rules=rules).max_line_length is None
+        assert untyped_lint_config(max_line_length=120, rules=rules).max_line_length == 120
         assert lint.LintConfig().max_line_length == 80
 
     def test_max_line_length_rejects_non_positive(self):

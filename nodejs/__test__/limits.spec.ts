@@ -89,28 +89,35 @@ describe('Resource limits - aliases', () => {
 
 describe('Resource limits - dump', () => {
   it('rejects depth 257', () => {
-    expect(() => safeDump(nested(257))).toThrow(/circular reference/);
+    expect(() => safeDump(nested(257))).toThrow(/nesting depth/);
   });
 
-  it('safeDump rejects a self-referential array', () => {
+  it('safeDump writes a self-referential array with an alias', () => {
     const a: unknown[] = [];
     a.push(a);
-    expect(() => safeDump(a)).toThrow(/circular reference/);
+    expect(safeDump(a)).toBe('&anchor1\n- *anchor1\n');
   });
 
-  it('safeDump rejects a self-referential object', () => {
+  it('safeDump writes a self-referential object with an alias', () => {
     const o: Record<string, unknown> = {};
     o.x = o;
-    expect(() => safeDump(o)).toThrow(/circular reference/);
+    expect(safeDump(o)).toBe('&anchor1\nx: *anchor1\n');
   });
 
-  it('safeDumpAll rejects self-referential documents', () => {
+  it('safeDumpAll writes self-referential documents with aliases', () => {
     const a: unknown[] = [];
     a.push(a);
-    const o: Record<string, unknown> = {};
-    o.x = o;
-    expect(() => safeDumpAll([a])).toThrow(/circular reference/);
-    expect(() => safeDumpAll([o])).toThrow(/circular reference/);
+    expect(safeDumpAll([a, a])).toBe('---\n&anchor1\n- *anchor1\n'.repeat(2).slice(4));
+  });
+
+  it('does not turn a depth error into missing items when a getter yields them once', () => {
+    const queue: unknown[] = [1, 2, nested(600)];
+    const source = {
+      get rows(): unknown[] {
+        return queue.splice(0);
+      },
+    };
+    expect(() => safeDump(source)).toThrow(/nesting depth/);
   });
 
   it('round-trips a 100-deep object', () => {

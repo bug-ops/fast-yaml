@@ -46,8 +46,7 @@ fn format_keeps_comment_after_non_ascii_directive() {
         .timeout(Duration::from_secs(10))
         .output()
         .unwrap();
-    assert_eq!(output.status.code(), Some(1), "{:?}", output.status);
-    assert_eq!(output.stdout, []);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("would strip"), "{stderr}");
+    assert_eq!(output.status.code(), Some(0), "{:?}", output.status);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.ends_with("a: b # c\n"), "{stdout:?}");
 }

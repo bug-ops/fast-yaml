@@ -1,12 +1,12 @@
 #[cfg(feature = "linter")]
-use crate::commands::lint::ConfigSource;
+use crate::config::ConfigSource;
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use fast_yaml_core::limits::{
     Indent, LimitRangeError, MaxAliasBytes, MaxDepth, MaxDocuments, MaxInputBytes, MaxScanAhead,
     ParseLimits,
 };
 #[cfg(feature = "linter")]
-use fast_yaml_linter::config::{IndentSize, MaxDiagnostics};
+use fast_yaml_linter::config::{IndentSize, MaxDiagnostics, MaxLintNodes};
 use fast_yaml_parallel::Workers;
 #[cfg(feature = "linter")]
 use std::num::NonZeroUsize;
@@ -471,11 +471,15 @@ pub struct FormatArgs {
     #[command(flatten)]
     pub write: WriteArgs,
 
-    /// Suppress the error when YAML comments are detected.
-    /// Comments are not preserved by the formatter and will be stripped.
-    /// Without this flag, formatting a file that contains comments exits with an error.
+    /// Remove YAML comments from the output.
+    /// Comments are preserved by default; a file whose comments cannot be placed
+    /// (for example a comment inside a collection used as a key) fails to format without this flag.
     #[arg(long)]
     pub strip_comments: bool,
+
+    #[cfg(feature = "linter")]
+    #[command(flatten)]
+    pub config: ConfigArgs,
 }
 
 #[cfg(feature = "linter")]
@@ -517,6 +521,26 @@ pub struct LintFlags {
     /// code is unaffected (overrides the `max-diagnostics` config key)
     #[arg(long, value_name = "N")]
     pub max_diagnostics: Option<MaxDiagnostics>,
+
+    /// Refuse a file that needs more than N lint units, one per line and parser event and
+    /// two per comment; bounds memory (default: 16777216)
+    #[arg(long, value_name = "N")]
+    pub max_lint_nodes: Option<MaxLintNodes>,
+
+    /// Validate every document against this JSON Schema file; `$ref` may only name files in
+    /// its directory (overrides the `rules.schema.path` config key)
+    #[arg(long, value_name = "FILE")]
+    pub schema: Option<PathBuf>,
+
+    /// Rewrite the files with the safe fixes (layout only: the data stays the same), then
+    /// report what is left
+    #[arg(long, conflicts_with = "diff")]
+    pub fix: bool,
+
+    /// Print what --fix would change as a unified diff, write nothing and exit 1 if anything
+    /// would change
+    #[arg(long)]
+    pub diff: bool,
 
     #[command(flatten)]
     pub batch: BatchArgs,
@@ -575,6 +599,13 @@ pub enum Command {
     /// Diagnostics can be suppressed inline with `# fy: disable [rules]`, `# fy: enable [rules]`,
     /// `# fy: disable-line [rules]` and `# fy: disable-file` (`# yamllint ...` is also accepted).
     Lint(LintFlags),
+
+    #[cfg(feature = "linter")]
+    /// Run a language server on stdin and stdout that publishes lint diagnostics
+    ///
+    /// Documents with a `file:` URI are linted with the config file found from the working
+    /// directory, as `fy lint` does; others with the default settings.
+    Lsp,
 }
 
 #[derive(ValueEnum, Clone, Debug)]

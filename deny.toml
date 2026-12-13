@@ -32,6 +32,10 @@ allow = [
 ]
 confidence-threshold = 0.8
 
+[[licenses.exceptions]]
+crate = "borrow-or-share" # via jsonschema -> referencing -> fluent-uri
+allow = ["MIT-0"]
+
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"

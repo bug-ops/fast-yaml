@@ -1,6 +1,7 @@
 //! Rule to check for newline at end of file.
 
 use super::RuleId;
+use crate::DiagnosticSink;
 use crate::config::RuleName;
 use crate::{Finding, LintConfig, LintContext, Severity, Span};
 
@@ -35,24 +36,27 @@ impl super::LintRule for NewLineAtEndOfFileRule {
 }
 
 impl super::SourceRule for NewLineAtEndOfFileRule {
-    fn check(&self, context: &LintContext, _config: &LintConfig) -> Vec<Finding> {
+    fn check_into(
+        &self,
+        context: &LintContext,
+        _config: &LintConfig,
+        sink: &mut DiagnosticSink<'_>,
+    ) {
         let source = context.source();
         if source.is_empty() {
-            return Vec::new();
+            return;
         }
 
-        if source.ends_with(['\n', '\r']) {
-            Vec::new()
-        } else {
+        if !source.ends_with(['\n', '\r']) {
             let eof = context.source_context().offset_to_location(source.len());
 
-            vec![
-                Finding::new("no newline at end of file", Span::new(eof, eof)).with_suggestion(
+            sink.push(
+                Finding::new("no newline at end of file", Span::new(eof, eof)).with_fix(
                     "Add newline",
                     Span::new(eof, eof),
                     Some("\n".to_string()),
                 ),
-            ]
+            );
         }
     }
 }

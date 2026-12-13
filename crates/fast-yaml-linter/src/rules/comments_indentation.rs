@@ -1,6 +1,7 @@
 //! Rule to check comment indentation.
 
 use super::RuleId;
+use crate::DiagnosticSink;
 use crate::config::RuleName;
 use crate::context::LineMetadata;
 use crate::{CommentKind, Finding, LintConfig, LintContext, Severity};
@@ -42,13 +43,16 @@ impl super::LintRule for CommentsIndentationRule {
 }
 
 impl super::SourceRule for CommentsIndentationRule {
-    fn check(&self, context: &LintContext, _config: &LintConfig) -> Vec<Finding> {
+    fn check_into(
+        &self,
+        context: &LintContext,
+        _config: &LintConfig,
+        sink: &mut DiagnosticSink<'_>,
+    ) {
         let comments = context.comments();
         if comments.is_empty() {
-            return Vec::new();
+            return;
         }
-
-        let mut diagnostics = Vec::new();
 
         let line_info = context.line_metadata();
 
@@ -109,15 +113,13 @@ impl super::SourceRule for CommentsIndentationRule {
             if comment_indent != next_indent && comment_indent != prev_indent {
                 let expected = next_indent;
 
-                diagnostics.push(
+                sink.push(
                     Finding::new(format!(
                             "comment indentation does not match surrounding content (expected {expected} spaces, found {comment_indent})"
                         ), comment.span),
                 );
             }
         }
-
-        diagnostics
     }
 }
 

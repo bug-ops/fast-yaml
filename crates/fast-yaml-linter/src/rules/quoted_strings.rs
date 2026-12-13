@@ -1,6 +1,7 @@
 //! Rule to check quoted string style.
 
 use super::RuleId;
+use crate::DiagnosticSink;
 use crate::config::RuleName;
 use serde::{Deserialize, Serialize};
 
@@ -181,8 +182,12 @@ impl super::LintRule for QuotedStringsRule {
 }
 
 impl super::SourceRule for QuotedStringsRule {
-    fn check(&self, context: &LintContext, config: &LintConfig) -> Vec<Finding> {
-        let mut diagnostics = Vec::new();
+    fn check_into(
+        &self,
+        context: &LintContext,
+        config: &LintConfig,
+        sink: &mut DiagnosticSink<'_>,
+    ) {
         let check = ScalarCheck {
             source: context.source(),
             source_ctx: context.source_context(),
@@ -209,11 +214,9 @@ impl super::SourceRule for QuotedStringsRule {
                     core_tagged: scalar.tag == TagKind::Core,
                     span: check.source_ctx.span_of_bytes(scalar.range),
                 },
-                &mut diagnostics,
+                sink,
             );
         }
-
-        diagnostics
     }
 }
 
@@ -258,7 +261,7 @@ impl QuotedStringsRule {
     fn check_scalar(
         check: &ScalarCheck<'_>,
         event: &ScalarEvent<'_>,
-        diagnostics: &mut Vec<Finding>,
+        sink: &mut DiagnosticSink<'_>,
     ) {
         let ScalarCheck { config, .. } = *check;
         let ScalarEvent {
@@ -278,7 +281,7 @@ impl QuotedStringsRule {
             return;
         }
         let mut report = |message: &'static str| {
-            diagnostics.push(Finding::new(message, scalar_span));
+            sink.push(Finding::new(message, scalar_span));
         };
 
         match style {

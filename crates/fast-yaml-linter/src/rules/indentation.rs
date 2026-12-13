@@ -6,6 +6,7 @@
 //! yamllint 1.38 for every document both parsers accept.
 
 use super::RuleId;
+use crate::DiagnosticSink;
 use crate::OneBased;
 use crate::config::RuleName;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -146,7 +147,12 @@ impl super::LintRule for IndentationRule {
 }
 
 impl super::SourceRule for IndentationRule {
-    fn check(&self, context: &LintContext, config: &LintConfig) -> Vec<Finding> {
+    fn check_into(
+        &self,
+        context: &LintContext,
+        config: &LintConfig,
+        sink: &mut DiagnosticSink<'_>,
+    ) {
         let source = context.source();
         let options = &config.rules.indentation.options;
         let spaces = match options.width() {
@@ -159,8 +165,8 @@ impl super::SourceRule for IndentationRule {
             machine_problems(context, spaces, options)
         };
 
-        let mut diagnostics = mixed_whitespace(context);
-        diagnostics.extend(problems.into_iter().map(|problem| {
+        mixed_whitespace(context, sink);
+        sink.extend(problems.into_iter().map(|problem| {
             let width = source
                 .get(problem.offset..)
                 .and_then(|rest| rest.chars().next())
@@ -172,8 +178,6 @@ impl super::SourceRule for IndentationRule {
             );
             Finding::new(problem.message, span)
         }));
-        diagnostics.sort_by_key(|d| (d.span().start.line(), d.span().start.column()));
-        diagnostics
     }
 }
 
@@ -211,9 +215,8 @@ fn machine_problems(
 }
 
 /// Reports lines whose indentation mixes tabs and spaces.
-fn mixed_whitespace(context: &LintContext) -> Vec<Finding> {
+fn mixed_whitespace(context: &LintContext, sink: &mut DiagnosticSink<'_>) {
     let ctx = context.source_context();
-    let mut diagnostics = Vec::new();
     for line_num in (0..ctx.line_count()).map(OneBased::from_index) {
         let Some(line) = ctx.get_line(line_num) else {
             continue;
@@ -228,12 +231,11 @@ fn mixed_whitespace(context: &LintContext) -> Vec<Finding> {
             continue;
         }
         let span = ctx.span_at(ctx.line_start(line_num), width);
-        diagnostics.push(Finding::new(
+        sink.push(Finding::new(
             "mixed tabs and spaces in indentation".to_string(),
             span,
         ));
     }
-    diagnostics
 }
 
 #[cfg(test)]

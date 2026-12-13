@@ -69,12 +69,12 @@ THEN  the .config/mise/mise.lock diff shows the new version and a sha256 per pla
 
 ### US-004: Test a version leg locally (P2)
 
-AS A contributor I WANT `MISE_ENV=py310 mise run test:python` SO THAT I reproduce the Python 3.10 matrix leg.
+AS A contributor I WANT `MISE_ENV=py311 mise run test:python` SO THAT I reproduce the Python 3.11 matrix leg.
 
 ```
-GIVEN .config/mise/config.py310.toml and mise.py310.lock
-WHEN  I run `MISE_ENV=py310 mise install --locked && MISE_ENV=py310 mise run test:python`
-THEN  the Python 3.10 pinned in the lock runs the binding tests
+GIVEN .config/mise/config.py311.toml and mise.py311.lock
+WHEN  I run `MISE_ENV=py311 mise install --locked && MISE_ENV=py311 mise run test:python`
+THEN  the Python 3.11 pinned in the lock runs the binding tests
 ```
 
 ## 3. Functional requirements
@@ -88,7 +88,7 @@ THEN  the Python 3.10 pinned in the lock runs the binding tests
 | FR-003 | WHEN a tool is added or a version changes, THE MAINTAINER SHALL regenerate `.config/mise/mise.lock` and every `.config/mise/mise.<env>.lock` with `mise lock --platform linux-x64,linux-arm64,macos-arm64,windows-x64` (with `MISE_ENV` set for the env lockfiles) in the same PR. | must |
 | FR-004 | THE SYSTEM SHALL install tools in CI with `--locked` (added by the setup action when a lockfile exists), together with `MISE_SAFE`, on Linux, macOS and Windows runners (run 41342007315). | must |
 | FR-005 | THE SYSTEM SHALL prefer the `aqua:` backend, then `github:`; it SHALL NOT use the `cargo:` backend (source builds, no lock of transitive tools). `github:` is used for cargo-nextest, cargo-hack and cargo-semver-checks, which aqua lacks. The nextest id carries `[version_prefix=cargo-nextest-]`, and `install_args` MUST repeat the id verbatim (`github:nextest-rs/nextest[version_prefix=cargo-nextest-]`); `install_args` splitting by the setup action works on Linux, macOS and Windows (run 41342007315). | must |
-| FR-006 | THE SYSTEM SHALL provide the version legs `py310`, `py314` and `node22` as `.config/mise/config.<env>.toml` files, each overriding one tool and having its own lockfile. Environment names SHALL NOT contain dots. The `py314` lock resolves on Linux, macOS and Windows; `py310` and `node22` run on Linux only (run 41342007315). | must |
+| FR-006 | THE SYSTEM SHALL provide the version legs `py311`, `py314`, `py314t`, `node22` and `node26` as `.config/mise/config.<env>.toml` files, each overriding one tool and having its own lockfile. `py314t` pins Python 3.14 and sets `UV_PYTHON=3.14t`, because mise pins no free-threaded build and uv downloads it. Environment names SHALL NOT contain dots. `py311`, `py314t`, `node22` and `node26` run on Linux only; `py314` also on macOS and Windows. | must |
 
 ### 3.2 Tasks
 
@@ -137,17 +137,19 @@ THEN  the Python 3.10 pinned in the lock runs the binding tests
 | FR-042 | Node.js installs in tasks and workflows SHALL use `pnpm install --frozen-lockfile`, and Python syncs `uv sync --locked` (#791, #817). | must |
 | FR-043 | THE `Secret Scan` job SHALL run `mise run secrets` (gitleaks over the whole history, `.github/gitleaks.toml`) without a `changes` filter; the allowlist is limited by path and pattern to reviewed false positives (#818). | must |
 | FR-044 | THE `Python Quality Checks` job SHALL run `mise run audit:python` (`uv audit` of `python/uv.lock`); it lives in that job rather than in `Security Audit` (#818). | must |
-| FR-045 | THE `deny` task SHALL also check advisories of the `fuzz/` workspace with its lockfile in sync; `deny.toml` SHALL ban `ring`, deny wildcard requirements (path dependencies of unpublished crates excepted) and unknown registries or git sources (#817, #818). | must |
-| FR-046 | THE fuzz workflow SHALL fail on an out-of-sync `fuzz/Cargo.lock` and run `parse`, `format`, `lint`, `validate_differential`, `format_options`, `lint_config` and `convert_json` (#758, #818). | must |
+| FR-045 | THE `deny` task SHALL also check advisories of the `fuzz/` workspace with its lockfile in sync; `deny.toml` SHALL ban `ring` (with a user-approved license exception `MIT-0` for `borrow-or-share`), deny wildcard requirements (path dependencies of unpublished crates excepted) and unknown registries or git sources (#817, #818). | must |
+| FR-046 | THE fuzz workflow SHALL fail on an out-of-sync `fuzz/Cargo.lock` and run `parse`, `parse_parallel`, `format`, `lint`, `validate_differential`, `format_options`, `lint_config` and `convert_json` (#758, #818). | must |
 | FR-047 | THE release workflow SHALL use no build caches, SHALL declare workflow permissions per job in the labeling and automerge workflows, and SHALL pin `maturin` to `1.16.*`; before publishing it SHALL verify that the npm tarball holds exactly the seven release binaries and both license texts and exports no test hooks (#814, #817). | must |
 | FR-048 | THE `Test NodeJS` leg for Node 24 on Linux SHALL run `mise run check:node-package` (#820). | must |
+| FR-049 | THE `Test Python` matrix SHALL cover 3.11 (the abi3 floor), 3.14 and free-threaded 3.14t (with an assertion that the interpreter is built without the GIL), and `Test NodeJS` SHALL cover 22, 24 and 26 on Linux (#789, #771). | must |
+| FR-050 | THE release workflow SHALL build `cp311-abi3` wheels plus `3.14t` wheels for Linux (glibc and musl) and macOS, and smoke-test them on 3.11, 3.14 and 3.14t before publishing. | must |
 
 ## 4. Key entities
 
 | Entity | Description |
 |--------|-------------|
 | `.config/mise/config.toml` | Default tools (Node.js 24, Python 3.12, pnpm, uv, cargo tools) and all tasks. |
-| `.config/mise/config.<env>.toml`, `.config/mise/mise.<env>.lock` | Single-tool overrides selected by `MISE_ENV` (`py310`, `py314`, `node22`) with their own locks. |
+| `.config/mise/config.<env>.toml`, `.config/mise/mise.<env>.lock` | Single-tool overrides selected by `MISE_ENV` (`py311`, `py314`, `py314t`, `node22`, `node26`) with their own locks. |
 | `.config/mise/mise.lock` | Per-platform checksums for the default tools. |
 | `install_args` | Per-job tool subset passed to the setup action. |
 
@@ -170,7 +172,7 @@ THEN  the Python 3.10 pinned in the lock runs the binding tests
 
 | ID | Metric | Target |
 |----|--------|--------|
-| SC-001 | `mise install --locked` succeeds for the default config and for each of `py310`, `py314`, `node22` on `linux-x64`, `linux-arm64`, `macos-arm64` and `windows-x64`. Verified in run 41342007315: default config on `linux-x64`, `macos-arm64`, `windows-x64`; `py314` on all three; `py310` and `node22` on `linux-x64`. `linux-arm64` is exercised by no job `[unverified in real CI]`. | 100% |
+| SC-001 | `mise install --locked` succeeds for the default config and for each of `py311`, `py314`, `py314t`, `node22`, `node26` on `linux-x64`, `linux-arm64`, `macos-arm64` and `windows-x64`. Verified in run 41342007315: default config on `linux-x64`, `macos-arm64`, `windows-x64`; `py314` on all three; `py310` (since replaced by `py311`) and `node22` on `linux-x64`; `py311`, `py314t` and `node26` are not yet verified in CI. `linux-arm64` is exercised by no job `[unverified in real CI]`. | 100% |
 | SC-002 | Each task's command equals the command of the replaced step in the pre-#669 workflow (`git show 7c225ab:.github/workflows/ci.yml`), per FR-011, and every migrated job is green on main | 100% |
 | SC-003 | Median wall time of the CI run over the first 10 green runs on main after merge vs the median of the last 10 green runs before PR #669 (both recorded in #668) | <= baseline + 10% |
 | SC-004 | `mise run ci` passes on a clean checkout of any commit whose `Lint (rust)`, `Test *` and `Security Audit` jobs pass (coverage, MSRV, `clippy-hack` and the other omissions of section 8 item 5 are outside the gate) | 100% |

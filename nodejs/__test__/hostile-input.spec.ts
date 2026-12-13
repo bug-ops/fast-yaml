@@ -75,7 +75,7 @@ describe('batch input', () => {
     const file = path.join(tmpDir, 'bom.yaml');
     fs.writeFileSync(file, `${BOM}# c\na:   1\n`);
     const [result] = formatFiles([file]);
-    expect(result).toEqual({ status: 'formatted', path: file, content: `${BOM}a: 1\n` });
+    expect(result).toEqual({ status: 'formatted', path: file, content: `${BOM}# c\na: 1\n` });
   });
 
   it('leaves a formatted BOM file unchanged in place', () => {

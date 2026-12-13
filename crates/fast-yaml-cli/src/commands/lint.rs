@@ -1,38 +1,27 @@
 use anyhow::{Context, Result};
 use fast_yaml_core::fs::DisplayPath;
 use fast_yaml_core::limits::{MaxInputBytes, MaxScanAhead};
-use fast_yaml_linter::config::{CanonicalPath, IndentSize, MaxDiagnostics};
+use fast_yaml_linter::config::{CanonicalPath, IndentSize, MaxDiagnostics, MaxLintNodes};
 use fast_yaml_linter::formatter::{
     FileReport, Findings, ReportFormat, ReportPath, ReportSource, input_error_diagnostic,
     syntax_diagnostic,
 };
 use fast_yaml_linter::{
     Coloring, ConfigFile, Diagnostic, Formatter, JsonFormatter, JsonLayout, LintConfig, LintError,
-    Linter, Severity, TextFormatter,
+    Linter, SchemaFile, Severity, TextFormatter,
 };
 use fast_yaml_parallel::ScanAheadPolicy;
 use std::io::{BufWriter, Write as _};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use crate::cli::{DuplicateKeys, LintFormat, LintOutput, ParseLimitArgs};
-use crate::config::CommonConfig;
+use crate::config::{CommonConfig, ConfigSource, load_config_file};
 use crate::error::{self, DiscoveryError, ExitCode};
 use crate::file_filter::FileFilter;
 use crate::io::input::InputOrigin;
 use crate::io::{InputSource, OutputTarget, OutputWriter};
-
-/// Where `fy lint` takes its config file from.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub enum ConfigSource {
-    /// `--config FILE`: the file must load.
-    Explicit(PathBuf),
-    /// `--no-config`: built-in defaults only.
-    Disabled,
-    /// Neither flag: use the `.fast-yaml.yaml` found from the working directory, if any.
-    #[default]
-    Discover,
-}
 
 /// CLI arguments for the lint command, separated from `CommonConfig`.
 pub struct LintArgs {
@@ -48,6 +37,10 @@ pub struct LintArgs {
     pub allow_duplicate_keys: Option<DuplicateKeys>,
     /// Per-file diagnostic cap override (from `--max-diagnostics`).
     pub max_diagnostics: Option<MaxDiagnostics>,
+    /// Lint unit budget (from `--max-lint-nodes`).
+    pub max_lint_nodes: Option<MaxLintNodes>,
+    /// Schema file override (from `--schema`).
+    pub schema: Option<PathBuf>,
     /// Input size limit override (from `--max-input-bytes`).
     pub max_input_bytes: Option<MaxInputBytes>,
     /// Scan-ahead limit override (from `--max-scan-ahead`).
@@ -67,27 +60,20 @@ pub struct LintCommand {
     pub file_filter: FileFilter,
     /// Whether batch workers scale the scan-ahead limit (no explicit limit was given).
     pub scan_ahead: ScanAheadPolicy,
+    /// The schema file in use (exposed for `fy lsp`, which reloads it when it changes).
+    pub schema_file: Option<SchemaFile>,
     /// Where reports go (exposed for batch reuse).
     pub output: OutputWriter,
-    /// Per-file diagnostic cap from the flag or the config file (exposed for batch reuse).
-    pub max_diagnostics: Option<MaxDiagnostics>,
     format: LintFormat,
 }
 
-/// Which diagnostics `fy lint` shows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Shown {
-    /// Every diagnostic.
-    All,
-    /// `--quiet`: only errors.
-    ErrorsOnly,
-}
-
-impl Shown {
-    /// `--quiet` shows errors only.
-    #[must_use]
-    pub const fn of(quiet: bool) -> Self {
-        if quiet { Self::ErrorsOnly } else { Self::All }
+/// The lowest severity `fy lint` reports: errors only under `--quiet`.
+#[must_use]
+pub const fn min_severity(quiet: bool) -> Severity {
+    if quiet {
+        Severity::Error
+    } else {
+        Severity::Hint
     }
 }
 
@@ -100,47 +86,17 @@ pub enum Verdict {
     Fail,
 }
 
-/// The diagnostics to print for one file and what they mean for the exit code.
-#[derive(Debug)]
-pub struct Filtered {
-    /// What is shown, after `--quiet` and the cap.
-    pub diagnostics: Vec<Diagnostic>,
-    /// Decided before the cap.
-    pub verdict: Verdict,
-}
-
-/// What `fy lint` shows of one file's diagnostics, shared by the single-file and batch paths.
-#[derive(Debug, Clone, Copy)]
-pub struct ReportFilter {
-    /// Which diagnostics are shown.
-    pub shown: Shown,
-    /// `--max-diagnostics`: the most diagnostics shown per file.
-    pub max_diagnostics: Option<MaxDiagnostics>,
-}
-
-impl ReportFilter {
-    /// Applies `--quiet`, then reports whether an error is left, then applies the cap.
+impl Verdict {
+    /// The verdict of the diagnostics of one file.
     ///
-    /// The exit code follows the errors that remain after `--quiet` but before the cap, so
-    /// omitting diagnostics from the output never turns a failing run into a passing one. The
-    /// cap summary carries the highest omitted severity, so a quiet run never shows a non-error
-    /// line.
+    /// The summary of the diagnostics over the cap carries the highest omitted severity, so
+    /// capping the output never turns a failing run into a passing one.
     #[must_use]
-    pub fn apply(self, mut diagnostics: Vec<Diagnostic>) -> Filtered {
-        if self.shown == Shown::ErrorsOnly {
-            diagnostics.retain(|d| d.severity == Severity::Error);
-        }
-        let verdict = if diagnostics.iter().any(|d| d.severity == Severity::Error) {
-            Verdict::Fail
+    pub fn of(diagnostics: &[Diagnostic]) -> Self {
+        if diagnostics.iter().any(|d| d.severity == Severity::Error) {
+            Self::Fail
         } else {
-            Verdict::Pass
-        };
-        if let Some(max) = self.max_diagnostics {
-            max.truncate(&mut diagnostics);
-        }
-        Filtered {
-            diagnostics,
-            verdict,
+            Self::Pass
         }
     }
 }
@@ -230,8 +186,11 @@ impl LintCommand {
     ///
     /// Returns error if an explicit `--config` path cannot be read or parsed.
     pub fn build(config: CommonConfig, args: LintArgs, origin: &InputOrigin) -> Result<Self> {
-        let file = Self::load_config_file(args.config, origin, config.output.is_verbose())?;
-        let max_diagnostics = args.max_diagnostics.or(file.max_diagnostics);
+        let file = load_config_file(args.config, origin, config.output.is_verbose())?;
+        let max_diagnostics = args
+            .max_diagnostics
+            .or(file.max_diagnostics)
+            .unwrap_or_default();
         let max_input_bytes = args
             .max_input_bytes
             .or(file.max_input_bytes)
@@ -239,6 +198,11 @@ impl LintCommand {
         let explicit_scan_ahead = args.max_scan_ahead.or(file.max_scan_ahead);
         let scan_ahead = ScanAheadPolicy::from(explicit_scan_ahead);
         let max_scan_ahead = scan_ahead.full_limit();
+        let schema_file = args
+            .schema
+            .map(SchemaFile::new)
+            .or_else(|| file.schema.clone());
+        let schema = schema_file.as_ref().map(SchemaFile::load).transpose()?;
         let (file_lint_config, file_filter) = split_config(file);
         let lint_config = ConfigFile::merge_cli_overrides(
             file_lint_config,
@@ -248,63 +212,23 @@ impl LintCommand {
                 .map(|choice| choice == DuplicateKeys::Allow),
         )
         .with_parse_limits(args.limits.parse_limits(max_scan_ahead))
-        .with_max_input_bytes(max_input_bytes);
+        .with_max_input_bytes(max_input_bytes)
+        .with_max_diagnostics(max_diagnostics)
+        .with_max_nodes(args.max_lint_nodes.unwrap_or_default())
+        .with_min_severity(min_severity(config.output.is_quiet()));
+        let lint_config = match schema {
+            Some(schema) => lint_config.with_schema(Arc::new(schema)),
+            None => lint_config,
+        };
         Ok(Self {
             config,
             lint_config,
             file_filter,
             scan_ahead,
+            schema_file,
             output: OutputWriter::new(args.output),
-            max_diagnostics,
             format: args.format,
         })
-    }
-
-    /// Load the config file (explicit path, auto-discovered, or default).
-    fn load_config_file(
-        source: ConfigSource,
-        origin: &InputOrigin,
-        verbose: bool,
-    ) -> Result<ConfigFile> {
-        match source {
-            ConfigSource::Disabled => Ok(ConfigFile::default()),
-            ConfigSource::Explicit(path) => Self::load_config_path(&path),
-            ConfigSource::Discover => {
-                // Discovery starts from CWD (matches yamllint behavior)
-                let start_dir = std::env::current_dir().unwrap_or_else(|_| {
-                    origin
-                        .path()
-                        .and_then(|p| p.parent().map(Path::to_owned))
-                        .unwrap_or_else(|| PathBuf::from("."))
-                });
-                let Some(discovered) = ConfigFile::discover(&start_dir) else {
-                    return Ok(ConfigFile::default());
-                };
-                tracing::debug!("discovered config file: {}", DisplayPath::new(&discovered));
-                if verbose {
-                    error::stderr_line(format_args!(
-                        "using config file: {}",
-                        DisplayPath::new(&discovered)
-                    ));
-                }
-                let (file, refused) =
-                    Self::load_config_path(&discovered)?.restrict_to_default_limits();
-                for key in refused {
-                    error::stderr_line(format_args!(
-                        "warning: ignoring '{}' in discovered config file '{}': only --config or --{} can raise it above the default",
-                        key.as_str(),
-                        DisplayPath::new(&discovered),
-                        key.as_str(),
-                    ));
-                }
-                Ok(file)
-            }
-        }
-    }
-
-    fn load_config_path(path: &Path) -> Result<ConfigFile> {
-        ConfigFile::load(path)
-            .with_context(|| format!("failed to load config file '{}'", DisplayPath::new(path)))
     }
 
     /// Returns whether the config file's `ignore` drops the file at `path`.
@@ -398,19 +322,11 @@ impl LintCommand {
             Err(err) => return self.report_lint_failure(input, err),
         };
 
-        let Filtered {
-            diagnostics: filtered_diagnostics,
-            verdict,
-        } = ReportFilter {
-            shown: Shown::of(self.config.output.is_quiet()),
-            max_diagnostics: self.max_diagnostics,
-        }
-        .apply(diagnostics);
-        let has_errors = verdict == Verdict::Fail;
+        let has_errors = Verdict::of(&diagnostics) == Verdict::Fail;
 
         let source_context = source.context();
         let findings = Findings::FromSource {
-            diagnostics: &filtered_diagnostics,
+            diagnostics: &diagnostics,
             source: &source_context,
         };
         match self.format.output() {
@@ -429,7 +345,7 @@ impl LintCommand {
                 };
                 self.output.write_report(&format.render(&[FileReport {
                     source: &report_source,
-                    diagnostics: &filtered_diagnostics,
+                    diagnostics: &diagnostics,
                 }]))?;
             }
         }
@@ -460,6 +376,7 @@ mod tests {
     use crate::io::input::InputOrigin;
     use fast_yaml_cli::color::ColorMode;
     use std::io::Write;
+    use std::path::PathBuf;
 
     fn create_test_config(verbosity: Verbosity, color: ColorMode) -> CommonConfig {
         CommonConfig::new().with_output(
@@ -492,6 +409,8 @@ mod tests {
                 format,
                 allow_duplicate_keys,
                 max_diagnostics: None,
+                max_lint_nodes: None,
+                schema: None,
                 max_input_bytes: None,
                 max_scan_ahead: None,
                 limits: ParseLimitArgs::default(),
@@ -531,6 +450,8 @@ mod tests {
                 format: LintFormat::Text,
                 allow_duplicate_keys: None,
                 max_diagnostics: None,
+                max_lint_nodes: None,
+                schema: None,
                 max_input_bytes: flag.map(|n| MaxInputBytes::new(n).unwrap()),
                 max_scan_ahead: None,
                 limits: ParseLimitArgs::default(),
@@ -684,6 +605,8 @@ mod tests {
                 format: LintFormat::Text,
                 allow_duplicate_keys: None,
                 max_diagnostics: None,
+                max_lint_nodes: None,
+                schema: None,
                 max_input_bytes: None,
                 max_scan_ahead: None,
                 limits: ParseLimitArgs::default(),
@@ -708,6 +631,8 @@ mod tests {
                 format: LintFormat::Text,
                 allow_duplicate_keys: None,
                 max_diagnostics: None,
+                max_lint_nodes: None,
+                schema: None,
                 max_input_bytes: None,
                 max_scan_ahead: None,
                 limits: ParseLimitArgs::default(),
@@ -733,6 +658,8 @@ mod tests {
                 format: LintFormat::Text,
                 allow_duplicate_keys: None,
                 max_diagnostics: None,
+                max_lint_nodes: None,
+                schema: None,
                 max_input_bytes: None,
                 max_scan_ahead: None,
                 limits: ParseLimitArgs::default(),
@@ -764,6 +691,8 @@ mod tests {
                 format: LintFormat::Json,
                 allow_duplicate_keys: None,
                 max_diagnostics: None,
+                max_lint_nodes: None,
+                schema: None,
                 max_input_bytes: None,
                 max_scan_ahead: None,
                 limits: ParseLimitArgs::default(),
@@ -791,6 +720,8 @@ mod tests {
                 format: LintFormat::Text,
                 allow_duplicate_keys: None,
                 max_diagnostics: None,
+                max_lint_nodes: None,
+                schema: None,
                 max_input_bytes: None,
                 max_scan_ahead: None,
                 limits: ParseLimitArgs::default(),
@@ -820,6 +751,8 @@ mod tests {
                 format: LintFormat::Text,
                 allow_duplicate_keys: None,
                 max_diagnostics: None,
+                max_lint_nodes: None,
+                schema: None,
                 max_input_bytes: None,
                 max_scan_ahead: None,
                 limits: ParseLimitArgs::default(),

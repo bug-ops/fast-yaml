@@ -21,7 +21,7 @@ Developers and CI pipelines need to validate, format, lint and convert YAML quic
 
 | Audience | What they get |
 |----------|---------------|
-| CI / shell users | `fy parse`, `fy format`, `fy lint`, `fy convert` with stable exit codes and machine-readable output (JSON, GitHub annotations, SARIF, parsable) |
+| CI / shell users | `fy parse`, `fy format`, `fy lint`, `fy convert`, `fy lsp` with stable exit codes and machine-readable output (JSON, GitHub annotations, SARIF, parsable) |
 | Rust library users | `fast-yaml-core` (parse, `Value`, emit, limits), `fast-yaml-linter`, `fast-yaml-parallel` |
 | Python / Node.js users | native bindings with the same parser, limits and linter, plus batch file processing |
 
@@ -65,7 +65,7 @@ graph TD
 | Layer | Responsibility |
 |-------|----------------|
 | `fast-yaml-core` | `NormalizedInput` (BOM-free text plus offset map), bounded scanner, events API (saphyr types are hidden), resolved `Value`, YAML 1.2 core-schema scalar resolution, merge keys, `ParseLimits` (depth, alias, tag, scan-ahead, documents), emitter and streaming comment-aware formatter |
-| `fast-yaml-linter` | rule engine (25 rules) over one guarded loader pass, config and presets (yamllint-compatible subset, `extends`, `ignore-from-file`), inline directives, text/json/github/sarif/parsable formatters |
+| `fast-yaml-linter` | rule engine (25 rules and the opt-in `schema` rule) over one guarded loader pass, config and presets (yamllint-compatible subset, `extends`, `ignore-from-file`), inline directives, text/json/github/sarif/parsable formatters |
 | `fast-yaml-parallel` | document-level parallel parse via a chunker, file-level batch processing, bounded file reads, one shared rayon pool, scan-ahead scaling with a retry lane, ordered results, atomic writes (`write_atomic`, `AtomicFile`) |
 | `fast-yaml-cli` (`fy`) | argument parsing, file discovery, stdin/stdout, exit codes, output channels |
 | `python/`, `nodejs/` | FFI adapters; PyYAML-style and js-yaml-style APIs on top of the same core |
@@ -88,6 +88,11 @@ Toolchain: Rust edition 2024, MSRV 1.99, workspace version 0.8.0, license MIT OR
 | 008 | [[008-nodejs-api/spec\|Node.js API]] | `fastyaml-rs` package | - |
 | 009 | [[009-limits-security/spec\|Limits and security]] | resource limits, input hardening, file safety | - |
 | 010 | [[010-ci-tooling/spec\|CI tooling]] | mise toolchain, tasks, lockfiles, CI job wiring | [[010-ci-tooling/plan\|plan]] |
+| 011 | [[011-saphyr-parser-0-3-migration/spec\|saphyr-parser 0.3 migration]] | parser dependency upgrade | [[011-saphyr-parser-0-3-migration/plan\|plan]] |
+| 012 | [[012-comment-preservation/spec\|Comment preservation and format style]] | comments, blank lines, quote style, `format-ignore` | - |
+| 013 | [[013-lint-autofix/spec\|Lint autofix]] | `fy lint --fix` / `--diff` | - |
+| 014 | [[014-schema-validation/spec\|Schema validation]] | JSON Schema rule | - |
+| 015 | [[015-language-server/spec\|Language server]] | `fy lsp` | - |
 
 Reading order for a newcomer: 001, 009, 002, 003, 004, 005, 006, then the bindings.
 

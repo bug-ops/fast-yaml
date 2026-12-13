@@ -431,13 +431,32 @@ class TestMappingDump:
         out = fast_yaml.safe_dump_all([UserDict(a=1), UserDict(b=2)])
         assert list(fast_yaml.safe_load_all(out)) == [{"a": 1}, {"b": 2}]
 
-    def test_cyclic_mapping_raises(self):
+    def test_cyclic_mapping_is_written_with_an_alias(self):
         from collections import UserDict
 
         cyc: UserDict[str, object] = UserDict()
         cyc["self"] = cyc
-        with pytest.raises(ValueError):
-            fast_yaml.safe_dump(cyc)
+        assert fast_yaml.safe_dump(cyc) == "&anchor1\nself: *anchor1\n"
+
+    def test_cycle_after_a_consumed_generator_keeps_its_items(self):
+        cyc: list[object] = []
+        cyc.append(cyc)
+        out = fast_yaml.safe_dump([(n for n in range(3)), cyc], default_flow_style=True)
+        assert out == "[[0, 1, 2], &anchor1 [*anchor1]]\n"
+
+    def test_depth_error_after_a_shared_iterator_is_not_turned_into_missing_items(self):
+        class Shared:
+            def __init__(self, items):
+                self.items = items
+
+            def __iter__(self):
+                return self.items
+
+        deep: list[object] = []
+        for _ in range(600):
+            deep = [deep]
+        with pytest.raises(ValueError, match="nesting depth"):
+            fast_yaml.safe_dump({"rows": Shared(iter([1, 2, deep]))})
 
     def test_non_string_keys(self):
         from collections import UserDict

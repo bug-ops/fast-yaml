@@ -3,7 +3,7 @@
 use std::fmt;
 
 use crate::config::{CustomRuleCode, RuleName};
-use crate::{Diagnostic, DiagnosticCode, Finding, LintConfig, LintContext, Severity};
+use crate::{Diagnostic, DiagnosticSink, LintConfig, LintContext, Severity};
 use fast_yaml_core::{OneBased, Value};
 
 mod braces;
@@ -30,6 +30,8 @@ mod new_lines;
 pub(crate) mod node_roles;
 mod octal_values;
 mod quoted_strings;
+#[cfg(feature = "schema")]
+pub(crate) mod schema;
 mod set_values;
 mod spacing;
 mod token_stream;
@@ -168,7 +170,7 @@ impl fmt::Display for RuleId<'_> {
 /// # Examples
 ///
 /// ```
-/// use fast_yaml_linter::{Finding, LintConfig, LintContext, Severity};
+/// use fast_yaml_linter::{DiagnosticSink, LintConfig, LintContext, Severity};
 /// use fast_yaml_linter::config::CustomRuleCode;
 /// use fast_yaml_linter::rules::{LintRule, Rule, RuleId, SourceRule};
 ///
@@ -185,9 +187,7 @@ impl fmt::Display for RuleId<'_> {
 /// }
 ///
 /// impl SourceRule for ExampleRule {
-///     fn check(&self, context: &LintContext, config: &LintConfig) -> Vec<Finding> {
-///         Vec::new()
-///     }
+///     fn check_into(&self, _: &LintContext, _: &LintConfig, _: &mut DiagnosticSink<'_>) {}
 /// }
 ///
 /// let code = CustomRuleCode::new("example-rule").unwrap();
@@ -233,16 +233,20 @@ pub trait LintRule: Send + Sync {
 /// assert_eq!(diagnostics[0].code.as_str(), "duplicate-key");
 /// ```
 pub trait SourceRule: LintRule {
-    /// Checks the source and returns the findings, empty if there are none.
+    /// Checks the source and pushes each finding into `sink` as soon as it is found.
     ///
     /// `context` gives access to the source, comments and scan products; `config` holds the
     /// linter settings. The linter gives each finding the code and the configured severity of
     /// this rule, so the rule does not read its own severity setting.
-    fn check(&self, context: &LintContext, config: &LintConfig) -> Vec<Finding>;
+    fn check_into(&self, context: &LintContext, config: &LintConfig, sink: &mut DiagnosticSink<'_>);
 
-    /// Runs [`check`](Self::check) and turns the findings into diagnostics as the linter does.
+    /// Runs [`check_into`](Self::check_into) and turns the findings into diagnostics as the
+    /// linter does, without a cap.
     fn diagnose(&self, context: &LintContext, config: &LintConfig) -> Vec<Diagnostic> {
-        stamp(self, config, self.check(context, config))
+        let mut sink = DiagnosticSink::unbounded();
+        sink.begin(self, config, 0);
+        self.check_into(context, config, &mut sink);
+        sink.finish().0
     }
 }
 
@@ -277,7 +281,9 @@ pub struct LintDocument<'a> {
 ///
 /// ```
 /// use fast_yaml_core::Value;
-/// use fast_yaml_linter::{Finding, LintConfig, LintContext, Linter, Location, Severity, Span};
+/// use fast_yaml_linter::{
+///     DiagnosticSink, Finding, LintConfig, LintContext, Linter, Location, Severity, Span,
+/// };
 /// use fast_yaml_linter::config::CustomRuleCode;
 /// use fast_yaml_linter::rules::{DocumentRule, LintDocument, LintRule, Rule, RuleId};
 ///
@@ -293,14 +299,15 @@ pub struct LintDocument<'a> {
 /// }
 ///
 /// impl DocumentRule for NoNull {
-///     fn check(
+///     fn check_into(
 ///         &self,
 ///         context: &LintContext,
 ///         document: LintDocument<'_>,
 ///         _config: &LintConfig,
-///     ) -> Vec<Finding> {
+///         sink: &mut DiagnosticSink<'_>,
+///     ) {
 ///         if *document.value != Value::Null {
-///             return Vec::new();
+///             return;
 ///         }
 ///         let source = context.source_context();
 ///         let offset = source.get_line_offset(document.first_line);
@@ -308,7 +315,7 @@ pub struct LintDocument<'a> {
 ///             source.offset_to_location(offset),
 ///             source.offset_to_location(offset + 1),
 ///         );
-///         vec![Finding::new("null document", span)]
+///         sink.push(Finding::new("null document", span));
 ///     }
 /// }
 ///
@@ -320,46 +327,30 @@ pub struct LintDocument<'a> {
 /// assert_eq!(found[0].span.start.line().get(), 3);
 /// ```
 pub trait DocumentRule: LintRule {
-    /// Checks one document and returns the findings, empty if there are none.
+    /// Checks one document and pushes each finding into `sink` as soon as it is found.
     ///
     /// The linter gives each finding the code and the configured severity of this rule.
-    fn check(
+    fn check_into(
         &self,
         context: &LintContext,
         document: LintDocument<'_>,
         config: &LintConfig,
-    ) -> Vec<Finding>;
+        sink: &mut DiagnosticSink<'_>,
+    );
 
-    /// Runs [`check`](Self::check) and turns the findings into diagnostics as the linter does.
+    /// Runs [`check_into`](Self::check_into) and turns the findings into diagnostics as the
+    /// linter does, without a cap.
     fn diagnose(
         &self,
         context: &LintContext,
         document: LintDocument<'_>,
         config: &LintConfig,
     ) -> Vec<Diagnostic> {
-        stamp(self, config, self.check(context, document, config))
+        let mut sink = DiagnosticSink::unbounded();
+        sink.begin(self, config, 0);
+        self.check_into(context, document, config, &mut sink);
+        sink.finish().0
     }
-}
-
-/// Gives `findings` the code of `rule` and the severity configured for it.
-///
-/// This is the one place a diagnostic gets its code and severity, so a rule can neither report
-/// under another code nor ignore a configured severity.
-pub(crate) fn stamp<R: LintRule + ?Sized>(
-    rule: &R,
-    config: &LintConfig,
-    findings: Vec<Finding>,
-) -> Vec<Diagnostic> {
-    if findings.is_empty() {
-        return Vec::new();
-    }
-    let id = rule.id();
-    let severity = config.severity_for(id, rule.default_severity());
-    let code = DiagnosticCode::from(id);
-    findings
-        .into_iter()
-        .map(|finding| finding.into_diagnostic(code.clone(), severity))
-        .collect()
 }
 
 /// A registered rule, by the input it reads.
@@ -457,6 +448,14 @@ impl RuleRegistry {
     pub fn with_default_rules() -> Self {
         Self {
             rules: crate::config::default_rules(),
+        }
+    }
+
+    /// Appends the `schema` rule, which is not a built-in.
+    #[cfg(feature = "schema")]
+    pub(crate) fn append_schema_rule(&mut self) {
+        if let Ok(rule) = schema::SchemaRule::new() {
+            self.rules.push(Rule::Source(Box::new(rule)));
         }
     }
 

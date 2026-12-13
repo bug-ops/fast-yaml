@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Breaking Changes
 
+- CLI/Parallel/Bindings: formatting keeps comments and collapses blank-line runs to one by default; the `reject` comment policy is removed (#764) (#768)
+- CLI: `fy format` reads the `format:` section of `.fast-yaml.yaml`, so a broken discovered config fails it (#768)
+- Linter/Bindings: at most 10000 diagnostics are reported by default, and input over the lint budget is rejected (#804) (#805)
+- Linter: `SourceRule` and `DocumentRule` implement `check_into` with a `DiagnosticSink`, `MaxDiagnostics::truncate` is removed and `Suggestion` gains `applicability` (#804) (#765)
+- Python: Python 3.10 is no longer supported (#789)
+- Python: loaders return `YamlValue` instead of `Any`, and lint rule configuration is typed (#785) (#786)
+- Python/Node.js: cyclic data is dumped with anchors and aliases instead of raising, and depth messages changed (#374) (#792) (#831)
+- Python: `safe_dump` raises `ValueError` for set members that are equal as YAML values (#822)
 - Linter: `Linter::new`, `with_all_rules` and `with_all_rules_and_config` are removed, `Linter::default()` loads the built-in rules and `Linter::empty` is added (#782) (#829)
 - Linter: `TextFormatter::with_context` takes `Excerpts`, and the field `show_context` is renamed to `excerpts` (#794) (#829)
 - CLI (library): `error::format_error` takes `ColorMode` instead of `bool` (#794) (#829)
@@ -25,12 +33,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- CLI: `fy lint --fix` and `--diff` for mechanical rules (#765)
+- CLI: `fy lint --schema` and the `schema` rule validate documents against local JSON Schemas (#766)
+- CLI: `fy lsp` language server (#767)
+- CLI: `fy lint --max-lint-nodes` (#805)
+- Python/Node.js: `max_diagnostics` / `maxDiagnostics` lint option (#804)
+- Core/CLI: quote style, blank-line retention, `# fy: format-ignore` and a `format:` config section (#768)
+- Python/Node.js: `base_dir` / `baseDir` confines in-place formatting to a directory (#826)
+- Python: free-threaded CPython 3.14t wheels and CI leg (#771)
 - Linter: `Linter::empty` for a linter with no rules (#782) (#829)
 - Parallel: `SymlinkPolicy`, `SymlinkRefused` and `InPlaceTarget::with_symlinks` (#812) (#829)
 - CLI: library modules `color` (#794) and `convert` with `JsonToYamlError` (#818) (#829)
 
 ### Changed
 
+- CI: test Node.js 26 and Python 3.11 (#789)
+- Core/Bindings: both bindings share one dump walker (#792)
 - Workspace: `#[allow]` is replaced by `#[expect]` and `clippy::allow_attributes` is enforced (#783) (#829)
 - Python: `safe_dump*` / `dump*` stubs return `str` without a stream; strict mypy and extended ruff rules block CI (#788) (#829)
 - CI: mise tool pins are updated (#773) (#829)
@@ -46,6 +64,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Parallel: a block scalar followed by `---` after a lone CR is handled like sequential parsing (#821)
 - Linter: `octal-values` checks parsed plain scalars, ignoring block and quoted text and covering flow and explicit keys (#775) (#829)
 - CLI: `fy parse` fails when its report cannot be written (#784), and `--stats` covers all documents (#759) and complex keys (#760) (#829)
 - CLI: builds with `--no-default-features` again (#776) (#829)
@@ -61,6 +80,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- Linter: lint memory use is bounded for large and diagnostic-heavy input (#804) (#805)
 - CLI: a discovered config can only lower input limits (#806) (#829)
 - Node.js: the loader resolves only bundled native binaries (#802), and the package publishes only release binaries, with local publishes rejecting test builds (#814) (#829)
 - Node.js: `safeDumpAll` checks the document count before converting (#813) (#829)

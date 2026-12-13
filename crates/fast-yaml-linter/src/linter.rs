@@ -3,15 +3,21 @@
 use std::collections::HashMap;
 use std::num::NonZeroUsize;
 use std::path::Path;
+#[cfg(feature = "schema")]
+use std::sync::Arc;
 
+#[cfg(feature = "schema")]
+use crate::Schema;
 use crate::config::{
-    CanonicalPath, CustomRuleCode, IndentSize, IndentSpaces, NoOptions, RuleName, RuleSettings,
-    RulesConfig,
+    CanonicalPath, CustomRuleCode, IndentSize, IndentSpaces, MaxDiagnostics, MaxLintNodes,
+    NoOptions, RuleName, RuleSettings, RulesConfig,
 };
 use crate::directives::Directives;
-use crate::rules::{DuplicateRule, LintDocument, MarkerPresence, Rule, RuleId};
+use crate::rules::{DuplicateRule, LintDirectiveRule, LintDocument, MarkerPresence, Rule, RuleId};
 use crate::scan::{ScanCollector, ScanNeeds, lint_load_options};
-use crate::{Diagnostic, DiagnosticCode, LintContext, LintSource, Severity, rules::RuleRegistry};
+use crate::sink::{DiagnosticSink, Totals};
+use crate::units::UnitBudget;
+use crate::{Diagnostic, LintContext, LintSource, Severity, rules::RuleRegistry};
 use fast_yaml_core::limits::{InputTooLarge, MaxInputBytes, ParseLimits, StreamBudget};
 use fast_yaml_core::{OneBased, Parser};
 
@@ -29,7 +35,7 @@ use fast_yaml_core::{OneBased, Parser};
 /// assert_eq!(config.rules.line_length.options.max.map(|max| max.get()), Some(80));
 /// assert_eq!(config.rules.indentation.options.indent_size().get(), 2);
 /// ```
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct LintConfig {
     /// Settings of the built-in rules.
     pub rules: RulesConfig,
@@ -39,6 +45,33 @@ pub struct LintConfig {
     pub parse_limits: ParseLimits,
     /// Largest source accepted for linting; bounds work on oversized input, not memory.
     pub max_input_bytes: MaxInputBytes,
+    /// Most diagnostics returned per source; the rest are counted in one `diagnostic-limit`
+    /// summary. Bounds the memory held for diagnostics.
+    pub max_diagnostics: MaxDiagnostics,
+    /// Diagnostics below this severity are neither returned nor counted in the
+    /// `diagnostic-limit` summary.
+    pub min_severity: Severity,
+    /// Most lint units a source may need; bounds the memory one lint holds.
+    pub max_nodes: MaxLintNodes,
+    /// The JSON Schema the documents are validated against by the `schema` rule.
+    #[cfg(feature = "schema")]
+    pub schema: Option<Arc<Schema>>,
+}
+
+impl Default for LintConfig {
+    fn default() -> Self {
+        Self {
+            rules: RulesConfig::default(),
+            custom_rules: HashMap::new(),
+            parse_limits: ParseLimits::default(),
+            max_input_bytes: MaxInputBytes::default(),
+            max_diagnostics: MaxDiagnostics::DEFAULT,
+            min_severity: Severity::Hint,
+            max_nodes: MaxLintNodes::DEFAULT,
+            #[cfg(feature = "schema")]
+            schema: None,
+        }
+    }
 }
 
 impl LintConfig {
@@ -180,6 +213,80 @@ impl LintConfig {
     #[must_use]
     pub const fn with_max_input_bytes(mut self, max: MaxInputBytes) -> Self {
         self.max_input_bytes = max;
+        self
+    }
+
+    /// Sets how many diagnostics are returned per source, 10 000 by default.
+    ///
+    /// The first ones by position are kept and one `diagnostic-limit` summary counts the rest.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use fast_yaml_linter::config::MaxDiagnostics;
+    /// use fast_yaml_linter::{LintConfig, Linter};
+    ///
+    /// let max: MaxDiagnostics = "1".parse().unwrap();
+    /// let linter = Linter::with_config(LintConfig::new().with_max_diagnostics(max));
+    /// let found = linter.lint("a: 1 \nb: 2 \n").unwrap();
+    /// assert_eq!(found.len(), 2);
+    /// assert_eq!(found[1].code.as_str(), "diagnostic-limit");
+    /// ```
+    #[must_use]
+    pub const fn with_max_diagnostics(mut self, max: MaxDiagnostics) -> Self {
+        self.max_diagnostics = max;
+        self
+    }
+
+    /// Sets the most lint units a source may need; a source over it fails with
+    /// [`LintError::TooManyNodes`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use fast_yaml_linter::config::MaxLintNodes;
+    /// use fast_yaml_linter::{LintConfig, LintError, Linter};
+    ///
+    /// let max: MaxLintNodes = "10".parse().unwrap();
+    /// let linter = Linter::with_config(LintConfig::new().with_max_nodes(max));
+    /// let error = linter.lint(&"- 1\n".repeat(100)).unwrap_err();
+    /// assert!(matches!(error, LintError::TooManyNodes { .. }));
+    /// ```
+    #[must_use]
+    pub const fn with_max_nodes(mut self, max: MaxLintNodes) -> Self {
+        self.max_nodes = max;
+        self
+    }
+
+    /// Sets the schema the documents are validated against. It is shared, so one compiled
+    /// schema serves every file of a run.
+    ///
+    /// # Examples
+    ///
+    /// See [`Schema::load`].
+    #[cfg(feature = "schema")]
+    #[must_use]
+    pub fn with_schema(mut self, schema: Arc<Schema>) -> Self {
+        self.schema = Some(schema);
+        self
+    }
+
+    /// Sets the lowest severity that is reported; [`Severity::Hint`] by default.
+    ///
+    /// Lower ones are dropped before the cap of [`with_max_diagnostics`](Self::with_max_diagnostics)
+    /// applies, so they never crowd out the ones asked for.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use fast_yaml_linter::{LintConfig, Linter, Severity};
+    ///
+    /// let config = LintConfig::new().with_min_severity(Severity::Error);
+    /// assert!(Linter::with_config(config).lint("a: 1 \n").unwrap().is_empty());
+    /// ```
+    #[must_use]
+    pub const fn with_min_severity(mut self, severity: Severity) -> Self {
+        self.min_severity = severity;
         self
     }
 
@@ -360,8 +467,20 @@ impl Linter {
     pub fn with_config(config: LintConfig) -> Self {
         Self {
             config,
-            registry: RuleRegistry::with_default_rules(),
+            registry: Self::default_registry(),
         }
+    }
+
+    /// The built-in rules and those of the enabled cargo features.
+    fn default_registry() -> RuleRegistry {
+        #[cfg_attr(
+            not(feature = "schema"),
+            expect(unused_mut, reason = "only the `schema` rule is appended")
+        )]
+        let mut registry = RuleRegistry::with_default_rules();
+        #[cfg(feature = "schema")]
+        registry.append_schema_rule();
+        registry
     }
 
     /// Creates a linter with no rules; only those added with [`Linter::add_rule`] run.
@@ -509,7 +628,7 @@ impl Linter {
     /// let diagnostics = Linter::default().lint_source(&source).unwrap();
     /// ```
     pub fn lint_source(&self, input: &LintSource<'_>) -> Result<Vec<Diagnostic>, LintError> {
-        self.run(input, None)
+        self.run(input, None).map(|(diagnostics, _)| diagnostics)
     }
 
     /// Lints source text that is already validated, as the file at `path`.
@@ -525,16 +644,29 @@ impl Linter {
         path: &CanonicalPath,
     ) -> Result<Vec<Diagnostic>, LintError> {
         self.run(input, Some(path))
+            .map(|(diagnostics, _)| diagnostics)
     }
 
     fn run(
         &self,
         input: &LintSource<'_>,
         path: Option<&CanonicalPath>,
-    ) -> Result<Vec<Diagnostic>, LintError> {
+    ) -> Result<(Vec<Diagnostic>, Totals), LintError> {
+        let sink = DiagnosticSink::new(self.config.max_diagnostics.get(), self.config.min_severity);
+        self.run_into(input, path, sink)
+    }
+
+    /// [`Linter::run`], collecting into `sink`.
+    pub(crate) fn run_into(
+        &self,
+        input: &LintSource<'_>,
+        path: Option<&CanonicalPath>,
+        sink: DiagnosticSink<'static>,
+    ) -> Result<(Vec<Diagnostic>, Totals), LintError> {
         self.config.max_input_bytes.check(input.original_len())?;
         let normalized = input.normalized();
         let source = normalized.as_str();
+        let mut units = UnitBudget::new(source, self.config.max_nodes)?;
         let context = LintContext::new(source).with_parse_limits(self.config.parse_limits);
         let active: Vec<&Rule> = self
             .registry
@@ -546,9 +678,24 @@ impl Linter {
             RuleId::BuiltIn(name) => Some(name),
             RuleId::Custom(_) => None,
         }));
-        let mut collector = ScanCollector::new(normalized, source, context.source_context(), needs);
+        let wants_documents = active.iter().any(|rule| matches!(rule, Rule::Document(_)));
+        // The loader builds every value before the collector can refuse the source, so a source
+        // that might not fit is counted first
+        if wants_documents && MaxLintNodes::units_upper(source.len()) > self.config.max_nodes.get()
+        {
+            let mut events = 0usize;
+            Parser::validate_normalized_observed(
+                normalized,
+                &StreamBudget::new(self.config.parse_limits),
+                lint_load_options(),
+                |_| events = events.saturating_add(1),
+            )?;
+            units.check_events(events)?;
+        }
+        let mut collector = ScanCollector::new(normalized, source, context.source_context(), needs)
+            .with_event_budget(units.remaining());
         let budget = StreamBudget::new(self.config.parse_limits);
-        let docs = if active.iter().any(|rule| matches!(rule, Rule::Document(_))) {
+        let docs = if wants_documents {
             Some(Parser::parse_normalized_observed(
                 normalized,
                 &budget,
@@ -564,9 +711,24 @@ impl Linter {
             )?;
             None
         };
+        units.charge_events(collector.events())?;
         let scan = collector.finish();
+        units.charge_comments(scan.comments.len())?;
         let context = context.with_scan(scan);
-        let directives = Directives::from_context(&context, &self.config, &self.registry);
+
+        // The binding shortens the lifetime, so that the directives below can be borrowed
+        let mut sink = sink;
+        // Directive warnings sort after the rules at the same position
+        sink.begin(&LintDirectiveRule, &self.config, usize::MAX);
+        let report_directives =
+            path.is_none_or(|path| !self.config.rules.is_ignored(RuleName::LintDirective, path));
+        let directives =
+            Directives::from_context(&context, &self.config, &self.registry, |finding| {
+                if report_directives {
+                    sink.push(finding);
+                }
+            });
+        sink.set_directives(&directives);
         let rules = if directives.disables_file() {
             Vec::new()
         } else {
@@ -574,44 +736,31 @@ impl Linter {
         };
 
         // The rules that read the documents run first, so the documents (the bulk of the heap)
-        // are freed before the other rules allocate; results are merged in registry order.
-        let mut by_document: Vec<Option<Vec<Diagnostic>>> = rules.iter().map(|_| None).collect();
-        for (slot, rule) in by_document.iter_mut().zip(&rules) {
+        // are freed before the other rules allocate; the sink orders by registry position.
+        for (order, rule) in rules.iter().enumerate() {
             let Rule::Document(rule) = rule else {
                 continue;
             };
-            let mut found = Vec::new();
+            sink.begin(&**rule, &self.config, order);
             for (idx, value) in docs.iter().flatten().enumerate() {
                 let first_line = context
                     .documents()
                     .get(idx)
                     .map_or(OneBased::FIRST, |d| d.first_line);
                 let document = LintDocument { value, first_line };
-                found.extend(rule.diagnose(&context, document, &self.config));
+                rule.check_into(&context, document, &self.config, &mut sink);
             }
-            *slot = Some(found);
         }
         drop(docs);
 
-        let mut diagnostics = Vec::new();
-        for (slot, rule) in by_document.iter_mut().zip(&rules) {
-            let mut found = match (slot.take(), rule) {
-                (Some(found), _) => found,
-                (None, Rule::Source(rule)) => rule.diagnose(&context, &self.config),
-                (None, Rule::Document(_)) => Vec::new(),
-            };
-            if diagnostics.is_empty() {
-                diagnostics = found;
-            } else {
-                diagnostics.append(&mut found);
+        for (order, rule) in rules.iter().enumerate() {
+            if let Rule::Source(rule) = rule {
+                sink.begin(&**rule, &self.config, order);
+                rule.check_into(&context, &self.config, &mut sink);
             }
         }
 
-        let mut diagnostics = finish(diagnostics, directives);
-        if path.is_some_and(|path| self.config.rules.is_ignored(RuleName::LintDirective, path)) {
-            diagnostics.retain(|d| d.code != DiagnosticCode::from(RuleName::LintDirective));
-        }
-        Ok(diagnostics)
+        Ok(sink.finish())
     }
 
     /// Gets the current configuration.
@@ -662,16 +811,15 @@ pub enum LintError {
     /// Failed to parse YAML.
     #[error(transparent)]
     ParseError(#[from] fast_yaml_core::ParseError),
+    /// Source needs more lint units than [`LintConfig::max_nodes`].
+    #[error("source needs more than {max} lint nodes (lines, parser events and comments)")]
+    TooManyNodes {
+        /// The budget the source exceeds.
+        max: MaxLintNodes,
+    },
     /// Source exceeds the configured input size limit.
     #[error(transparent)]
     InputTooLarge(#[from] InputTooLarge),
-}
-
-/// Applies inline directives and sorts.
-fn finish(mut diagnostics: Vec<Diagnostic>, directives: Directives) -> Vec<Diagnostic> {
-    directives.apply(&mut diagnostics);
-    diagnostics.sort_by_key(|d| d.span.start);
-    diagnostics
 }
 
 #[cfg(test)]
@@ -705,11 +853,16 @@ mod tests {
     }
 
     impl SourceRule for AlwaysFlags {
-        fn check(&self, context: &LintContext, _config: &LintConfig) -> Vec<crate::Finding> {
+        fn check_into(
+            &self,
+            context: &LintContext,
+            _config: &LintConfig,
+            sink: &mut DiagnosticSink<'_>,
+        ) {
             let span = context
                 .source_context()
                 .span_at(context.source_context().line_start(OneBased::FIRST), 1);
-            vec![crate::Finding::new("flagged", span)]
+            sink.push(crate::Finding::new("flagged", span));
         }
     }
 
@@ -726,15 +879,16 @@ mod tests {
     }
 
     impl DocumentRule for DocumentLines {
-        fn check(
+        fn check_into(
             &self,
             context: &LintContext,
             document: LintDocument<'_>,
             _config: &LintConfig,
-        ) -> Vec<crate::Finding> {
+            sink: &mut DiagnosticSink<'_>,
+        ) {
             let source_context = context.source_context();
             let span = source_context.span_at(source_context.line_start(document.first_line), 1);
-            vec![crate::Finding::new(format!("{:?}", document.value), span)]
+            sink.push(crate::Finding::new(format!("{:?}", document.value), span));
         }
     }
 
@@ -1068,7 +1222,10 @@ mod tests {
     #[test]
     fn test_linter_with_all_rules() {
         let linter = Linter::default();
-        assert_eq!(linter.registry().rules().len(), 25);
+        assert_eq!(
+            linter.registry().rules().len(),
+            25 + usize::from(cfg!(feature = "schema"))
+        );
     }
 
     #[test]
@@ -1438,5 +1595,58 @@ mod tests {
 
         let lowered = Linter::with_config(LintConfig::new().with_parse_limits(limits(8)));
         assert_matches!(lowered.lint(&source), Err(LintError::ParseError(_)));
+    }
+
+    fn budgeted(max: usize, source: &str) -> Result<Vec<Diagnostic>, LintError> {
+        let max = MaxLintNodes::new(NonZeroUsize::new(max).unwrap());
+        Linter::with_config(LintConfig::new().with_max_nodes(max)).lint(source)
+    }
+
+    /// The smallest budget `source` lints under.
+    fn units_of(source: &str) -> usize {
+        (1..=MaxLintNodes::units_upper(source.len()))
+            .find(|&max| budgeted(max, source).is_ok())
+            .unwrap()
+    }
+
+    #[test]
+    fn test_units_are_lines_events_and_two_per_comment() {
+        // stream start and end, document start and end, mapping start and end, key, value
+        assert_eq!(units_of("k: 1\n"), 1 + 8);
+        assert_eq!(units_of("k: 1\n# a\n"), 2 + 8 + 2);
+        assert_eq!(units_of("k: 1\r\n\r\n\r"), 3 + 8);
+    }
+
+    #[test]
+    fn test_units_upper_bounds_the_densest_sources() {
+        let dense = format!("[{}]", ":,".repeat(200));
+        let nested = "- ".repeat(100) + "a\n";
+        let explicit = "?\n".repeat(100);
+        let comments = "#\n".repeat(100);
+        let breaks = "\n".repeat(100);
+        for source in [&dense, &nested, &explicit, &comments, &breaks, "#", "", "a"] {
+            assert!(
+                budgeted(MaxLintNodes::units_upper(source.len()), source).is_ok(),
+                "{source:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_over_budget_is_refused_with_and_without_document_rules() {
+        let source = "- 1\n".repeat(100);
+        for linter in [Linter::default(), Linter::empty(LintConfig::default())] {
+            let max = MaxLintNodes::new(NonZeroUsize::new(150).unwrap());
+            let config = linter.config().clone().with_max_nodes(max);
+            let linter = if linter.registry().rules().is_empty() {
+                Linter::empty(config)
+            } else {
+                Linter::with_config(config)
+            };
+            assert!(matches!(
+                linter.lint(&source),
+                Err(LintError::TooManyNodes { max: refused }) if refused == max
+            ));
+        }
     }
 }

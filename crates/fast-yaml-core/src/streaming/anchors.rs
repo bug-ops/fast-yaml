@@ -29,6 +29,11 @@ fn is_valid_anchor_name(name: &str) -> bool {
         })
 }
 
+/// Name given to the anchor `id` when the source text holds none.
+pub fn generated_anchor_name(id: usize) -> String {
+    format!("anchor{id}")
+}
+
 /// Returns the first anchor name in `gap`, skipping comments, directive lines and tags.
 fn first_anchor(gap: &str) -> Option<&str> {
     let bytes = gap.as_bytes();

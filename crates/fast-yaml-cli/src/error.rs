@@ -224,6 +224,8 @@ pub enum RaiseHint {
     MaxScanAhead,
     /// `--max-documents`
     MaxDocuments,
+    /// `--max-lint-nodes`
+    MaxLintNodes,
 }
 
 impl std::fmt::Display for RaiseHint {
@@ -234,6 +236,7 @@ impl std::fmt::Display for RaiseHint {
             Self::MaxInputBytes => "raise with --max-input-bytes or the max-input-bytes config key",
             Self::MaxScanAhead => "raise with --max-scan-ahead or the max-scan-ahead config key",
             Self::MaxDocuments => "raise with --max-documents",
+            Self::MaxLintNodes => "raise with --max-lint-nodes",
         })
     }
 }
@@ -297,6 +300,7 @@ impl RaiseHint {
             return match e {
                 fast_yaml_linter::LintError::ParseError(e) => parse_error(e),
                 fast_yaml_linter::LintError::InputTooLarge(e) => input_limit(e),
+                fast_yaml_linter::LintError::TooManyNodes { .. } => Some(Self::MaxLintNodes),
                 _ => None,
             };
         }

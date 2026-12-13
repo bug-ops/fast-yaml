@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use crate::limits::{Removal, max_input_bytes, parse_limits, reject_removed_option, workers};
 use fast_yaml_core::emitter::EmitterConfig;
 use fast_yaml_parallel::{
-    BatchResult as RustBatchResult, CommentPolicy, Config as RustConfig, Error, ErrorKind,
+    BaseDir, BatchResult as RustBatchResult, CommentPolicy, Config as RustConfig, Error, ErrorKind,
     FileProcessor, HardLinkPolicy, InPlaceTarget, SymlinkPolicy,
 };
 use napi_derive::napi;
@@ -33,7 +33,7 @@ pub enum FileErrorKind {
     Format,
     /// The file holds no YAML document
     EmptyDocument,
-    /// Formatting would drop comments
+    /// A comment cannot be written back, so formatting would lose it
     Comments,
     /// Writing the file failed
     Write,
@@ -282,14 +282,16 @@ pub fn process_files(paths: Vec<String>, config: Option<BatchConfig>) -> napi::R
 pub fn format_files(
     paths: Vec<String>,
     config: Option<BatchConfig>,
+    options: Option<FormatFilesOptions>,
 ) -> napi::Result<Vec<FormatResult>> {
+    let comments = comment_policy(options.unwrap_or_default().comments.as_deref())?;
     let config = config.unwrap_or_default();
     let rust_config = config.to_rust_config()?;
     let emitter_config = config.to_emitter_config()?;
     let path_bufs: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
 
     let processor = FileProcessor::with_config(rust_config);
-    let results = processor.format_files(&path_bufs, &emitter_config, CommentPolicy::Strip);
+    let results = processor.format_files(&path_bufs, &emitter_config, comments);
 
     Ok(results
         .into_iter()
@@ -309,6 +311,15 @@ pub fn format_files(
         .collect())
 }
 
+/// Options of `formatFiles`.
+#[napi(object)]
+#[derive(Default)]
+pub struct FormatFilesOptions {
+    /// `'keep'` (default) writes comments back, `'strip'` drops them.
+    #[napi(ts_type = "'keep' | 'strip'")]
+    pub comments: Option<String>,
+}
+
 /// What `formatFilesInPlace` may overwrite. Every omitted field refuses.
 #[napi(object)]
 #[derive(Debug, Clone, Default)]
@@ -318,11 +329,16 @@ pub struct InPlaceOptions {
     #[napi(ts_type = "'refuse' | 'write'")]
     pub hard_links: Option<String>,
     /// If false (default), a path that is itself a symlink fails instead of rewriting its
-    /// target; symlinked parent directories are still followed.
+    /// target; symlinked parent directories are still followed unless `baseDir` is given.
     pub follow_symlinks: Option<bool>,
-    /// `'reject'` (default) fails a file that has comments, since formatting drops them,
-    /// `'strip'` drops them.
-    #[napi(ts_type = "'reject' | 'strip'")]
+    /// Directory the targets must stay inside. A path with `..`, outside it or behind a symlinked
+    /// directory below it fails; a followed symlink must resolve inside it. Throws unless it is
+    /// an existing directory. The checks are stat-based, so a concurrent directory swap is not
+    /// stopped.
+    pub base_dir: Option<String>,
+    /// `'keep'` (default) writes comments back and fails a file with a comment that has no
+    /// place in the output, `'strip'` drops them.
+    #[napi(ts_type = "'keep' | 'strip'")]
     pub comments: Option<String>,
 }
 
@@ -335,12 +351,12 @@ impl InPlaceOptions {
         }
     }
 
-    fn comments(&self) -> napi::Result<CommentPolicy> {
-        match self.comments.as_deref() {
-            None | Some("reject") => Ok(CommentPolicy::Reject),
-            Some("strip") => Ok(CommentPolicy::Strip),
-            Some(other) => Err(invalid_choice("comments", "'reject' or 'strip'", other)),
-        }
+    fn base_dir(&self) -> napi::Result<Option<BaseDir>> {
+        self.base_dir
+            .as_deref()
+            .map(BaseDir::new)
+            .transpose()
+            .map_err(|e| napi::Error::new(napi::Status::InvalidArg, e.to_string()))
     }
 
     fn symlinks(&self) -> SymlinkPolicy {
@@ -349,6 +365,14 @@ impl InPlaceOptions {
         } else {
             SymlinkPolicy::Refuse
         }
+    }
+}
+
+fn comment_policy(name: Option<&str>) -> napi::Result<CommentPolicy> {
+    match name {
+        None | Some("keep") => Ok(CommentPolicy::Keep),
+        Some("strip") => Ok(CommentPolicy::Strip),
+        Some(other) => Err(invalid_choice("comments", "'keep' or 'strip'", other)),
     }
 }
 
@@ -368,8 +392,8 @@ fn invalid_choice(option: &str, expected: &str, got: &str) -> napi::Error {
 ///
 /// * `paths` - Array of file paths to format
 /// * `config` - Optional batch processing configuration
-/// * `options` - What may be overwritten: files with hard links, symlinks and files with
-///   comments are refused unless allowed here
+/// * `options` - What may be overwritten (files with hard links and symlinks are refused
+///   unless allowed here) and what happens to comments
 ///
 /// # Returns
 ///
@@ -393,10 +417,18 @@ pub fn format_files_in_place(
     let emitter_config = config.to_emitter_config()?;
     let options = options.unwrap_or_default();
     let (hard_links, symlinks) = (options.hard_links()?, options.symlinks());
-    let comments = options.comments()?;
+    let comments = comment_policy(options.comments.as_deref())?;
+    let base_dir = options.base_dir()?;
     let targets: Vec<InPlaceTarget> = paths
         .iter()
-        .map(|path| InPlaceTarget::new(PathBuf::from(path), hard_links).with_symlinks(symlinks))
+        .map(|path| {
+            let target =
+                InPlaceTarget::new(PathBuf::from(path), hard_links).with_symlinks(symlinks);
+            match &base_dir {
+                Some(base) => target.with_base_dir(base.clone()),
+                None => target,
+            }
+        })
         .collect();
 
     let processor = FileProcessor::with_config(rust_config);

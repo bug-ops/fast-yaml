@@ -25,13 +25,20 @@ function file(name: string, content: string): string {
 }
 
 describe('formatFilesInPlace policies', () => {
-  it('refuses to drop comments unless told to', () => {
+  it('keeps comments unless told to strip them', () => {
     const path = file('c.yaml', 'a:   1  # keep me\n');
-    const refused = formatFilesInPlace([path]);
-    expect(refused.errors[0].error.kind).toBe(FileErrorKind.Comments);
-    expect(readFileSync(path, 'utf8')).toBe('a:   1  # keep me\n');
+    expect(formatFilesInPlace([path]).changed).toBe(1);
+    expect(readFileSync(path, 'utf8')).toBe('a: 1 # keep me\n');
     expect(formatFilesInPlace([path], undefined, { comments: 'strip' }).changed).toBe(1);
     expect(readFileSync(path, 'utf8')).toBe('a: 1\n');
+  });
+
+  it('leaves a file with an unplaceable comment untouched', () => {
+    const source = '? - a # c\n  - b\n: v\n';
+    const path = file('c.yaml', source);
+    const refused = formatFilesInPlace([path]);
+    expect(refused.errors[0].error.kind).toBe(FileErrorKind.Comments);
+    expect(readFileSync(path, 'utf8')).toBe(source);
   });
 
   it.skipIf(process.platform === 'win32')('refuses symlinks and hard links unless told to', () => {

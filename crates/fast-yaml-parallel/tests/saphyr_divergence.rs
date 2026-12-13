@@ -1,7 +1,6 @@
 //! Pins known divergences between `Parser::parse_all` (saphyr) and `parse_parallel` (#407).
 //!
-//! Pinned: `--- |2\n---\n` is an error for saphyr but not for the chunker. Tests flip when saphyr
-//! fixes it. An empty clip/keep block scalar yields `""` in both engines since saphyr 0.3 (#456).
+//! `--- |2\n---\n` is an error in both engines since the chunker keeps that marker (#821). An empty clip/keep block scalar yields `""` in both engines since saphyr 0.3 (#456).
 //! Column-0 `---` ends an unindented top-level block scalar in both engines since saphyr 0.3.4
 //! (#552). Update deliberately.
 
@@ -167,16 +166,14 @@ fn merged_chunk_reports_the_stream_document_index() {
 }
 
 #[test]
-fn marker_after_block_scalar_with_explicit_indent_indicator_errors_only_in_saphyr() {
+fn marker_after_empty_indicated_root_block_scalar_is_an_error_in_both() {
     for input in [
         "--- |2\n---\nb: 1\n",
         "--- |1\n---\nb: 1\n",
         "--- |1\n\n---\nb: 1\n",
     ] {
         assert!(Parser::parse_all(input).is_err(), "{input:?}");
-        for docs in parallel_results(input) {
-            assert_eq!(docs, [string(""), int_map("b", 1)], "{input:?}");
-        }
+        assert!(parse_parallel(input).is_err(), "{input:?}");
     }
 }
 

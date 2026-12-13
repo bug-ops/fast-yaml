@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import os
 from collections.abc import Iterable, Mapping, Sequence
-from typing import Any, Literal, Protocol
+from typing import Literal, Protocol
+
+from ._types import RuleName, RulesConfig, SeverityName, YamlValue
 
 class _SupportsWrite(Protocol):
     def write(self, text: str, /) -> object: ...
@@ -137,7 +139,7 @@ def safe_load(
     max_alias_bytes: int | None = None,
     max_scan_ahead: int | None = None,
     max_documents: int | None = None,
-) -> Any:  # noqa: ANN401  # parsed YAML is dynamically typed
+) -> YamlValue:
     """Parse a YAML string and return a Python object.
 
     Args:
@@ -168,7 +170,7 @@ def safe_load_all(
     max_alias_bytes: int | None = None,
     max_scan_ahead: int | None = None,
     max_documents: int | None = None,
-) -> list[Any]:
+) -> list[YamlValue]:
     """Parse a YAML string containing multiple documents.
 
     Args:
@@ -299,7 +301,7 @@ def load(
     max_alias_bytes: int | None = None,
     max_scan_ahead: int | None = None,
     max_documents: int | None = None,
-) -> Any:  # noqa: ANN401  # parsed YAML is dynamically typed
+) -> YamlValue:
     """Parse a YAML string with an optional Loader (PyYAML compatible).
 
     Args:
@@ -333,7 +335,7 @@ def load_all(
     max_alias_bytes: int | None = None,
     max_scan_ahead: int | None = None,
     max_documents: int | None = None,
-) -> list[Any]:
+) -> list[YamlValue]:
     """Parse multiple YAML documents with an optional Loader (PyYAML compatible).
 
     Args:
@@ -493,14 +495,16 @@ class lint:  # noqa: N801
             require_document_start: bool = False,
             require_document_end: bool = False,
             allow_duplicate_keys: bool = False,
-            disabled_rules: set[str] | list[str] | tuple[str, ...] | None = None,
-            rules: Mapping[str, str | Mapping[str, object]] | None = None,
+            disabled_rules: set[RuleName] | list[RuleName] | tuple[RuleName, ...] | None = None,
+            rules: RulesConfig | None = None,
             max_depth: int | None = None,
             max_alias_bytes: int | None = None,
             max_scan_ahead: int | None = None,
             max_input_bytes: int | None = None,
             max_documents: int | None = None,
+            max_diagnostics: int | None = None,
         ) -> None: ...
+        def with_max_diagnostics(self, count: int | None) -> "lint.LintConfig": ...
         def with_max_depth(self, depth: int | None) -> "lint.LintConfig": ...
         def with_max_alias_bytes(self, bytes: int | None) -> "lint.LintConfig": ...
         def with_max_scan_ahead(self, chars: int | None) -> "lint.LintConfig": ...
@@ -508,11 +512,11 @@ class lint:  # noqa: N801
         def with_max_input_bytes(self, bytes: int | None) -> "lint.LintConfig": ...
         def with_max_line_length(self, max: int | None) -> "lint.LintConfig": ...
         def with_indent_size(self, size: int) -> "lint.LintConfig": ...
-        def with_disabled_rule(self, code: str) -> "lint.LintConfig": ...
+        def with_disabled_rule(self, code: RuleName) -> "lint.LintConfig": ...
         def with_rule_config(
             self,
-            code: str,
-            severity: str | None = None,
+            code: RuleName,
+            severity: SeverityName | None = None,
             enabled: bool | None = None,
             options: Mapping[str, object] | None = None,
         ) -> "lint.LintConfig": ...
@@ -574,7 +578,7 @@ class lint:  # noqa: N801
     @staticmethod
     def format_diagnostics(
         diagnostics: "list[Diagnostic]",
-        format: str = "text",
+        format: Literal["text", "json"] = "text",
         *,
         use_colors: bool = True,
     ) -> str:
@@ -608,7 +612,9 @@ class parallel:  # noqa: N801
         def __repr__(self) -> str: ...
 
     @staticmethod
-    def parse_parallel(source: str, config: "parallel.ParallelConfig | None" = None) -> list[Any]:
+    def parse_parallel(
+        source: str, config: "parallel.ParallelConfig | None" = None
+    ) -> list[YamlValue]:
         """Parse multi-document YAML in parallel.
 
         Args:
@@ -779,6 +785,8 @@ class batch:  # noqa: N801
     def format_files(
         paths: "Sequence[str | os.PathLike[str]]",
         config: "batch.BatchConfig | None" = None,
+        *,
+        comments: Literal["keep", "strip"] = "keep",
     ) -> "list[batch.FormatResult.Formatted | batch.FormatResult.Failed]":
         """Format files and return formatted content (dry-run).
 
@@ -787,6 +795,7 @@ class batch:  # noqa: N801
         Args:
             paths: List of file paths to format
             config: Optional batch processing configuration
+            comments: ``"keep"`` (default) writes comments back, ``"strip"`` drops them
 
         Returns:
             One ``FormatResult`` per file: ``Formatted(path, content)`` or ``Failed(path, error)``
@@ -800,15 +809,20 @@ class batch:  # noqa: N801
         *,
         hard_links: Literal["refuse", "write"] = "refuse",
         follow_symlinks: bool = False,
-        comments: Literal["reject", "strip"] = "reject",
+        comments: Literal["keep", "strip"] = "keep",
+        base_dir: str | os.PathLike[str] | None = None,
     ) -> "batch.BatchResult":
         """Format files in place (write changes back).
 
         Formats YAML files and writes changes atomically. A file with several hard links
-        (detected on Unix only), a path that is itself a symlink and a file with comments,
-        which formatting would drop, are refused and listed in the result's errors unless
-        ``hard_links="write"``, ``follow_symlinks=True`` or ``comments="strip"`` say otherwise.
-        Symlinked parent directories are followed.
+        (detected on Unix only) and a path that is itself a symlink are refused and listed in
+        the result's errors unless ``hard_links="write"`` or ``follow_symlinks=True`` say
+        otherwise. Comments are written back unless ``comments="strip"``; a file with a comment
+        that has no place in the output fails.
+        Symlinked parent directories are followed unless ``base_dir`` is given: then a path
+        with ``..``, outside that directory or behind a symlinked directory below it fails, and
+        a followed symlink must resolve inside it. The checks are stat-based, so a concurrent
+        directory swap is not stopped.
 
         Args:
             paths: List of file paths to format
@@ -816,5 +830,8 @@ class batch:  # noqa: N801
 
         Returns:
             BatchResult with changed/unchanged counts
+
+        Raises:
+            ValueError: If a policy name is unknown or ``base_dir`` is not an existing directory.
         """
         ...

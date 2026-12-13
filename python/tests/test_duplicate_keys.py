@@ -4,7 +4,7 @@ import json
 import subprocess
 
 import pytest
-from _fy_support import fy_binary
+from _fy_support import fy_binary, safe_load
 
 import fast_yaml
 
@@ -36,11 +36,11 @@ def test_first_position_last_value(loader, doc, expected):
 
 
 def test_set_collapses_duplicates():
-    assert fast_yaml.safe_load("!!set {a, b, a}\n") == {"a", "b"}
+    assert safe_load("!!set {a, b, a}\n") == {"a", "b"}
 
 
 def test_omap_keeps_every_pair_in_order():
-    assert fast_yaml.safe_load("!!omap [a: 1, b: 2, a: 3]\n") == [{"a": 1}, {"b": 2}, {"a": 3}]
+    assert safe_load("!!omap [a: 1, b: 2, a: 3]\n") == [{"a": 1}, {"b": 2}, {"a": 3}]
 
 
 @pytest.mark.parametrize(("doc", "expected"), MAPPINGS)
@@ -54,4 +54,4 @@ def test_matches_cli_key_order(doc, expected):
     )
     cli = json.loads(result.stdout)
     assert cli == expected
-    assert list(cli) == list(fast_yaml.safe_load(doc))
+    assert list(cli) == list(safe_load(doc))

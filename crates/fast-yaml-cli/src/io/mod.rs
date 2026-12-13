@@ -1,3 +1,4 @@
+pub mod in_place;
 pub mod input;
 pub mod output;
 

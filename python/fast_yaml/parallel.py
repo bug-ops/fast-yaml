@@ -14,9 +14,12 @@ Example:
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING
 
 from ._core import parallel as _parallel_module
+
+if TYPE_CHECKING:
+    from ._types import YamlValue
 
 # Re-export from the submodule
 ParallelConfig = _parallel_module.ParallelConfig
@@ -31,7 +34,7 @@ __all__ = [
 def parse_parallel(
     source: str,
     config: ParallelConfig | None = None,
-) -> list[Any]:
+) -> list[YamlValue]:
     """
     Parse multi-document YAML in parallel.
 

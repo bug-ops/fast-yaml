@@ -1,6 +1,7 @@
 //! Rule to check line ending type.
 
 use super::RuleId;
+use crate::DiagnosticSink;
 use crate::config::RuleName;
 use serde::{Deserialize, Serialize};
 
@@ -68,7 +69,12 @@ impl super::LintRule for NewLinesRule {
 }
 
 impl super::SourceRule for NewLinesRule {
-    fn check(&self, context: &LintContext, config: &LintConfig) -> Vec<Finding> {
+    fn check_into(
+        &self,
+        context: &LintContext,
+        config: &LintConfig,
+        sink: &mut DiagnosticSink<'_>,
+    ) {
         let source = context.source();
         let expected = match config.rules.new_lines.options.line_ending {
             LineEndingType::Dos => LineEnding::Dos,
@@ -85,7 +91,6 @@ impl super::SourceRule for NewLinesRule {
             LineEndingType::Unix => LineEnding::Unix,
         };
 
-        let mut diagnostics = Vec::new();
         let bytes = source.as_bytes();
         let mut offset = 0;
 
@@ -112,17 +117,28 @@ impl super::SourceRule for NewLinesRule {
                         LineEnding::Dos => "DOS (\\r\\n)",
                     };
 
-                    diagnostics.push(Finding::new(
+                    let finding = Finding::new(
                         format!("wrong line ending (expected {expected_str}, found {actual_str})"),
                         span,
-                    ));
+                    );
+                    // The `\r` to drop, or where one is missing
+                    let (at, len, replacement) = match expected {
+                        LineEnding::Unix => (idx - 1, 1, ""),
+                        LineEnding::Dos => (idx, 0, "\r"),
+                    };
+                    let edit = context.source_context().span_at(ByteOffset::new(at), len);
+                    let message = "convert the line ending";
+                    let replacement = Some(replacement.to_owned());
+                    sink.push(if context.edits_block_scalar(edit) {
+                        finding.with_suggestion(message, edit, replacement)
+                    } else {
+                        finding.with_fix(message, edit, replacement)
+                    });
                 }
 
                 offset = idx + 1;
             }
         }
-
-        diagnostics
     }
 }
 

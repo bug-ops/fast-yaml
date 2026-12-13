@@ -1,6 +1,7 @@
 //! Rule to check for document start marker (---).
 
 use super::RuleId;
+use crate::DiagnosticSink;
 use crate::config::RuleName;
 use crate::scan::ScanCompleteness;
 use serde::{Deserialize, Serialize};
@@ -56,27 +57,38 @@ impl super::LintRule for DocumentStartRule {
 }
 
 impl super::SourceRule for DocumentStartRule {
-    fn check(&self, context: &LintContext, config: &LintConfig) -> Vec<Finding> {
+    fn check_into(
+        &self,
+        context: &LintContext,
+        config: &LintConfig,
+        sink: &mut DiagnosticSink<'_>,
+    ) {
         if context.documents().is_empty()
             && context.scan_completeness() == ScanCompleteness::Complete
         {
-            return Vec::new();
+            return;
         }
         let documents = context.document_markers();
         match config.rules.document_start.options.present {
-            MarkerPresence::Required => documents
-                .iter()
-                .filter_map(|document| match document.start {
-                    DocumentStart::Implicit(first_token) => Some(missing(context, first_token)),
-                    DocumentStart::Explicit(_) => None,
-                })
-                .collect(),
-            MarkerPresence::Forbidden => documents
-                .iter()
-                .filter_map(|document| document.start.marker())
-                .map(forbidden)
-                .collect(),
-            MarkerPresence::Allowed => Vec::new(),
+            MarkerPresence::Required => {
+                sink.extend(
+                    documents
+                        .iter()
+                        .filter_map(|document| match document.start {
+                            DocumentStart::Implicit(first_token) => {
+                                Some(missing(context, first_token))
+                            }
+                            DocumentStart::Explicit(_) => None,
+                        }),
+                );
+            }
+            MarkerPresence::Forbidden => sink.extend(
+                documents
+                    .iter()
+                    .filter_map(|document| document.start.marker())
+                    .map(forbidden),
+            ),
+            MarkerPresence::Allowed => {}
         }
     }
 }
@@ -85,7 +97,7 @@ impl super::SourceRule for DocumentStartRule {
 fn missing(context: &LintContext<'_>, first_token: Span) -> Finding {
     let source_context = context.source_context();
     let span = source_context.span_at(source_context.line_start(first_token.start.line()), 0);
-    Finding::new("missing document start marker '---'", span).with_suggestion(
+    Finding::new("missing document start marker '---'", span).with_fix(
         "Add '---' before this document",
         span,
         Some("---\n".to_string()),
@@ -93,7 +105,7 @@ fn missing(context: &LintContext<'_>, first_token: Span) -> Finding {
 }
 
 fn forbidden(span: Span) -> Finding {
-    Finding::new("document start marker '---' is forbidden", span).with_suggestion(
+    Finding::new("document start marker '---' is forbidden", span).with_fix(
         "Remove '---'",
         span,
         None,

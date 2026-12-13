@@ -36,6 +36,9 @@
 //! assert!(result.is_success());
 //! ```
 
+mod base_dir;
 mod processor;
 
-pub use processor::{CommentPolicy, FileProcessor, FormatOutput, InPlaceTarget};
+pub use base_dir::{BaseDir, BaseDirError, BaseDirRefused};
+pub use fast_yaml_core::CommentPolicy;
+pub use processor::{FileProcessor, FormatOutput, InPlaceTarget, Rewrite, RewriteError};

@@ -776,12 +776,12 @@ mod tests {
     }
 }
 
-/// The most diagnostics `fy lint` prints for one file before it summarizes the rest.
+/// The most diagnostics the linter keeps for one source before it summarizes the rest.
 ///
-/// The cap bounds output volume only: the linter still builds the full list, and the exit code is
-/// computed before the list is cut. It is read from the `--max-diagnostics` flag or the
-/// `max-diagnostics` config key by the CLI and is never part of a
-/// [`LintConfig`](crate::LintConfig). Absence means no cap, so the type has no "unlimited" value.
+/// The cap bounds the memory of the diagnostics as well as the output; the exit code still
+/// counts the omitted ones. It is [`LintConfig::max_diagnostics`](crate::LintConfig), set by
+/// the `--max-diagnostics` flag or the `max-diagnostics` config key, of which a config file
+/// that was found rather than named may only lower the default. There is no "unlimited" value.
 ///
 /// # Examples
 ///
@@ -797,6 +797,9 @@ mod tests {
 pub struct MaxDiagnostics(NonZeroUsize);
 
 impl MaxDiagnostics {
+    /// The cap the linter applies when none is chosen: 10 000 diagnostics per source.
+    pub const DEFAULT: Self = Self(NonZeroUsize::MIN.saturating_add(9_999));
+
     /// Wraps a positive limit.
     #[must_use]
     pub const fn new(limit: NonZeroUsize) -> Self {
@@ -810,9 +813,96 @@ impl MaxDiagnostics {
     }
 }
 
+impl Default for MaxDiagnostics {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 impl fmt::Display for MaxDiagnostics {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.fmt(f)
+    }
+}
+
+/// Most lint units a source may need, at least 1.
+///
+/// A source is charged one unit per line and per parser event and two per comment, so the
+/// budget bounds the memory a lint holds, which the input size alone does not.
+///
+/// # Examples
+///
+/// ```
+/// use fast_yaml_linter::config::MaxLintNodes;
+///
+/// let max: MaxLintNodes = "100".parse().unwrap();
+/// assert_eq!(max.get(), 100);
+/// assert!("0".parse::<MaxLintNodes>().is_err());
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct MaxLintNodes(NonZeroUsize);
+
+impl MaxLintNodes {
+    /// The budget applied when none is chosen: 16 Mi units.
+    pub const DEFAULT: Self = Self(NonZeroUsize::MIN.saturating_add((16 << 20) - 1));
+
+    /// Wraps a positive budget.
+    #[must_use]
+    pub const fn new(limit: NonZeroUsize) -> Self {
+        Self(limit)
+    }
+
+    /// Returns the budget.
+    #[must_use]
+    pub const fn get(self) -> usize {
+        self.0.get()
+    }
+
+    /// An upper bound on the units a source of `len` bytes can be charged, known before it is
+    /// parsed. The densest text, `[:,:,`, yields two events per byte.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use fast_yaml_linter::config::MaxLintNodes;
+    ///
+    /// assert!(MaxLintNodes::units_upper(100) >= 200);
+    /// ```
+    #[must_use]
+    pub const fn units_upper(len: usize) -> usize {
+        len.saturating_mul(2).saturating_add(16)
+    }
+}
+
+impl Default for MaxLintNodes {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+impl fmt::Display for MaxLintNodes {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+/// Error returned for a lint node budget that is not a positive integer.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("expected a positive integer, got '{}'", echo(.input, KEY_LIMIT))]
+pub struct InvalidMaxLintNodes {
+    /// The rejected text.
+    pub input: String,
+}
+
+impl FromStr for MaxLintNodes {
+    type Err = InvalidMaxLintNodes;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        s.parse::<NonZeroUsize>()
+            .map(Self)
+            .map_err(|_| InvalidMaxLintNodes {
+                input: s.to_owned(),
+            })
     }
 }
 

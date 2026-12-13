@@ -13,12 +13,14 @@ categories = ["parsing", "encoding"]
 [features]
 default = []
 arena = ["bumpalo"]
+json = ["dep:serde_json"]
 
 [dependencies]
 bumpalo = { workspace = true, optional = true, features = ["collections"] }
 memchr = { workspace = true }
 indexmap = { workspace = true }
 saphyr-parser = { workspace = true }
+serde_json = { workspace = true, optional = true, features = ["arbitrary_precision", "preserve_order"] }
 thiserror = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]

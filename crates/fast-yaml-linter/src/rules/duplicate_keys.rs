@@ -1,6 +1,7 @@
 //! Rule to detect duplicate keys in YAML mappings.
 
 use super::RuleId;
+use crate::DiagnosticSink;
 use crate::config::RuleName;
 use serde::{Deserialize, Serialize};
 
@@ -69,14 +70,19 @@ impl super::LintRule for DuplicateKeysRule {
 }
 
 impl super::SourceRule for DuplicateKeysRule {
-    fn check(&self, context: &LintContext, config: &LintConfig) -> Vec<Finding> {
+    fn check_into(
+        &self,
+        context: &LintContext,
+        config: &LintConfig,
+        sink: &mut DiagnosticSink<'_>,
+    ) {
         let forbid_merge_repeats = config
             .rules
             .duplicate_key
             .options
             .forbid_duplicated_merge_keys;
 
-        context
+        let repeats = context
             .key_repeats()
             .iter()
             .filter(|repeat| repeat.kind != RepeatedKey::Merge || forbid_merge_repeats)
@@ -102,8 +108,8 @@ impl super::SourceRule for DuplicateKeysRule {
                         None,
                     )
                 },
-            )
-            .collect()
+            );
+        sink.extend(repeats);
     }
 }
 

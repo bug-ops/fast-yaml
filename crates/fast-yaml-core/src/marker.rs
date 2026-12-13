@@ -7,25 +7,6 @@ use saphyr_parser::Marker;
 
 use crate::position::SourcePosition;
 
-/// Char offsets at which each line starts, splitting like saphyr (`\n`, `\r\n`, lone `\r`).
-pub fn line_starts(chars: &[char]) -> Vec<usize> {
-    let mut starts = vec![0];
-    for (i, &c) in chars.iter().enumerate() {
-        let ends_line = c == '\n' || (c == '\r' && chars.get(i + 1) != Some(&'\n'));
-        if ends_line {
-            starts.push(i + 1);
-        }
-    }
-    starts
-}
-
-/// Converts a line and column to a char offset, or `usize::MAX` past the last line.
-pub fn char_offset(line_starts: &[usize], position: SourcePosition) -> usize {
-    line_starts
-        .get(position.line().index())
-        .map_or(usize::MAX, |start| start + position.column().index())
-}
-
 type Chars<'t> = std::iter::Peekable<std::str::Chars<'t>>;
 
 /// Line, column and char index while walking text the way the parser counts them.
@@ -94,64 +75,121 @@ pub fn skip_properties(text: &str, start: Marker) -> Marker {
 /// Forward-only converter from line/column to byte offsets in a source text.
 ///
 /// Successive positions of a stream cost one pass over the source; a position before the
-/// previous one restarts from the beginning, so any order is correct.
+/// previous one walks back from it, so any order is correct.
 #[derive(Debug)]
 pub struct ByteCursor<'a> {
     source: &'a str,
-    line: usize,
-    line_start: usize,
-    column: usize,
-    byte: usize,
+    cursor: LineCursor,
 }
 
 impl<'a> ByteCursor<'a> {
     pub const fn new(source: &'a str) -> Self {
         Self {
             source,
-            line: 0,
-            line_start: 0,
-            column: 0,
-            byte: 0,
+            cursor: LineCursor::START,
         }
     }
 
     /// Returns the byte offset of `position`, clamped to the end of the source.
     pub fn offset(&mut self, position: SourcePosition) -> usize {
+        self.cursor.offset(self.source, position)
+    }
+}
+
+/// The state of a [`ByteCursor`], for owners of their source text.
+///
+/// Every call must pass the same text.
+#[derive(Debug, Clone, Copy)]
+pub struct LineCursor {
+    line: usize,
+    line_start: usize,
+    column: usize,
+    byte: usize,
+}
+
+impl LineCursor {
+    pub const START: Self = Self {
+        line: 0,
+        line_start: 0,
+        column: 0,
+        byte: 0,
+    };
+
+    /// Returns the byte offset of `position` in `source`, clamped to its end.
+    pub fn offset(&mut self, source: &str, position: SourcePosition) -> usize {
         let (line, column) = (position.line().index(), position.column().index());
-        if (line, column) < (self.line, self.column) {
-            *self = Self::new(self.source);
+        while line < self.line {
+            self.line -= 1;
+            self.line_start = previous_line_start(source.as_bytes(), self.line_start);
+            (self.column, self.byte) = (0, self.line_start);
+        }
+        if line == self.line && column < self.column {
+            (self.column, self.byte) = (0, self.line_start);
         }
         while self.line < line {
-            match self.next_line_start() {
+            match self.next_line_start(source) {
                 Some(start) => {
                     self.line += 1;
                     (self.line_start, self.column, self.byte) = (start, 0, start);
                 }
-                None => return self.source.len(),
+                None => return source.len(),
             }
         }
-        for c in self.source[self.byte..].chars() {
-            if self.column >= column || matches!(c, '\n' | '\r') {
-                break;
+        let bytes = source.as_bytes();
+        while self.column < column {
+            match bytes.get(self.byte) {
+                None | Some(b'\n' | b'\r') => break,
+                Some(byte) if byte.is_ascii() => self.byte += 1,
+                Some(_) => {
+                    self.byte += source[self.byte..].chars().next().map_or(1, char::len_utf8);
+                }
             }
-            self.byte += c.len_utf8();
             self.column += 1;
         }
         self.byte
     }
 
-    fn next_line_start(&self) -> Option<usize> {
-        let bytes = self.source.as_bytes();
-        let mut i = self.byte;
-        while i < bytes.len() {
-            match bytes[i] {
-                b'\n' => return Some(i + 1),
-                b'\r' if bytes.get(i + 1) != Some(&b'\n') => return Some(i + 1),
-                _ => i += 1,
-            }
-        }
-        None
+    fn next_line_start(&self, source: &str) -> Option<usize> {
+        let bytes = source.as_bytes();
+        let at = self.byte + memchr::memchr2(b'\n', b'\r', &bytes[self.byte..])?;
+        let crlf = bytes[at] == b'\r' && bytes.get(at + 1) == Some(&b'\n');
+        Some(at + 1 + usize::from(crlf))
     }
+}
+
+/// Start of the line before the one starting at `start`, which is not the first.
+fn previous_line_start(bytes: &[u8], start: usize) -> usize {
+    let mut end = start.saturating_sub(1);
+    if end > 0 && bytes[end] == b'\n' && bytes[end - 1] == b'\r' {
+        end -= 1;
+    }
+    memchr::memrchr2(b'\n', b'\r', &bytes[..end]).map_or(0, |i| i + 1)
+}
+
+/// Byte offset just past the closing quote of the scalar whose opening quote is at `open`.
+pub fn quoted_end(source: &str, open: usize) -> usize {
+    let bytes = source.as_bytes();
+    let Some(&quote) = bytes.get(open) else {
+        return source.len();
+    };
+    let mut i = open + 1;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' if quote == b'"' => i += 1,
+            b'\'' if quote == b'\'' && bytes.get(i + 1) == Some(&b'\'') => i += 1,
+            b if b == quote => return i + 1,
+            _ => {}
+        }
+        i += 1;
+    }
+    source.len()
+}
+
+/// Byte offset of the line terminator at or after `from`, or the length of `source`.
+pub fn line_end(source: &str, from: usize) -> usize {
+    let bytes = source.as_bytes();
+    let from = from.min(bytes.len());
+    memchr::memchr2(b'\n', b'\r', &bytes[from..]).map_or(bytes.len(), |p| from + p)
 }
 
 #[cfg(test)]
@@ -208,6 +246,15 @@ mod tests {
     }
 
     #[test]
+    fn cursor_walks_back_over_every_line_break() {
+        let mut cursor = ByteCursor::new("a\r\nb\rc\n\nd");
+        assert_eq!(cursor.offset(at(5, 1)), 8);
+        for (line, offset) in [(4, 7), (3, 5), (2, 3), (1, 0)] {
+            assert_eq!(cursor.offset(at(line, 1)), offset, "line {line}");
+        }
+    }
+
+    #[test]
     fn cursor_splits_lines_like_the_parser() {
         let mut cursor = ByteCursor::new("a\r\nb\rc\nd");
         assert_eq!(cursor.offset(at(2, 1)), 3);
@@ -220,13 +267,5 @@ mod tests {
         let mut cursor = ByteCursor::new("ab\n");
         assert_eq!(cursor.offset(at(9, 1)), 3);
         assert_eq!(cursor.offset(at(1, 99)), 2);
-    }
-
-    #[test]
-    fn char_offset_matches_line_starts() {
-        let chars: Vec<char> = "ab\ncd".chars().collect();
-        let starts = line_starts(&chars);
-        assert_eq!(char_offset(&starts, at(2, 2)), 4);
-        assert_eq!(char_offset(&starts, at(3, 1)), usize::MAX);
     }
 }

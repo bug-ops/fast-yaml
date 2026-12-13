@@ -155,18 +155,20 @@ CI tests other Python and Node.js versions through mise environments. `MISE_ENV`
 
 | `MISE_ENV` | Config | Lockfile | Overrides |
 |------------|--------|----------|-----------|
-| `py310` | `.config/mise/config.py310.toml` | `.config/mise/mise.py310.lock` | Python 3.10 |
+| `py311` | `.config/mise/config.py311.toml` | `.config/mise/mise.py311.lock` | Python 3.11 |
 | `py314` | `.config/mise/config.py314.toml` | `.config/mise/mise.py314.lock` | Python 3.14 |
+| `py314t` | `.config/mise/config.py314t.toml` | `.config/mise/mise.py314t.lock` | Free-threaded Python 3.14t (downloaded by uv, not pinned by mise) |
 | `node22` | `.config/mise/config.node22.toml` | `.config/mise/mise.node22.lock` | Node.js 22 |
+| `node26` | `.config/mise/config.node26.toml` | `.config/mise/mise.node26.lock` | Node.js 26 |
 
 Run a leg locally:
 
 ```bash
-MISE_ENV=py310 mise install --locked
-MISE_ENV=py310 mise run test:python
+MISE_ENV=py311 mise install --locked
+MISE_ENV=py311 mise run test:python
 ```
 
-Environment names must not contain dots (`py3.10` would write into `.config/mise/mise.lock`). Node.js 24 and Python 3.12 are the defaults in `.config/mise/config.toml`. All mise files live in `.config/mise/`; tasks still run from the repository root.
+Environment names must not contain dots (`py3.11` would write into `.config/mise/mise.lock`). Node.js 24 and Python 3.12 are the defaults in `.config/mise/config.toml`. All mise files live in `.config/mise/`; tasks still run from the repository root.
 
 ##### Adding or updating a tool
 
@@ -176,7 +178,7 @@ Environment names must not contain dots (`py3.10` would write into `.config/mise
    ```bash
    P=linux-x64,linux-arm64,macos-arm64,windows-x64
    mise lock --platform $P
-   for env in py310 py314 node22; do MISE_ENV=$env mise lock --platform $P; done
+   for env in py311 py314 py314t node22 node26; do MISE_ENV=$env mise lock --platform $P; done
    ```
 
 3. Verify with `mise install --locked`; confirm `git diff` touches only the intended lock entries.

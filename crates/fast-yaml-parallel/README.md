@@ -89,7 +89,7 @@ let result = processor.parse_files(&files);
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-Format files in place (`CommentPolicy::Reject` fails files that contain comments, which the formatter cannot preserve; `CommentPolicy::Strip` drops them):
+Format files in place (`CommentPolicy::Keep`, the default, writes comments back and fails a file with a comment that has no place in the output; `CommentPolicy::Strip` drops them):
 
 ```rust
 use std::path::PathBuf;
@@ -102,15 +102,15 @@ let emitter_config = EmitterConfig::new()
     .with_indent(Indent::new(2)?);
 
 let processor = FileProcessor::new();
-let result = processor.format_in_place(&files, &emitter_config, CommentPolicy::Reject);
+let result = processor.format_in_place(&files, &emitter_config, CommentPolicy::Keep);
 
 println!("Changed {} files", result.changed());
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-A read-only target is refused. `HardLinkPolicy` decides about hard links, and a target that is a symlink is followed unless `InPlaceTarget::with_symlinks(SymlinkPolicy::Refuse)` says otherwise.
+A read-only target is refused. `InPlaceTarget::with_base_dir(BaseDir::new(dir)?)` confines a target to a directory (the checks are stat-based, so a concurrent directory swap is not stopped). `HardLinkPolicy` decides about hard links, and a target that is a symlink is followed unless `InPlaceTarget::with_symlinks(SymlinkPolicy::Refuse)` says otherwise.
 
-`check_format(&paths, &emitter_config, CommentPolicy::Reject)` takes the same arguments without writing and reports in `changed()` how many files would change.
+`check_format(&paths, &emitter_config, CommentPolicy::Keep)` takes the same arguments without writing and reports in `changed()` how many files would change.
 
 ### Convenience Function
 

@@ -1,7 +1,11 @@
 //! Rule to check comment formatting.
 
 use super::RuleId;
+use crate::DiagnosticSink;
+use crate::OneBased;
+use crate::Span;
 use crate::config::RuleName;
+use crate::rules::spacing::fix_width;
 use serde::{Deserialize, Serialize};
 
 use crate::config::{Limit, RuleOptions};
@@ -70,16 +74,30 @@ impl super::LintRule for CommentsRule {
     }
 }
 
+/// Whether the comment may be a header that a tool reads byte for byte, such as cloud-init's
+/// `#cloud-config`: at column 1 of the first line, or of the second after another such line.
+fn is_header(context: &LintContext, span: Span) -> bool {
+    span.start.column() == OneBased::FIRST
+        && match span.start.line().get() {
+            1 => true,
+            2 => context.source().starts_with('#'),
+            _ => false,
+        }
+}
+
 impl super::SourceRule for CommentsRule {
-    fn check(&self, context: &LintContext, config: &LintConfig) -> Vec<Finding> {
+    fn check_into(
+        &self,
+        context: &LintContext,
+        config: &LintConfig,
+        sink: &mut DiagnosticSink<'_>,
+    ) {
         let comments = context.comments();
 
         let options = &config.rules.comments.options;
         let require_starting_space = options.require_starting_space;
         let ignore_shebangs = options.ignore_shebangs;
         let min_spaces_from_content = options.min_spaces_from_content;
-
-        let mut diagnostics = Vec::new();
 
         for comment in comments {
             // Skip shebangs if configured
@@ -90,10 +108,17 @@ impl super::SourceRule for CommentsRule {
             // Check for space after '#'
             let text = comment.text.trim_start_matches('#');
             if require_starting_space && !text.is_empty() && !text.starts_with(' ') {
-                diagnostics.push(Finding::new(
-                    "comment should start with a space after '#'",
-                    comment.span,
-                ));
+                let body = comment.span.start.offset() + 1 + comment.text.len() - text.len();
+                let at = context.source_context().offset_to_location(body);
+                let finding =
+                    Finding::new("comment should start with a space after '#'", comment.span);
+                let message = "add a space after '#'";
+                let (span, space) = (Span::new(at, at), Some(" ".to_owned()));
+                sink.push(if is_header(context, comment.span) {
+                    finding.with_suggestion(message, span, space)
+                } else {
+                    finding.with_fix(message, span, space)
+                });
             }
 
             // Check spacing from content for inline comments
@@ -117,17 +142,25 @@ impl super::SourceRule for CommentsRule {
                     }
 
                     if min_spaces_from_content.unmet_by(spaces_before) {
-                        diagnostics.push(
-                            Finding::new(format!(
-                                    "too few spaces before comment (expected at least {min_spaces_from_content}, found {spaces_before})"
-                                ), comment.span),
+                        let finding = Finding::new(
+                            format!(
+                                "too few spaces before comment (expected at least {min_spaces_from_content}, found {spaces_before})"
+                            ),
+                            comment.span,
                         );
+                        let at = comment.span.start;
+                        sink.push(match fix_width(min_spaces_from_content) {
+                            Some(width) => finding.with_fix(
+                                "move the comment away from the content",
+                                Span::new(at, at),
+                                Some(" ".repeat(width.saturating_sub(spaces_before))),
+                            ),
+                            None => finding,
+                        });
                     }
                 }
             }
         }
-
-        diagnostics
     }
 }
 
@@ -327,5 +360,28 @@ mod tests {
             let diagnostics = CommentsRule.diagnose(&context, &LintConfig::default());
             assert!(diagnostics.is_empty(), "{yaml:?}: {diagnostics:?}");
         }
+    }
+
+    #[test]
+    fn a_header_comment_is_reported_but_not_fixed() {
+        let linter = crate::Linter::default();
+        for header in [
+            "#cloud-config\na: 1\n",
+            "## template: jinja\n#cloud-config\na: 1\n",
+            "#%RAML\n",
+        ] {
+            let found = linter.lint(header).unwrap();
+            assert!(
+                found.iter().any(|d| d.code.as_str() == "comments"),
+                "{header}"
+            );
+            assert_eq!(crate::apply_fixes(header, &found).unwrap().text, header);
+        }
+        let source = "a: 1\n#note\n";
+        let found = linter.lint(source).unwrap();
+        assert_eq!(
+            crate::apply_fixes(source, &found).unwrap().text,
+            "a: 1\n# note\n"
+        );
     }
 }

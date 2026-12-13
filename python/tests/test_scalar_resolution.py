@@ -1,6 +1,7 @@
 import math
 
 import pytest
+from _fy_support import safe_load, safe_load_all
 
 import fast_yaml
 
@@ -94,25 +95,25 @@ CASES = [
 
 @pytest.mark.parametrize(("doc", "expected"), CASES)
 def test_scalar_resolution(doc, expected):
-    result = fast_yaml.safe_load(f"v: {doc}")["v"]
+    result = safe_load(f"v: {doc}")["v"]
     assert result == expected
     assert type(result) is type(expected)
 
 
 def test_tagged_scalars_in_collections_anchors_and_documents():
-    assert fast_yaml.safe_load('[!!int "1", !!bool "true"]') == [1, True]
-    assert fast_yaml.safe_load('{a: !!float "2.5", !!int "3": x}') == {"a": 2.5, 3: "x"}
-    assert fast_yaml.safe_load('a: &x !!int "7"\nb: *x') == {"a": 7, "b": 7}
-    assert list(fast_yaml.safe_load_all('--- !!int "1"\n--- !!bool "false"\n')) == [1, False]
+    assert safe_load('[!!int "1", !!bool "true"]') == [1, True]
+    assert safe_load('{a: !!float "2.5", !!int "3": x}') == {"a": 2.5, 3: "x"}
+    assert safe_load('a: &x !!int "7"\nb: *x') == {"a": 7, "b": 7}
+    assert list(safe_load_all('--- !!int "1"\n--- !!bool "false"\n')) == [1, False]
 
 
 def test_nan_resolution():
-    assert math.isnan(fast_yaml.safe_load("v: .nan")["v"])
-    assert math.isnan(fast_yaml.safe_load('v: !!float ".nan"')["v"])
+    assert math.isnan(safe_load("v: .nan")["v"])
+    assert math.isnan(safe_load('v: !!float ".nan"')["v"])
 
 
 @pytest.mark.parametrize("text", ["+.inf", "+.Inf", "+.INF", ".5", "-.5"])
 def test_dump_keeps_float_lookalike_strings(text):
     for data in ({"k": text}, {text: 1}, [text]):
-        assert fast_yaml.safe_load(fast_yaml.safe_dump(data)) == data
-        assert fast_yaml.safe_load(fast_yaml.safe_dump(data, default_flow_style=True)) == data
+        assert safe_load(fast_yaml.safe_dump(data)) == data
+        assert safe_load(fast_yaml.safe_dump(data, default_flow_style=True)) == data

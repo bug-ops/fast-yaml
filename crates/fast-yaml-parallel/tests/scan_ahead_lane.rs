@@ -36,7 +36,7 @@ fn formatted_ok(workers: usize, policy: ScanAheadPolicy, emitter: &EmitterConfig
             .with_scan_ahead_policy(policy),
     );
     processor
-        .format_files(&paths, emitter, CommentPolicy::Reject)
+        .format_files(&paths, emitter, CommentPolicy::Keep)
         .into_iter()
         .map(|(_, result)| result.is_ok())
         .collect()

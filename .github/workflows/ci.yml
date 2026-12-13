@@ -554,8 +554,13 @@ jobs:
         include:
           # abi3 wheel is identical across versions: test the floor and the newest release
           - os: ubuntu-latest
-            python-version: '3.10'
-            mise-env: py310
+            python-version: '3.11'
+            mise-env: py311
+          # Free-threaded build: no stable ABI, so it needs a wheel of its own
+          - os: ubuntu-latest
+            python-version: '3.14'
+            mise-env: py314t
+            free-threaded: true
           - os: ubuntu-latest
             python-version: '3.14'
             mise-env: py314
@@ -586,6 +591,13 @@ jobs:
           version: 2026.10.25
           install_args: python uv
 
+      - name: Install free-threaded Python
+        if: ${{ matrix.free-threaded }}
+        shell: bash
+        run: |
+          uv python install 3.14t
+          echo "UV_PYTHON=3.14t" >> "$GITHUB_ENV"
+
       # Checks the interpreter uv resolves for the project, so an ignored MISE_ENV or a uv-downloaded Python cannot pass
       - name: Assert Python version
         shell: bash
@@ -593,13 +605,16 @@ jobs:
           PY="$(cd python && uv python find)"
           GOT="$("$PY" -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')"
           test "$GOT" = "$EXPECTED_PYTHON" || { echo "Expected Python $EXPECTED_PYTHON, got $GOT ($PY)"; exit 1; }
+          GIL_DISABLED="$("$PY" -c 'import sysconfig; print(int(bool(sysconfig.get_config_var("Py_GIL_DISABLED"))))')"
+          test "$GIL_DISABLED" = "$EXPECTED_GIL_DISABLED" || { echo "Expected Py_GIL_DISABLED=$EXPECTED_GIL_DISABLED, got $GIL_DISABLED ($PY)"; exit 1; }
         env:
           EXPECTED_PYTHON: ${{ matrix.python-version }}
+          EXPECTED_GIL_DISABLED: ${{ matrix.free-threaded && '1' || '0' }}
 
       - name: Cache Cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: "python-${{ matrix.os }}-${{ matrix.python-version }}"
+          shared-key: "python-${{ matrix.os }}-${{ matrix.mise-env }}"
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Checkout yaml-test-suite
@@ -630,12 +645,15 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Linux: min supported LTS and latest LTS
+          # Linux: min supported, default and latest LTS
           - os: ubuntu-latest
             node-version: '22'
             mise-env: node22
           - os: ubuntu-latest
             node-version: '24'
+          - os: ubuntu-latest
+            node-version: '26'
+            mise-env: node26
           # macOS: latest LTS
           - os: macos-latest
             node-version: '24'
@@ -653,7 +671,7 @@ jobs:
         with:
           toolchain: stable
 
-      # node22 selects .config/mise/config.node22.toml and its own lockfile; default legs leave MISE_ENV unset
+      # node22 and node26 select .config/mise/config.<env>.toml and its own lockfile; default legs leave MISE_ENV unset
       - name: Select mise environment
         if: ${{ matrix.mise-env }}
         shell: bash

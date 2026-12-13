@@ -153,19 +153,19 @@ impl ScanNeeds {
                 | RuleName::Hyphens
                 | RuleName::OctalValues => Self::NODES,
                 RuleName::SetValues => Self::SETS,
-                RuleName::Braces
+                RuleName::TrailingWhitespace
+                | RuleName::EmptyLines
+                | RuleName::NewLines
+                | RuleName::Braces
                 | RuleName::Brackets
                 | RuleName::Colons
                 | RuleName::Commas
                 | RuleName::CommentsIndentation => Self::FLOW,
                 RuleName::LineLength
-                | RuleName::TrailingWhitespace
                 | RuleName::DocumentStart
                 | RuleName::DocumentEnd
                 | RuleName::NewLineAtEndOfFile
                 | RuleName::Comments
-                | RuleName::EmptyLines
-                | RuleName::NewLines
                 | RuleName::InvalidAnchor
                 | RuleName::LintDirective => Self::NONE,
             })
@@ -317,6 +317,8 @@ pub struct ScanCollector<'a, 'c, 'n> {
     nodes: NodeIndex<'a>,
     scalars: ScalarRanges,
     sets: Option<SetMembers>,
+    events: usize,
+    event_budget: usize,
 }
 
 impl<'a, 'c, 'n> ScanCollector<'a, 'c, 'n> {
@@ -348,7 +350,22 @@ impl<'a, 'c, 'n> ScanCollector<'a, 'c, 'n> {
             scalars: ScalarRanges::default(),
             sets: (needs.covers(ScanNeeds::SETS) && may_contain_set(source))
                 .then(SetMembers::default),
+            events: 0,
+            event_budget: usize::MAX,
         }
+    }
+
+    /// Stops gathering after `events` events, so a source over its budget allocates no more;
+    /// the caller refuses it once the parse ends.
+    #[must_use]
+    pub(crate) const fn with_event_budget(mut self, events: usize) -> Self {
+        self.event_budget = events;
+        self
+    }
+
+    /// Events observed so far.
+    pub(crate) const fn events(&self) -> usize {
+        self.events
     }
 
     /// The byte range of an event in `source`.
@@ -370,6 +387,10 @@ impl<'a, 'c, 'n> ScanCollector<'a, 'c, 'n> {
     }
 
     pub fn observe(&mut self, item: &EventItem<'_>) {
+        self.events = self.events.saturating_add(1);
+        if self.events > self.event_budget {
+            return;
+        }
         let _ = self.scanner.observe(item);
         if self.needs.wants_ranges() {
             let range = self.byte_range(item);

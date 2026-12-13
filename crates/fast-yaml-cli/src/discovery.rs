@@ -233,6 +233,8 @@ pub enum BatchSource {
     Paths(Vec<InputPath>),
     /// One path per line on stdin
     StdinList,
+    /// The lines of a stdin list already read, for a command that needs the files twice
+    Listed(String),
 }
 
 /// Origin of a discovered file.
@@ -337,6 +339,7 @@ impl FileDiscovery {
         match source {
             BatchSource::Paths(paths) => self.discover(paths),
             BatchSource::StdinList => self.discover_from_stdin(),
+            BatchSource::Listed(list) => self.discover_from_reader(list.as_bytes()),
         }
     }
 

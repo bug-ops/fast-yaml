@@ -44,12 +44,12 @@ describe('safeDump of Set and Map', () => {
   });
 
   it('rejects members that are the same YAML value', () => {
-    expect(() => safeDump(new Set([null, undefined]))).toThrow(/two Set members/);
+    expect(() => safeDump(new Set([null, undefined]))).toThrow(/two set members/);
     const nullKeys = new Map<unknown, unknown>([
       [null, 1],
       [undefined, 2],
     ]);
-    expect(() => safeDump(nullKeys)).toThrow(/two Map keys/);
+    expect(() => safeDump(nullKeys)).toThrow(/two mapping keys/);
   });
 
   it('throws a JS error, not a panic, for an object that only claims the tag', () => {

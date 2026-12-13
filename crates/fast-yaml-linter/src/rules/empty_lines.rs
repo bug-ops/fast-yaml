@@ -1,13 +1,40 @@
 //! Rule to check empty lines.
 
 use super::RuleId;
+use crate::DiagnosticSink;
 use crate::OneBased;
 use crate::config::RuleName;
 use serde::{Deserialize, Serialize};
 
 use crate::config::{Limit, RuleOptions};
 use crate::context::source_lines;
+use crate::source::offset::ByteOffset;
 use crate::{Finding, LintConfig, LintContext, Severity, Span};
+
+/// Offers to delete the lines of `run`, which ends at byte `end`, that are past `limit`.
+fn removing_excess(
+    finding: Finding,
+    context: &LintContext,
+    run: &[(usize, &str)],
+    limit: Limit,
+    end: usize,
+) -> Finding {
+    let Limit::Max(keep) = limit else {
+        return finding;
+    };
+    let Some(&(from, _)) = usize::try_from(keep).ok().and_then(|keep| run.get(keep)) else {
+        return finding;
+    };
+    let edit = context
+        .source_context()
+        .span_at(ByteOffset::new(from), end - from);
+    let message = "remove the extra empty lines";
+    if context.in_scalar_content(edit) {
+        finding.with_suggestion(message, edit, None)
+    } else {
+        finding.with_fix(message, edit, None)
+    }
+}
 
 /// Linting rule for empty lines.
 ///
@@ -71,16 +98,20 @@ impl super::LintRule for EmptyLinesRule {
 }
 
 impl super::SourceRule for EmptyLinesRule {
-    fn check(&self, context: &LintContext, config: &LintConfig) -> Vec<Finding> {
+    fn check_into(
+        &self,
+        context: &LintContext,
+        config: &LintConfig,
+        sink: &mut DiagnosticSink<'_>,
+    ) {
         let source = context.source();
         let options = &config.rules.empty_lines.options;
         let (max, max_start, max_end) = (options.max, options.max_start, options.max_end);
 
-        let mut diagnostics = Vec::new();
         let lines: Vec<(usize, &str)> = source_lines(source).collect();
 
         if lines.is_empty() {
-            return diagnostics;
+            return;
         }
         let source_context = context.source_context();
 
@@ -88,7 +119,7 @@ impl super::SourceRule for EmptyLinesRule {
         let mut empty_count = 0;
         let mut empty_start_line = OneBased::FIRST;
 
-        for (idx, (_, line)) in lines.iter().enumerate() {
+        for (idx, (offset, line)) in lines.iter().enumerate() {
             let line_num = OneBased::from_index(idx);
 
             if line.trim().is_empty() {
@@ -116,11 +147,19 @@ impl super::SourceRule for EmptyLinesRule {
                             "in document"
                         };
 
-                        diagnostics.push(
-                            Finding::new(format!(
-                                    "too many consecutive empty lines {position} (expected at most {limit}, found {empty_count})"
-                                ), span),
+                        let finding = Finding::new(
+                            format!(
+                                "too many consecutive empty lines {position} (expected at most {limit}, found {empty_count})"
+                            ),
+                            span,
                         );
+                        sink.push(removing_excess(
+                            finding,
+                            context,
+                            lines.get(empty_start_line.index()..idx).unwrap_or_default(),
+                            limit,
+                            *offset,
+                        ));
                     }
 
                     empty_count = 0;
@@ -133,14 +172,20 @@ impl super::SourceRule for EmptyLinesRule {
             let location = source_context.location_at(source_context.line_start(empty_start_line));
             let span = Span::new(location, location);
 
-            diagnostics.push(
-                Finding::new(format!(
-                        "too many consecutive empty lines at document end (expected at most {max_end}, found {empty_count})"
-                    ), span),
+            let finding = Finding::new(
+                format!(
+                    "too many consecutive empty lines at document end (expected at most {max_end}, found {empty_count})"
+                ),
+                span,
             );
+            sink.push(removing_excess(
+                finding,
+                context,
+                lines.get(empty_start_line.index()..).unwrap_or_default(),
+                max_end,
+                source.len(),
+            ));
         }
-
-        diagnostics
     }
 }
 

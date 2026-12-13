@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 
 import pytest
+from _fy_support import untyped_lint_config
 
 from fast_yaml._core import lint
 
@@ -556,21 +557,21 @@ class TestPerRuleSeverity:
         import pytest
 
         with pytest.raises(ValueError, match="unknown severity"):
-            lint.LintConfig(rules={"duplicate-key": "critical"})
+            untyped_lint_config(rules={"duplicate-key": "critical"})
 
     def test_with_rule_config_invalid_severity(self):
         """Invalid severity in builder raises ValueError."""
         import pytest
 
         with pytest.raises(ValueError, match="unknown severity"):
-            lint.LintConfig().with_rule_config("duplicate-key", severity="critical")
+            untyped_lint_config().with_rule_config("duplicate-key", severity="critical")
 
     def test_unknown_rule_is_rejected(self):
         """Unknown rule code raises ValueError naming the rule."""
         import pytest
 
         with pytest.raises(ValueError, match="unknown rule 'nonexistent-rule'"):
-            lint.LintConfig(rules={"nonexistent-rule": {"severity": "error"}})
+            untyped_lint_config(rules={"nonexistent-rule": {"severity": "error"}})
 
     def test_all_four_severity_values(self):
         """All four severity values are accepted."""

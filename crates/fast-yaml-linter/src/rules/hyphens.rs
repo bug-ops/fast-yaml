@@ -2,6 +2,7 @@
 
 use super::RuleId;
 use super::spacing::SpaceViolation;
+use crate::DiagnosticSink;
 use crate::config::RuleName;
 use serde::{Deserialize, Serialize};
 
@@ -10,7 +11,7 @@ use crate::rules::token_stream::{
     scanner,
     tokens::{Kind, Token},
 };
-use crate::{Finding, LintConfig, LintContext, Severity};
+use crate::{LintConfig, LintContext, Severity};
 
 /// Linting rule for hyphen spacing.
 ///
@@ -66,16 +67,20 @@ impl super::LintRule for HyphensRule {
 }
 
 impl super::SourceRule for HyphensRule {
-    fn check(&self, context: &LintContext, config: &LintConfig) -> Vec<Finding> {
+    fn check_into(
+        &self,
+        context: &LintContext,
+        config: &LintConfig,
+        sink: &mut DiagnosticSink<'_>,
+    ) {
         let settings = &config.rules.hyphens;
         let max_spaces = settings.options.max_spaces_after;
         let source_context = context.source_context();
 
         if !may_hold_block_entry(context.source()) {
-            return Vec::new();
+            return;
         }
 
-        let mut diagnostics = Vec::new();
         let mut entry: Option<Token> = None;
         scanner::scan(
             context.source(),
@@ -87,9 +92,11 @@ impl super::SourceRule for HyphensRule {
                 {
                     let spaces = token.start.index - hyphen.end.index;
                     if max_spaces.exceeded_by(spaces) {
-                        diagnostics.push(SpaceViolation::TooMany.finding(
+                        sink.push(SpaceViolation::TooMany.finding(
                             source_context,
                             token.start.pointer,
+                            spaces,
+                            max_spaces,
                             format!(
                                 "too many spaces after hyphen (expected at most {max_spaces}, found {spaces})"
                             ),
@@ -101,7 +108,6 @@ impl super::SourceRule for HyphensRule {
                 }
             },
         );
-        diagnostics
     }
 }
 

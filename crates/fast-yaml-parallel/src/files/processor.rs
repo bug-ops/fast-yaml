@@ -8,29 +8,20 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use fast_yaml_core::emitter::{Emitter, EmitterConfig};
-use fast_yaml_core::limits::MaxScanAhead;
-use fast_yaml_core::{EmitError, LimitKind, NormalizedInput, ParseError, has_comments_normalized};
+use fast_yaml_core::limits::{MaxInputBytes, MaxScanAhead};
+use fast_yaml_core::{CommentPolicy, EmitError, LimitKind, NormalizedInput, ParseError};
 use rayon::prelude::*;
 
 use crate::atomic::{FileId, HardLinkPolicy, SymlinkPolicy, SymlinkRefused, stat_identified};
 use crate::config::{Config, MIN_PARALLEL_ITEMS};
 use crate::error::{Error, Result};
+use crate::files::base_dir::BaseDir;
 use crate::io::{read_file, read_file_identified, read_file_no_follow};
 use crate::pool;
 use crate::result::{BatchResult, FileOutcome, FileResult};
 use crate::scan_ahead::ScanAheadLane;
 use crate::trace::debug_event;
 use crate::workers::Workers;
-
-/// Whether formatting may discard YAML comments, which the emitter cannot preserve.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum CommentPolicy {
-    /// Fail files that contain comments with [`Error::CommentsWouldBeStripped`].
-    #[default]
-    Reject,
-    /// Format regardless and drop the comments.
-    Strip,
-}
 
 /// Formatted content of one file together with whether it differs from the original.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,6 +49,7 @@ pub struct InPlaceTarget {
     path: PathBuf,
     hard_links: HardLinkPolicy,
     symlinks: SymlinkPolicy,
+    base_dir: Option<BaseDir>,
 }
 
 impl InPlaceTarget {
@@ -68,7 +60,15 @@ impl InPlaceTarget {
             path,
             hard_links,
             symlinks: SymlinkPolicy::Follow,
+            base_dir: None,
         }
+    }
+
+    /// Confines the target to `base`; without it the path is trusted as given.
+    #[must_use]
+    pub fn with_base_dir(mut self, base: BaseDir) -> Self {
+        self.base_dir = Some(base);
+        self
     }
 
     /// Sets what happens when the path itself is a symlink; [`SymlinkPolicy::Follow`] unless set.
@@ -89,6 +89,104 @@ impl InPlaceTarget {
     pub fn path(&self) -> &Path {
         &self.path
     }
+
+    /// Reads the file, hands its text to `transform` and writes the result back.
+    ///
+    /// The one in-place write path: the read honors the [`SymlinkPolicy`] and the [`BaseDir`],
+    /// the write is atomic, follows the [`HardLinkPolicy`] and is bound to the file that was read. `transform`
+    /// returns `None` to leave the file alone.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RewriteError::File`] when the file cannot be read within `max_input` or written,
+    /// and [`RewriteError::Transform`] with the error of `transform`, in which case nothing is
+    /// written.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use fast_yaml_core::limits::MaxInputBytes;
+    /// use fast_yaml_parallel::{HardLinkPolicy, InPlaceTarget};
+    ///
+    /// let target = InPlaceTarget::new("a.yaml".into(), HardLinkPolicy::Refuse);
+    /// let done = target.rewrite(MaxInputBytes::DEFAULT, |text| {
+    ///     Ok::<_, std::convert::Infallible>(Some(text.replace("\r\n", "\n")))
+    /// });
+    /// ```
+    pub fn rewrite<E>(
+        &self,
+        max_input: MaxInputBytes,
+        transform: impl FnOnce(&str) -> std::result::Result<Option<String>, E>,
+    ) -> std::result::Result<Rewrite, RewriteError<E>> {
+        self.check_base_dir().map_err(|source| {
+            RewriteError::File(Error::Io {
+                path: self.path.clone(),
+                source,
+            })
+        })?;
+        let (content, id) =
+            read_under(&self.path, self.symlinks, max_input).map_err(RewriteError::File)?;
+        match transform(&content).map_err(RewriteError::Transform)? {
+            Some(new) if new != content => {
+                self.write(&new, id).map_err(RewriteError::File)?;
+                Ok(Rewrite::Written)
+            }
+            _ => Ok(Rewrite::Unchanged),
+        }
+    }
+
+    /// Writes `content` back to the file `expected`.
+    fn write(&self, content: &str, expected: Option<FileId>) -> Result<()> {
+        let write_error = |source| Error::Write {
+            path: self.path.clone(),
+            source,
+        };
+        self.check_base_dir().map_err(write_error)?;
+        if self.symlinks == SymlinkPolicy::Refuse {
+            SymlinkRefused::check(&self.path).map_err(write_error)?;
+        }
+        FileProcessor::write_file_atomic(&self.path, content, self.hard_links, expected)
+    }
+}
+
+impl InPlaceTarget {
+    fn check_base_dir(&self) -> std::io::Result<()> {
+        self.base_dir
+            .as_ref()
+            .map_or(Ok(()), |base| base.check(&self.path, self.symlinks))
+    }
+}
+
+/// Reads `path` under the symlink policy, returning the identity a write must be bound to.
+fn read_under(
+    path: &Path,
+    symlinks: SymlinkPolicy,
+    max: MaxInputBytes,
+) -> Result<(String, Option<FileId>)> {
+    match symlinks {
+        SymlinkPolicy::Follow => read_file_identified(path, max),
+        SymlinkPolicy::Refuse => read_file_no_follow(path, max),
+    }
+}
+
+/// What [`InPlaceTarget::rewrite`] did to the file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rewrite {
+    /// The transform asked for no change, so nothing was written.
+    Unchanged,
+    /// The new content was written.
+    Written,
+}
+
+/// Why [`InPlaceTarget::rewrite`] left the file alone.
+#[derive(Debug, thiserror::Error)]
+pub enum RewriteError<E> {
+    /// Reading or writing the file failed.
+    #[error(transparent)]
+    File(Error),
+    /// The transform refused the content.
+    #[error(transparent)]
+    Transform(E),
 }
 
 /// Parallel file processor for batch YAML operations.
@@ -105,6 +203,9 @@ impl InPlaceTarget {
 /// - **For libraries**: Document that paths must be trusted
 /// - **Path traversal**: No canonicalization or ".." filtering is performed
 /// - **Symlinks**: Followed without validation (use OS permissions for access control)
+///
+/// An [`InPlaceTarget`] confined by [`InPlaceTarget::with_base_dir`] is the exception: it is
+/// refused outside its [`BaseDir`] or behind a linked directory.
 ///
 /// If your application accepts user-controlled paths, validate them before calling
 /// these methods. Example validation:
@@ -182,8 +283,9 @@ impl FileProcessor {
     /// Format files and return `(path, output)` pairs without writing anything.
     ///
     /// Each file is read once; `output.changed` reports whether formatting would alter it.
-    /// With [`CommentPolicy::Reject`], files containing comments yield
-    /// [`Error::CommentsWouldBeStripped`].
+    /// With [`CommentPolicy::Keep`], comments are written back; a file with a comment that
+    /// has no place in the output yields an error of kind
+    /// [`ErrorKind::Comments`](crate::ErrorKind::Comments).
     ///
     /// # Examples
     ///
@@ -194,7 +296,7 @@ impl FileProcessor {
     ///
     /// let processor = FileProcessor::new();
     /// let paths = [PathBuf::from("a.yaml")];
-    /// for (path, result) in processor.format_files(&paths, &EmitterConfig::new(), CommentPolicy::Reject) {
+    /// for (path, result) in processor.format_files(&paths, &EmitterConfig::new(), CommentPolicy::Keep) {
     ///     match result {
     ///         Ok(out) if out.changed => println!("{} would change", path.display()),
     ///         Ok(_) => {}
@@ -209,10 +311,7 @@ impl FileProcessor {
         comments: CommentPolicy,
     ) -> Vec<(PathBuf, Result<FormatOutput>)> {
         let lane = self.lane();
-        let process_file = |path: &Path| {
-            self.format_content(path, SymlinkPolicy::Follow, emitter_config, comments, &lane)
-                .map(|(output, _)| output)
-        };
+        let process_file = |path: &Path| self.format_content(path, emitter_config, comments, &lane);
 
         if self.should_use_sequential(paths) {
             paths
@@ -253,7 +352,7 @@ impl FileProcessor {
     /// let batch = FileProcessor::new().check_format(
     ///     &[PathBuf::from("a.yaml")],
     ///     &EmitterConfig::new(),
-    ///     CommentPolicy::Reject,
+    ///     CommentPolicy::Keep,
     /// );
     /// println!("{} of {} files would change", batch.changed(), batch.total());
     /// ```
@@ -271,9 +370,8 @@ impl FileProcessor {
         let lane = self.lane();
         let check = |path: &PathBuf| {
             let start = Instant::now();
-            match self.format_content(path, SymlinkPolicy::Follow, emitter_config, comments, &lane)
-            {
-                Ok((output, _)) => {
+            match self.format_content(path, emitter_config, comments, &lane) {
+                Ok(output) => {
                     let duration = start.elapsed();
                     let outcome = if output.changed {
                         FileOutcome::Changed { duration }
@@ -304,8 +402,8 @@ impl FileProcessor {
 
     /// Format files in place (write back if changed).
     ///
-    /// With [`CommentPolicy::Reject`], files containing comments are reported as
-    /// [`Error::CommentsWouldBeStripped`] and left untouched. Each target's
+    /// With [`CommentPolicy::Keep`], comments are written back; a file with a comment that
+    /// has no place in the output is reported as failed and left untouched. Each target's
     /// [`HardLinkPolicy`] decides what happens to a file with several hard links.
     pub fn format_in_place(
         &self,
@@ -387,52 +485,43 @@ impl FileProcessor {
     }
 
     /// Reads `path` once, enforces the size limit and comment policy, and formats it.
-    ///
-    /// Also returns the identity of the file that was read, which a write must be bound to.
     fn format_content(
         &self,
         path: &Path,
-        symlinks: SymlinkPolicy,
         emitter_config: &EmitterConfig,
         comments: CommentPolicy,
         lane: &ScanAheadLane,
-    ) -> Result<(FormatOutput, Option<FileId>)> {
-        let max = self.config.max_input_bytes();
-        let (content, id) = match symlinks {
-            SymlinkPolicy::Follow => read_file_identified(path, max)?,
-            SymlinkPolicy::Refuse => read_file_no_follow(path, max)?,
-        };
+    ) -> Result<FormatOutput> {
+        let (content, _) = read_under(path, SymlinkPolicy::Follow, self.config.max_input_bytes())?;
+        Self::format_text(path, &content, emitter_config, comments, lane)
+    }
 
-        let normalized = NormalizedInput::new(&content).map_err(|source| Error::Format {
+    /// Formats `content`, the text of `path`, under the comment policy.
+    fn format_text(
+        path: &Path,
+        content: &str,
+        emitter_config: &EmitterConfig,
+        comments: CommentPolicy,
+        lane: &ScanAheadLane,
+    ) -> Result<FormatOutput> {
+        let normalized = NormalizedInput::new(content).map_err(|source| Error::Format {
             path: path.to_path_buf(),
             source: source.into(),
         })?;
         let format_at = |limit: MaxScanAhead| {
-            let mut limited = emitter_config.clone();
+            let mut limited = emitter_config.clone().with_comments(comments);
             limited.parse_limits.max_scan_ahead = limit;
-            let formatted =
-                Emitter::format_normalized(&normalized, &limited).map_err(|source| {
-                    Error::Format {
-                        path: path.to_path_buf(),
-                        source,
-                    }
-                })?;
-
-            if comments == CommentPolicy::Reject
-                && has_comments_normalized(&normalized, limit)
-                    .map_err(|source| Error::CommentScan { source })?
-            {
-                return Err(Error::CommentsWouldBeStripped);
-            }
-            Ok(formatted)
+            Emitter::format_normalized(&normalized, &limited).map_err(|source| Error::Format {
+                path: path.to_path_buf(),
+                source,
+            })
         };
         let formatted = lane.run(format_at, exceeds_scan_ahead)?;
 
-        let output = FormatOutput {
+        Ok(FormatOutput {
             changed: content != formatted,
             formatted,
-        };
-        Ok((output, id))
+        })
     }
 
     /// Format a single file in place
@@ -446,37 +535,20 @@ impl FileProcessor {
         let start = std::time::Instant::now();
         let path = target.path();
 
-        let read = self.format_content(path, target.symlinks, emitter_config, comments, lane);
-        let (output, id) = match read {
-            Ok(read) => read,
-            Err(error) => return Self::failed(path, error, start.elapsed()),
-        };
-
-        if output.changed
-            && let Err(error) = Self::write_target(target, &output.formatted, id)
-        {
-            return Self::failed(path, error, start.elapsed());
-        }
-
+        let rewrite = target.rewrite(self.config.max_input_bytes(), |content| {
+            Self::format_text(path, content, emitter_config, comments, lane)
+                .map(|output| output.changed.then_some(output.formatted))
+        });
         let duration = start.elapsed();
-        let outcome = if output.changed {
-            FileOutcome::Changed { duration }
-        } else {
-            FileOutcome::Unchanged { duration }
+        let outcome = match rewrite {
+            Ok(Rewrite::Written) => FileOutcome::Changed { duration },
+            Ok(Rewrite::Unchanged) => FileOutcome::Unchanged { duration },
+            Err(RewriteError::File(error) | RewriteError::Transform(error)) => {
+                return Self::failed(path, error, duration);
+            }
         };
 
         FileResult::new(path.to_path_buf(), outcome)
-    }
-
-    /// Writes the formatted content of `target` back to the file `expected`.
-    fn write_target(target: &InPlaceTarget, content: &str, expected: Option<FileId>) -> Result<()> {
-        if target.symlinks == SymlinkPolicy::Refuse {
-            SymlinkRefused::check(&target.path).map_err(|source| Error::Write {
-                path: target.path.clone(),
-                source,
-            })?;
-        }
-        Self::write_file_atomic(&target.path, content, target.hard_links, expected)
     }
 
     /// Processes files in parallel using Rayon's `par_iter`
@@ -707,11 +779,6 @@ const fn exceeds_scan_ahead(error: &Error) -> bool {
                 ..
             }),
             ..
-        } | Error::CommentScan {
-            source: ParseError::LimitExceeded {
-                kind: LimitKind::ScanAhead(_),
-                ..
-            },
         }
     )
 }
@@ -725,6 +792,7 @@ impl Default for FileProcessor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ErrorKind;
     use fast_yaml_core::limits::MaxInputBytes;
     use std::assert_matches;
     use std::fs;
@@ -748,7 +816,7 @@ mod tests {
         std::os::unix::fs::symlink(&victim, &link).unwrap();
         let processor = FileProcessor::new();
         let run = |target: InPlaceTarget| {
-            processor.format_in_place(&[target], &EmitterConfig::default(), CommentPolicy::Reject)
+            processor.format_in_place(&[target], &EmitterConfig::default(), CommentPolicy::Keep)
         };
 
         let refused = run(in_place(&link).with_symlinks(SymlinkPolicy::Refuse));
@@ -1190,7 +1258,7 @@ mod tests {
         let results = FileProcessor::new().format_files(
             &[clean, dirty],
             &EmitterConfig::new(),
-            CommentPolicy::Reject,
+            CommentPolicy::Keep,
         );
 
         assert!(!results[0].1.as_ref().unwrap().changed);
@@ -1202,19 +1270,19 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let messy = create_test_file(&dir, "messy.yaml", "a:   1\n");
         let clean = create_test_file(&dir, "clean.yaml", "a: 1\n");
-        let commented = create_test_file(&dir, "commented.yaml", "a: 1 # note\n");
+        let commented = create_test_file(&dir, "commented.yaml", "? - a # c\n: v\n");
         let missing = dir.path().join("missing.yaml");
         let paths = [messy.clone(), clean.clone(), commented, missing.clone()];
 
         let batch =
-            FileProcessor::new().check_format(&paths, &EmitterConfig::new(), CommentPolicy::Reject);
+            FileProcessor::new().check_format(&paths, &EmitterConfig::new(), CommentPolicy::Keep);
 
         assert_eq!(batch.total(), 4);
         assert_eq!(
             (batch.changed(), batch.unchanged(), batch.failed()),
             (1, 1, 2)
         );
-        assert_matches!(batch.errors()[0].1, Error::CommentsWouldBeStripped);
+        assert_eq!(batch.errors()[0].1.kind(), ErrorKind::Comments);
         assert_eq!(batch.errors()[1].0, missing);
         assert_eq!(fs::read_to_string(&messy).unwrap(), "a:   1\n");
         assert_eq!(fs::read_to_string(&clean).unwrap(), "a: 1\n");
@@ -1223,7 +1291,7 @@ mod tests {
     #[test]
     fn test_check_format_of_nothing_is_an_empty_success() {
         let batch =
-            FileProcessor::new().check_format(&[], &EmitterConfig::new(), CommentPolicy::Reject);
+            FileProcessor::new().check_format(&[], &EmitterConfig::new(), CommentPolicy::Keep);
         assert_eq!(batch.total(), 0);
         assert!(batch.is_success());
     }
@@ -1235,29 +1303,28 @@ mod tests {
         let processor = FileProcessor::new();
         let cfg = EmitterConfig::new();
 
-        let rejected =
-            processor.format_files(std::slice::from_ref(&path), &cfg, CommentPolicy::Reject);
-        assert_matches!(rejected[0].1, Err(Error::CommentsWouldBeStripped));
+        let kept = processor.format_files(std::slice::from_ref(&path), &cfg, CommentPolicy::Keep);
+        assert_eq!(kept[0].1.as_ref().unwrap().formatted, "a: 1 # note\n");
 
         let stripped =
             processor.format_files(std::slice::from_ref(&path), &cfg, CommentPolicy::Strip);
-        assert!(stripped[0].1.as_ref().unwrap().changed);
+        assert_eq!(stripped[0].1.as_ref().unwrap().formatted, "a: 1\n");
     }
 
     #[test]
-    fn test_format_in_place_reject_leaves_file_untouched() {
+    fn test_format_in_place_unplaceable_comment_leaves_file_untouched() {
         let dir = TempDir::new().unwrap();
-        let content = "a: foo\n  \"bar\nb: 1 # real comment\n";
+        let content = "? - a # c\n  - b\n: v\n";
         let path = create_test_file(&dir, "c.yaml", content);
 
         let result = FileProcessor::new().format_in_place(
             &[in_place(&path)],
             &EmitterConfig::new(),
-            CommentPolicy::Reject,
+            CommentPolicy::Keep,
         );
 
         assert_eq!(result.failed(), 1);
-        assert_matches!(result.errors()[0].1, Error::CommentsWouldBeStripped);
+        assert_eq!(result.errors()[0].1.kind(), ErrorKind::Comments);
         assert_eq!(fs::read_to_string(&path).unwrap(), content);
     }
 
@@ -1269,7 +1336,7 @@ mod tests {
         let result = FileProcessor::new().format_in_place(
             &[in_place(&path)],
             &EmitterConfig::new(),
-            CommentPolicy::Reject,
+            CommentPolicy::Keep,
         );
 
         assert_eq!((result.succeeded(), result.changed()), (1, 0));
@@ -1386,7 +1453,7 @@ mod tests {
 
         let strict = FileProcessor::with_config(limited(64));
         let results =
-            strict.format_files(std::slice::from_ref(&path), &emitter, CommentPolicy::Reject);
+            strict.format_files(std::slice::from_ref(&path), &emitter, CommentPolicy::Keep);
         assert_matches!(
             &results[0].1,
             Err(e) if is_scan_ahead_rejection(e),
@@ -1394,7 +1461,7 @@ mod tests {
         );
 
         let default = FileProcessor::new();
-        let results = default.format_files(&[path], &emitter, CommentPolicy::Reject);
+        let results = default.format_files(&[path], &emitter, CommentPolicy::Keep);
         assert!(results[0].1.is_ok(), "{results:?}");
     }
 
@@ -1405,7 +1472,7 @@ mod tests {
         let emitter = EmitterConfig::new();
 
         let strict = FileProcessor::with_config(limited(64));
-        let batch = strict.format_in_place(&[in_place(&path)], &emitter, CommentPolicy::Reject);
+        let batch = strict.format_in_place(&[in_place(&path)], &emitter, CommentPolicy::Keep);
         assert_eq!(batch.failed(), 1);
         assert!(
             batch
@@ -1414,11 +1481,8 @@ mod tests {
                 .all(|(_, e)| is_scan_ahead_rejection(e))
         );
 
-        let batch = FileProcessor::new().format_in_place(
-            &[in_place(&path)],
-            &emitter,
-            CommentPolicy::Reject,
-        );
+        let batch =
+            FileProcessor::new().format_in_place(&[in_place(&path)], &emitter, CommentPolicy::Keep);
         assert_eq!(batch.failed(), 0);
     }
 
@@ -1571,7 +1635,7 @@ mod tests {
         let batch = FileProcessor::new().format_in_place(
             &targets,
             &EmitterConfig::default(),
-            CommentPolicy::Reject,
+            CommentPolicy::Keep,
         );
         assert_eq!(batch.failed(), 0);
         assert_eq!(fs::read_to_string(&first).unwrap(), "a: 1\n");

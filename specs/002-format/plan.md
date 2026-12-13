@@ -104,7 +104,7 @@ Input size (`MaxInputBytes`), scan-ahead (`MaxScanAhead`), depth, and alias limi
 | Golden/regression | `tests/emit_golden.rs`, `streaming_format_regressions.rs` | layouts at every indent, directives, anchors |
 | Property | proptest `emit_roundtrip_proptest.rs` | block emit round-trips at every indent |
 | Fuzz | `fuzz/fuzz_targets/format.rs` | no panic, idempotency |
-| CLI integration | `crates/fast-yaml-cli/tests` | dry-run exit codes, comment guard, in-place |
+| CLI integration | `crates/fast-yaml-cli/tests` | dry-run exit codes, comment preservation, in-place |
 | Manual | fixtures in `tests/fixtures/` | idempotency sweep (`--strip-comments`) |
 
 Missing tests worth adding: duplicate-key preservation, error precedence (comment vs syntax).
@@ -137,3 +137,7 @@ Already shipped. Any change to default output is a breaking change before 1.0 an
 ## See Also
 
 - [[spec]]
+
+## Comments and blank lines
+
+Since #764 and #768 the formatter keeps comments; the design and contracts are in [[012-comment-preservation/spec]]. Statements above about refusing commented files are superseded.

@@ -1,6 +1,7 @@
 //! Rule to detect trailing whitespace.
 
 use super::RuleId;
+use crate::DiagnosticSink;
 use crate::OneBased;
 use crate::config::RuleName;
 use crate::{Finding, LintConfig, LintContext, Severity};
@@ -19,8 +20,12 @@ impl super::LintRule for TrailingWhitespaceRule {
 }
 
 impl super::SourceRule for TrailingWhitespaceRule {
-    fn check(&self, context: &LintContext, _config: &LintConfig) -> Vec<Finding> {
-        let mut diagnostics = Vec::new();
+    fn check_into(
+        &self,
+        context: &LintContext,
+        _config: &LintConfig,
+        sink: &mut DiagnosticSink<'_>,
+    ) {
         let ctx = context.source_context();
 
         for line_num in (0..ctx.line_count()).map(OneBased::from_index) {
@@ -31,15 +36,18 @@ impl super::SourceRule for TrailingWhitespaceRule {
                     let start = ctx.line_start(line_num).add_bytes(trimmed.len());
                     let span = ctx.span_at(start, line.len() - trimmed.len());
 
-                    let diagnostic = Finding::new("trailing whitespace detected".to_string(), span)
-                        .with_suggestion("remove trailing whitespace", span, None);
+                    let finding = Finding::new("trailing whitespace detected", span);
+                    let message = "remove trailing whitespace";
+                    let diagnostic = if context.in_scalar_content(span) {
+                        finding.with_suggestion(message, span, None)
+                    } else {
+                        finding.with_fix(message, span, None)
+                    };
 
-                    diagnostics.push(diagnostic);
+                    sink.push(diagnostic);
                 }
             }
         }
-
-        diagnostics
     }
 }
 

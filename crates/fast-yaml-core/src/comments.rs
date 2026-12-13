@@ -1,7 +1,7 @@
 //! Comment detection for YAML input.
 //!
-//! The formatter re-emits the parsed value tree and drops comments, so callers that must not
-//! lose them need to know beforehand whether the input has any.
+//! The parser does not report comments, so callers that need them (the linter, or a check
+//! before an operation that loses them) locate them from the event spans.
 
 use std::ops::{ControlFlow, Range};
 
@@ -9,7 +9,7 @@ use crate::error::ParseResult;
 use crate::events::{self, Event, EventItem, ScalarStyle};
 use crate::input::NormalizedInput;
 use crate::limits::MaxScanAhead;
-use crate::marker::{char_offset, line_starts};
+use crate::marker::{LineCursor, line_end, quoted_end};
 
 /// Returns `true` if `input` contains at least one YAML comment.
 ///
@@ -107,7 +107,7 @@ pub fn find_comments(input: &str, max: MaxScanAhead) -> ParseResult<Vec<Range<us
 ///
 /// The scanner works on the exact text it was built from; building it from a
 /// [`NormalizedInput`] guarantees that this is the text the parser sees (saphyr does not skip a
-/// leading BOM). It keeps a `Vec<char>` copy of the text, about four times its size.
+/// leading BOM). It keeps a copy of the text.
 ///
 /// # Examples
 ///
@@ -128,11 +128,10 @@ pub fn find_comments(input: &str, max: MaxScanAhead) -> ParseResult<Vec<Range<us
 /// ```
 #[derive(Debug)]
 pub struct CommentScanner {
-    chars: Vec<char>,
-    line_starts: Vec<usize>,
+    text: Box<str>,
+    positions: LineCursor,
+    /// Byte offset up to which the text is accounted for.
     cursor: usize,
-    // (char index, byte offset) of the last range end; hits arrive in source order
-    pos: (usize, usize),
     ranges: Vec<Range<usize>>,
 }
 
@@ -140,13 +139,10 @@ impl CommentScanner {
     /// Creates a scanner for `input`, the text whose events will be observed.
     #[must_use]
     pub fn new(input: &NormalizedInput<'_>) -> Self {
-        let chars: Vec<char> = input.as_str().chars().collect();
-        let line_starts = line_starts(&chars);
         Self {
-            chars,
-            line_starts,
+            text: input.as_str().into(),
+            positions: LineCursor::START,
             cursor: 0,
-            pos: (0, 0),
             ranges: Vec::new(),
         }
     }
@@ -156,19 +152,23 @@ impl CommentScanner {
     /// Returns `Break` as soon as at least one comment has been located, so a caller that only
     /// asks whether a comment exists can stop parsing; callers that want every comment ignore it.
     pub fn observe(&mut self, item: &EventItem<'_>) -> ControlFlow<()> {
-        if let Event::Scalar { style, .. } = item.event {
-            let (start, end) = (
-                char_offset(&self.line_starts, item.at),
-                char_offset(&self.line_starts, item.end),
-            );
+        // An implicit null has no text of its own, though its span may cover what follows it.
+        if let Event::Scalar {
+            ref value, style, ..
+        } = item.event
+            && !(value.is_empty() && style == ScalarStyle::Plain)
+        {
+            let start = self.positions.offset(&self.text, item.at);
+            let end = self.positions.offset(&self.text, item.end);
             if start != end && start >= self.cursor {
                 self.scan_gap(self.cursor, start);
                 self.cursor = match style {
-                    ScalarStyle::SingleQuoted => skip_quoted(&self.chars, start, '\''),
-                    ScalarStyle::DoubleQuoted => skip_quoted(&self.chars, start, '"'),
+                    ScalarStyle::SingleQuoted | ScalarStyle::DoubleQuoted => {
+                        quoted_end(&self.text, start)
+                    }
                     // The span includes the header line, which may carry a comment
                     ScalarStyle::Literal | ScalarStyle::Folded => {
-                        self.scan_gap(start, line_end(&self.chars, start).min(end));
+                        self.scan_gap(start, line_end(&self.text, start).min(end));
                         end
                     }
                     ScalarStyle::Plain => end,
@@ -194,21 +194,19 @@ impl CommentScanner {
     /// the text the scanner was built from and come in source order.
     #[must_use]
     pub fn finish(mut self) -> Vec<Range<usize>> {
-        self.scan_gap(self.cursor, self.chars.len());
+        self.scan_gap(self.cursor, self.text.len());
         self.ranges
     }
 
     fn scan_gap(&mut self, from: usize, to: usize) {
-        let to = to.min(self.chars.len());
+        let bytes = self.text.as_bytes();
+        let to = to.min(bytes.len());
         let mut i = from;
         while i < to {
-            let chars = &self.chars;
-            if chars[i] == '#' && (i == 0 || matches!(chars[i - 1], ' ' | '\t' | '\n' | '\r')) {
-                let end = line_end(chars, i);
-                let start_byte = self.pos.1 + byte_len(&chars[self.pos.0..i]);
-                let end_byte = start_byte + byte_len(&chars[i..end]);
-                self.ranges.push(start_byte..end_byte);
-                self.pos = (end, end_byte);
+            if bytes[i] == b'#' && (i == 0 || matches!(bytes[i - 1], b' ' | b'\t' | b'\n' | b'\r'))
+            {
+                let end = line_end(&self.text, i);
+                self.ranges.push(i..end);
                 i = end;
             }
             i += 1;
@@ -236,38 +234,6 @@ fn drive(
         }
     }
     Ok(())
-}
-
-fn byte_len(chars: &[char]) -> usize {
-    chars.iter().map(|c| c.len_utf8()).sum()
-}
-
-/// Index of the line terminator at or after `from`, or `chars.len()`.
-fn line_end(chars: &[char], from: usize) -> usize {
-    chars[from..]
-        .iter()
-        .position(|&c| c == '\n' || c == '\r')
-        .map_or(chars.len(), |p| from + p)
-}
-
-/// Returns the index just past the closing quote of the scalar opened at `open`.
-fn skip_quoted(chars: &[char], open: usize, quote: char) -> usize {
-    let mut i = open + 1;
-    while i < chars.len() {
-        match chars[i] {
-            '\\' if quote == '"' => i += 1,
-            c if c == quote => {
-                if quote == '\'' && chars.get(i + 1) == Some(&'\'') {
-                    i += 1;
-                } else {
-                    return i + 1;
-                }
-            }
-            _ => {}
-        }
-        i += 1;
-    }
-    chars.len()
 }
 
 #[cfg(test)]

@@ -1,6 +1,7 @@
 //! Rule to check for empty (implicit null) values.
 
 use super::RuleId;
+use crate::DiagnosticSink;
 use crate::config::RuleName;
 use serde::{Deserialize, Serialize};
 
@@ -70,19 +71,23 @@ impl super::LintRule for EmptyValuesRule {
 }
 
 impl super::SourceRule for EmptyValuesRule {
-    fn check(&self, context: &LintContext, config: &LintConfig) -> Vec<Finding> {
+    fn check_into(
+        &self,
+        context: &LintContext,
+        config: &LintConfig,
+        sink: &mut DiagnosticSink<'_>,
+    ) {
         let options = &config.rules.empty_values.options;
         if !options.forbid_in_block_mappings
             && !options.forbid_in_flow_mappings
             && !options.forbid_in_block_sequences
         {
-            return Vec::new();
+            return;
         }
 
         let source_context = context.source_context();
-        collect_empty_values(context, options)
-            .into_iter()
-            .map(|EmptyValue { kind, indicator }| {
+        let findings = collect_empty_values(context, options).into_iter().map(
+            |EmptyValue { kind, indicator }| {
                 let span = source_context.span_at(indicator.add_bytes(1), 0);
                 let message = match kind {
                     EmptyKind::Mapping(key) => {
@@ -95,8 +100,9 @@ impl super::SourceRule for EmptyValuesRule {
                     span,
                     Some(" null".to_string()),
                 )
-            })
-            .collect()
+            },
+        );
+        sink.extend(findings);
     }
 }
 

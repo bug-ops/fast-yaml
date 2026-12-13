@@ -13,10 +13,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::OneBased;
 use crate::config::RuleName;
 use crate::echo::{KEY_LIMIT, echo};
-use crate::rules::{LintDirectiveRule, OwnedRuleId, RuleRegistry, stamp};
-use crate::{
-    CommentKind, Diagnostic, DiagnosticCode, Finding, LintConfig, LintContext, SourceContext, Span,
-};
+use crate::rules::{OwnedRuleId, RuleRegistry};
+use crate::{CommentKind, DiagnosticCode, Finding, LintConfig, LintContext, SourceContext};
 
 /// yamllint rule names that do not match a fast-yaml code 1:1.
 static ALIASES: &[(&str, &[DiagnosticCode])] = &[
@@ -241,6 +239,8 @@ fn parse(comment: &str, known_code: impl Fn(&str) -> Option<DiagnosticCode>) -> 
         Some("enable") => Verb::Enable,
         Some("disable-line") => Verb::DisableLine,
         Some("disable-file") => Verb::DisableFile,
+        // Read by the formatter, which leaves the next entry as written; nothing to suppress.
+        Some("format-ignore") if prefix == Prefix::Fy => return Parsed::NotDirective,
         Some(other) if prefix == Prefix::Fy => {
             return Parsed::Invalid(format!(
                 "unknown lint directive verb `{}`",
@@ -301,17 +301,18 @@ pub struct Directives {
     /// Cumulative block state after each `disable` / `enable`, keyed by directive line.
     blocks: Vec<(OneBased, DisabledRules)>,
     lines: BTreeMap<OneBased, RuleSelector>,
-    warnings: Vec<Diagnostic>,
 }
 
 impl Directives {
-    /// Collects directives from the comments of `context` (BOM-stripped, as the rules see it).
+    /// Collects directives from the comments of `context` (BOM-stripped, as the rules see it),
+    /// reporting unusable ones to `warn` when the `lint-directive` rule is enabled.
     ///
     /// A source whose comments cannot be located has no directives.
     pub fn from_context(
         context: &LintContext<'_>,
         config: &LintConfig,
         registry: &RuleRegistry,
+        mut warn: impl FnMut(Finding),
     ) -> Self {
         let source = context.source();
         let mut this = Self::default();
@@ -328,7 +329,12 @@ impl Directives {
             })
         };
         let mut state = DisabledRules::default();
-        let mut problems: Vec<(Span, String)> = Vec::new();
+        let report = config.rules.is_enabled(RuleName::LintDirective);
+        let mut problem_at = |span, message: String| {
+            if report {
+                warn(Finding::new(message, span));
+            }
+        };
         let mut content_line = None;
 
         for comment in context.comments() {
@@ -340,7 +346,7 @@ impl Directives {
             let (kind, mut problem) = match parse(text, known_code) {
                 Parsed::NotDirective => continue,
                 Parsed::Invalid(problem) => {
-                    problems.push((comment.span, problem));
+                    problem_at(comment.span, problem);
                     continue;
                 }
                 Parsed::Directive { kind, problem } => (kind, problem),
@@ -393,17 +399,8 @@ impl Directives {
                 }
             }
             if let Some(problem) = problem {
-                problems.push((comment.span, problem));
+                problem_at(comment.span, problem);
             }
-        }
-
-        if config.rules.is_enabled(RuleName::LintDirective) {
-            // Same path as every other built-in rule: the code and severity come from the rule
-            let findings = problems
-                .into_iter()
-                .map(|(span, message)| Finding::new(message, span))
-                .collect();
-            this.warnings = stamp(&LintDirectiveRule, config, findings);
         }
         this
     }
@@ -413,26 +410,18 @@ impl Directives {
         self.disable_file
     }
 
-    /// Drops suppressed diagnostics and appends the directive warnings.
-    pub fn apply(self, diagnostics: &mut Vec<Diagnostic>) {
-        if !self.blocks.is_empty() || !self.lines.is_empty() {
-            diagnostics.retain(|d| !self.is_suppressed(d));
-        }
-        diagnostics.extend(self.warnings);
-    }
-
-    fn is_suppressed(&self, diagnostic: &Diagnostic) -> bool {
-        let line = diagnostic.span.start.line();
+    /// Whether a directive suppresses a diagnostic of `code` that starts on `line`.
+    pub fn suppresses(&self, code: &DiagnosticCode, line: OneBased) -> bool {
         let idx = self.blocks.partition_point(|(l, _)| *l <= line);
         let blocked = idx
             .checked_sub(1)
             .and_then(|i| self.blocks.get(i))
-            .is_some_and(|(_, state)| state.contains(&diagnostic.code));
+            .is_some_and(|(_, state)| state.contains(code));
         blocked
             || self
                 .lines
                 .get(&line)
-                .is_some_and(|selector| selector.matches(&diagnostic.code))
+                .is_some_and(|selector| selector.matches(code))
     }
 }
 
@@ -469,6 +458,7 @@ fn first_content_line(ctx: &SourceContext<'_>) -> OneBased {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Diagnostic;
     use crate::{Linter, Severity};
     use std::assert_matches;
 
@@ -700,7 +690,8 @@ mod tests {
         let late = "a: 1\n".to_owned() + &"# fy: disable-file\n".repeat(20_000);
         let start = std::time::Instant::now();
         let diagnostics = lint(&late);
-        assert_eq!(diagnostics.len(), 20_000);
+        // 20 000 warnings: the default cap plus its summary
+        assert_eq!(diagnostics.len(), 10_001);
         assert!(start.elapsed() < std::time::Duration::from_secs(10));
     }
 

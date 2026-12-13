@@ -7,7 +7,7 @@ use crate::limits;
 use crate::rule_input::ValueConverter;
 use fast_yaml_core::ParseLimits;
 use fast_yaml_core::limits::{AliasBytes, Depth, Documents, InputBytes, ScanAhead};
-use fast_yaml_linter::config::{CanonicalPath, IndentSize, IndentSpaces, RuleName};
+use fast_yaml_linter::config::{CanonicalPath, IndentSize, IndentSpaces, MaxDiagnostics, RuleName};
 use fast_yaml_linter::formatter::Findings;
 use fast_yaml_linter::rules::MarkerPresence;
 use fast_yaml_linter::{
@@ -477,6 +477,14 @@ fn parse_max_line_length(max: Option<i128>) -> PyResult<Option<NonZeroUsize>> {
     .transpose()
 }
 
+fn parse_max_diagnostics(count: Option<&Bound<'_, PyAny>>) -> PyResult<MaxDiagnostics> {
+    let Some(count) = count else {
+        return Ok(MaxDiagnostics::DEFAULT);
+    };
+    let count = limits::extract_in_range("max_diagnostics", 1, usize::MAX, count)?;
+    Ok(NonZeroUsize::new(count).map_or(MaxDiagnostics::DEFAULT, MaxDiagnostics::new))
+}
+
 fn parse_indent_size(size: i128) -> PyResult<IndentSize> {
     size.to_string()
         .parse()
@@ -558,6 +566,7 @@ impl PyLintConfig {
         max_input_bytes=None,
         max_scan_ahead=None,
         max_documents=None,
+        max_diagnostics=None,
     ))]
     #[expect(
         clippy::too_many_arguments,
@@ -576,10 +585,12 @@ impl PyLintConfig {
         max_input_bytes: Option<&Bound<'_, PyAny>>,
         max_scan_ahead: Option<&Bound<'_, PyAny>>,
         max_documents: Option<&Bound<'_, PyAny>>,
+        max_diagnostics: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
         let parse_limits =
             limits::parse_limits(max_depth, max_alias_bytes, max_scan_ahead, max_documents)?;
         let mut inner = RustLintConfig::new()
+            .with_max_diagnostics(parse_max_diagnostics(max_diagnostics)?)
             .with_parse_limits(parse_limits)
             .with_max_input_bytes(limits::bounded::<InputBytes>(
                 "max_input_bytes",
@@ -626,6 +637,18 @@ impl PyLintConfig {
         }
 
         Ok(Self { inner })
+    }
+
+    /// Sets how many diagnostics are returned (default 10 000); `None` resets to the default.
+    ///
+    /// The first ones by position are kept and one `diagnostic-limit` summary counts the rest.
+    fn with_max_diagnostics(&self, count: Option<&Bound<'_, PyAny>>) -> PyResult<Self> {
+        Ok(Self {
+            inner: self
+                .inner
+                .clone()
+                .with_max_diagnostics(parse_max_diagnostics(count)?),
+        })
     }
 
     /// Sets the maximum line length (`None` removes the limit).
@@ -921,6 +944,7 @@ fn given_findings(
                             py_suggestion.span.end.to_rust()?,
                         ),
                         replacement: py_suggestion.replacement,
+                        applicability: fast_yaml_linter::Applicability::default(),
                     })
                 })
                 .collect::<PyResult<Vec<_>>>()?;

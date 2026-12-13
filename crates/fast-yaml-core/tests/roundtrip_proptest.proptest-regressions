@@ -5,3 +5,5 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc 04883b49a8bb78cb8dea67bc898b5ff1b4bacd0863b9ff61402d01759b60800d # shrinks to bom = None, body = "!\n...\r$"
+cc eb870af25ae6a534667d5e4f0b484a1c8828d4d8f26577160589a413d242b5fd # shrinks to yaml = "- &a0\n  -\n    # \n    - a\n"
+cc b2d19527eccfc482a3b296e8442374bbf85ab2e485fac2647935257323921e4b # shrinks to yaml = "-\n  -\n    # \n    a: a\n"

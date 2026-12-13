@@ -41,7 +41,7 @@
     deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
 )]
 
-/// Comment detection for inputs the formatter would strip comments from.
+/// Comment detection for YAML input.
 pub mod comments;
 /// YAML emitter for serializing documents to strings.
 pub mod emitter;
@@ -54,6 +54,10 @@ pub mod events;
 pub mod fs;
 /// Validated, BOM-normalized parser input.
 pub mod input;
+/// Conversion of [`Value`] to the JSON data model.
+#[cfg(feature = "json")]
+#[cfg_attr(docsrs, doc(cfg(feature = "json")))]
+pub mod json;
 mod keys;
 /// Resource limits (nesting depth, alias expansion) enforced while parsing.
 pub mod limits;
@@ -80,13 +84,21 @@ pub mod value;
 pub mod streaming;
 
 pub use comments::{CommentScanner, find_comments, has_comments, has_comments_normalized};
-pub use emitter::{Emitter, EmitterConfig, Layout};
+pub use emitter::{
+    DumpDocument, DumpError, Emitter, EmitterConfig, Failure, HostShape, HostTracker, HostWalker,
+    Layout, Step, walk_host,
+};
 pub use encoding::{
     DecodeError, EncodingEvidence, UnsupportedEncoding, decode_input, decode_input_owned,
 };
-pub use error::{EmitError, EmitResult, ParseError, ParseResult, SyntaxError};
+pub use error::{
+    EmitError, EmitResult, ParseError, ParseResult, SyntaxError, UnsupportedCommentKind,
+};
 pub use events::ScalarStyle;
 pub use input::NormalizedInput;
+#[cfg(feature = "json")]
+#[cfg_attr(docsrs, doc(cfg(feature = "json")))]
+pub use json::{JsonError, value_to_json};
 pub use keys::{KeyError, KeyKind};
 pub use limits::{
     DumpBudget, Indent, InputTooLarge, LimitKind, LimitRangeError, MaxAliasBytes, MaxDepth,
@@ -98,4 +110,5 @@ pub use options::{DuplicateMergeKeys, KeyDomain, LoadOptions, SetValues};
 pub use parser::{Parser, strip_bom};
 pub use position::{DocumentCount, DocumentIndex, LineCount, OneBased, SourcePosition};
 pub use scalar::{BigIntRef, IntRadix, ResolvedScalar, resolve_scalar};
+pub use streaming::{BlankLines, CommentPolicy, FormatStyle, QuoteStyle};
 pub use value::{BigInt, Float, Mapping, Set, Value};

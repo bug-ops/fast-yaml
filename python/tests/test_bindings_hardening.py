@@ -115,15 +115,23 @@ def _in_place(paths, **options):
     return batch.format_files_in_place([str(path) for path in paths], **options)
 
 
-def test_in_place_refuses_comments_by_default(tmp_path):
+def test_in_place_keeps_comments_by_default(tmp_path):
     path = tmp_path / "c.yaml"
     path.write_text("a:   1  # keep me\n")
+    assert _in_place([path]).changed == 1
+    assert path.read_text() == "a: 1 # keep me\n"
+    assert _in_place([path], comments="strip").changed == 1
+    assert path.read_text() == "a: 1\n"
+
+
+def test_in_place_leaves_a_file_with_an_unplaceable_comment(tmp_path):
+    source = "? - a # c\n  - b\n: v\n"
+    path = tmp_path / "c.yaml"
+    path.write_text(source)
     result = _in_place([path])
     assert (result.changed, result.failed) == (0, 1)
     assert result.errors()[0][1].kind == batch.FileErrorKind.Comments
-    assert path.read_text() == "a:   1  # keep me\n"
-    assert _in_place([path], comments="strip").changed == 1
-    assert path.read_text() == "a: 1\n"
+    assert path.read_text() == source
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Unix link semantics")

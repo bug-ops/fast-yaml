@@ -349,7 +349,7 @@ export declare enum FileErrorKind {
   Format = 'format',
   /** The file holds no YAML document */
   EmptyDocument = 'emptyDocument',
-  /** Formatting would drop comments */
+  /** A comment cannot be written back, so formatting would lose it */
   Comments = 'comments',
   /** Writing the file failed */
   Write = 'write',
@@ -381,7 +381,7 @@ export declare enum FileErrorKind {
  * });
  * ```
  */
-export declare function formatFiles(paths: Array<string>, config?: BatchConfig | undefined | null): Array<FormatResult>
+export declare function formatFiles(paths: Array<string>, config?: BatchConfig | undefined | null, options?: FormatFilesOptions | undefined | null): Array<FormatResult>
 
 /**
  * Format files in place (write changes back).
@@ -393,8 +393,8 @@ export declare function formatFiles(paths: Array<string>, config?: BatchConfig |
  *
  * * `paths` - Array of file paths to format
  * * `config` - Optional batch processing configuration
- * * `options` - What may be overwritten: files with hard links, symlinks and files with
- *   comments are refused unless allowed here
+ * * `options` - What may be overwritten (files with hard links and symlinks are refused
+ *   unless allowed here) and what happens to comments
  *
  * # Returns
  *
@@ -409,6 +409,12 @@ export declare function formatFiles(paths: Array<string>, config?: BatchConfig |
  * ```
  */
 export declare function formatFilesInPlace(paths: Array<string>, config?: BatchConfig | undefined | null, options?: InPlaceOptions | undefined | null): BatchResult
+
+/** Options of `formatFiles`. */
+export interface FormatFilesOptions {
+  /** `'keep'` (default) writes comments back, `'strip'` drops them. */
+  comments?: 'keep' | 'strip'
+}
 
 /**
  * Formatted file result: `{ status: 'formatted', path, content }` or
@@ -431,14 +437,21 @@ export interface InPlaceOptions {
   hardLinks?: 'refuse' | 'write'
   /**
    * If false (default), a path that is itself a symlink fails instead of rewriting its
-   * target; symlinked parent directories are still followed.
+   * target; symlinked parent directories are still followed unless `baseDir` is given.
    */
   followSymlinks?: boolean
   /**
-   * `'reject'` (default) fails a file that has comments, since formatting drops them,
-   * `'strip'` drops them.
+   * Directory the targets must stay inside. A path with `..`, outside it or behind a symlinked
+   * directory below it fails; a followed symlink must resolve inside it. Throws unless it is
+   * an existing directory. The checks are stat-based, so a concurrent directory swap is not
+   * stopped.
    */
-  comments?: 'reject' | 'strip'
+  baseDir?: string
+  /**
+   * `'keep'` (default) writes comments back and fails a file with a comment that has no
+   * place in the output, `'strip'` drops them.
+   */
+  comments?: 'keep' | 'strip'
 }
 
 /**
@@ -510,6 +523,11 @@ export interface LintConfig {
   maxInputBytes?: number
   /** Maximum number of documents in the stream (integer, 1..=10000000, default: 100000). */
   maxDocuments?: number
+  /**
+   * Maximum number of diagnostics returned (positive integer, default: 10000). The first ones
+   * by position are kept and one `diagnostic-limit` summary counts the rest.
+   */
+  maxDiagnostics?: number
 }
 
 /**

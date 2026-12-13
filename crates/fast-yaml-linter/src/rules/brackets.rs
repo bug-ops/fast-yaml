@@ -1,9 +1,10 @@
 //! Rule to check flow sequence brackets `[]` formatting.
 
 use super::RuleId;
+use crate::DiagnosticSink;
 use crate::config::RuleName;
 use crate::{
-    Finding, LintConfig, LintContext, Severity,
+    LintConfig, LintContext, Severity,
     rules::flow_common::{FlowCollection, check_flow_collection},
 };
 
@@ -45,8 +46,18 @@ impl super::LintRule for BracketsRule {
 }
 
 impl super::SourceRule for BracketsRule {
-    fn check(&self, context: &LintContext, config: &LintConfig) -> Vec<Finding> {
-        check_flow_collection(context, &config.rules.brackets, FlowCollection::Sequence)
+    fn check_into(
+        &self,
+        context: &LintContext,
+        config: &LintConfig,
+        sink: &mut DiagnosticSink<'_>,
+    ) {
+        check_flow_collection(
+            context,
+            &config.rules.brackets,
+            FlowCollection::Sequence,
+            sink,
+        );
     }
 }
 

@@ -1,6 +1,7 @@
 //! Rule to check line length limits.
 
 use super::RuleId;
+use crate::DiagnosticSink;
 use crate::OneBased;
 use crate::config::RuleName;
 use std::num::NonZeroUsize;
@@ -141,13 +142,17 @@ impl super::LintRule for LineLengthRule {
 }
 
 impl super::SourceRule for LineLengthRule {
-    fn check(&self, context: &LintContext, config: &LintConfig) -> Vec<Finding> {
+    fn check_into(
+        &self,
+        context: &LintContext,
+        config: &LintConfig,
+        sink: &mut DiagnosticSink<'_>,
+    ) {
         let options = &config.rules.line_length.options;
         let Some(max_length) = options.max.map(NonZeroUsize::get) else {
-            return Vec::new();
+            return;
         };
 
-        let mut diagnostics = Vec::new();
         let ctx = context.source_context();
 
         for line_num in (0..ctx.line_count()).map(OneBased::from_index) {
@@ -163,12 +168,10 @@ impl super::SourceRule for LineLengthRule {
                         span,
                     );
 
-                    diagnostics.push(diagnostic);
+                    sink.push(diagnostic);
                 }
             }
         }
-
-        diagnostics
     }
 }
 

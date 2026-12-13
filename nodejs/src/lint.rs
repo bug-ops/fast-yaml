@@ -15,7 +15,7 @@ use fast_yaml_linter::{
     DiagnosticContext as RustDiagnosticContext, LintConfig as RustLintConfig,
     LintError as RustLintError, Linter as RustLinter, Location as RustLocation,
     Severity as RustSeverity, Span as RustSpan, Suggestion as RustSuggestion,
-    config::{CanonicalPath, IndentSize, RuleConfigError, RuleName},
+    config::{CanonicalPath, IndentSize, MaxDiagnostics, RuleConfigError, RuleName},
     formatter::Findings,
     rules::MarkerPresence,
 };
@@ -23,6 +23,9 @@ use napi_derive::napi;
 use std::{num::NonZeroUsize, path::Path};
 
 use crate::rule_input::RuleInput;
+
+/// Largest integer a JavaScript number holds exactly.
+const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
 
 /// Diagnostic severity levels.
 #[napi(string_enum)]
@@ -240,6 +243,9 @@ pub struct LintConfig {
     pub max_input_bytes: Option<f64>,
     /// Maximum number of documents in the stream (integer, 1..=10000000, default: 100000).
     pub max_documents: Option<f64>,
+    /// Maximum number of diagnostics returned (positive integer, default: 10000). The first ones
+    /// by position are kept and one `diagnostic-limit` summary counts the rest.
+    pub max_diagnostics: Option<f64>,
 }
 
 fn config_error(error: impl std::fmt::Display) -> napi::Error {
@@ -255,6 +261,12 @@ fn to_rust_lint_config(config: &LintConfig) -> napi::Result<RustLintConfig> {
             config.max_documents,
         )?)
         .with_max_input_bytes(max_input_bytes(config.max_input_bytes)?);
+    if let Some(max) = config.max_diagnostics {
+        let max = checked_uint("maxDiagnostics", max, 1, MAX_SAFE_INTEGER)?;
+        if let Some(max) = NonZeroUsize::new(max) {
+            rust = rust.with_max_diagnostics(MaxDiagnostics::new(max));
+        }
+    }
     if let Some(rules) = &config.rules {
         rust.rules.apply_in_cwd(&rules.0).map_err(|e| match e {
             RuleConfigError::Malformed { message } => {

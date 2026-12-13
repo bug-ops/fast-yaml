@@ -1,6 +1,7 @@
 //! Rule to check octal value representations.
 
 use super::RuleId;
+use crate::DiagnosticSink;
 use crate::config::RuleName;
 use fast_yaml_core::ScalarStyle;
 use serde::{Deserialize, Serialize};
@@ -66,15 +67,19 @@ impl super::LintRule for OctalValuesRule {
 }
 
 impl super::SourceRule for OctalValuesRule {
-    fn check(&self, context: &LintContext, config: &LintConfig) -> Vec<Finding> {
+    fn check_into(
+        &self,
+        context: &LintContext,
+        config: &LintConfig,
+        sink: &mut DiagnosticSink<'_>,
+    ) {
         let options = &config.rules.octal_values.options;
         if !options.forbid_implicit_octal && !options.forbid_explicit_octal {
-            return Vec::new();
+            return;
         }
 
         let source_context = context.source_context();
         let index = context.nodes();
-        let mut diagnostics = Vec::new();
         for node in index.nodes() {
             let Node::Scalar(scalar) = node else {
                 continue;
@@ -92,12 +97,11 @@ impl super::SourceRule for OctalValuesRule {
                 ),
                 _ => continue,
             };
-            diagnostics.push(Finding::new(
+            sink.push(Finding::new(
                 message,
                 source_context.span_of_bytes(scalar.range),
             ));
         }
-        diagnostics
     }
 }
 
