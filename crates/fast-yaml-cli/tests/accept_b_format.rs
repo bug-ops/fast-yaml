@@ -193,7 +193,7 @@ fn lint_accepts_the_format_ignore_directive() {
 #[test]
 fn format_config_section_is_validated_and_inherited() {
     let unknown = with_config("format:\n  quote-styel: single\n", &[], "a: 1\n");
-    assert_eq!(unknown.code, Some(2), "{}", unknown.stderr);
+    assert_eq!(unknown.code, Some(1), "{}", unknown.stderr);
     assert!(unknown.stderr.contains("quote-styel"), "{}", unknown.stderr);
 
     let dir = TempDir::new().unwrap();

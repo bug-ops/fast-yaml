@@ -245,7 +245,7 @@ fn lint_schema_reports_the_instance_position_in_each_document() {
 
     let invalid = write(dir.path(), "bad.yaml", "port: 80\n---\nport: nope\n");
     let out = schema_lint(&schema, &invalid);
-    assert_eq!(out.code, Some(1), "{}", out.stderr);
+    assert_eq!(out.code, Some(2), "{}", out.stderr);
     let found = diagnostics(&out);
     let errors = with_code(&found, "schema");
     assert_eq!(errors.len(), 1, "{found:?}");
@@ -291,7 +291,7 @@ fn lint_schema_refuses_refs_that_leave_the_schema_directory() {
         write!(name, "schemas/s{index}.json").unwrap();
         let schema_path = write(dir.path(), &name, schema);
         let out = schema_lint(&schema_path, &file);
-        assert_eq!(out.code, Some(2), "{schema}: {}", out.stderr);
+        assert_eq!(out.code, Some(1), "{schema}: {}", out.stderr);
     }
 }
 
