@@ -255,7 +255,10 @@ fn max_diagnostics_caps_the_whole_markdown_file() {
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(2));
-    assert_eq!(diagnostics(&output).len(), 1);
+    // One finding under the cap, then one summary for the rest of the file, not one per block.
+    let found = diagnostics(&output);
+    let codes: Vec<_> = found.iter().map(|d| d["code"].as_str().unwrap()).collect();
+    assert_eq!(codes, ["duplicate-key", "diagnostic-limit"], "{found:?}");
 }
 
 #[test]
