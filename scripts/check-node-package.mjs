@@ -96,7 +96,9 @@ function writeExamples(examples) {
     join(consumer, 'placeholders.mjs'),
     `Object.assign(globalThis, ${JSON.stringify(placeholders)})\n`,
   )
-  for (const name of ['config.yaml', 'config1.yaml', 'config2.yaml', 'config3.yaml']) {
+  mkdirSync(join(consumer, 'project'))
+  const configs = ['config.yaml', 'config1.yaml', 'config2.yaml', 'config3.yaml']
+  for (const name of [...configs, 'project/a.yaml', 'other.yaml']) {
     writeFileSync(join(consumer, name), 'name:   fast-yaml\n')
   }
   return examples.map((source, index) => {
