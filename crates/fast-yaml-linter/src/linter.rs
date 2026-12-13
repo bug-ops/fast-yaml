@@ -333,7 +333,7 @@ impl LintConfig {
 /// use fast_yaml_linter::Linter;
 ///
 /// let yaml = "name: value\nage: 30";
-/// let linter = Linter::with_all_rules();
+/// let linter = Linter::default();
 /// let diagnostics = linter.lint(yaml).unwrap();
 /// ```
 pub struct Linter {
@@ -342,27 +342,9 @@ pub struct Linter {
 }
 
 impl Linter {
-    /// Creates a new linter with default configuration.
+    /// Creates a linter that runs the built-in rules with `config`.
     ///
-    /// # Examples
-    ///
-    /// ```
-    /// use fast_yaml_linter::Linter;
-    ///
-    /// let linter = Linter::new();
-    /// ```
-    #[must_use]
-    pub fn new() -> Self {
-        Self {
-            config: LintConfig::default(),
-            registry: RuleRegistry::new(),
-        }
-    }
-
-    /// Creates a linter with all default rules and custom configuration.
-    ///
-    /// This is equivalent to [`Linter::with_all_rules_and_config`] and loads
-    /// all default rules with the provided configuration.
+    /// [`Linter::default`] is the same with the default configuration.
     ///
     /// # Examples
     ///
@@ -382,39 +364,21 @@ impl Linter {
         }
     }
 
-    /// Creates a linter with all default rules enabled.
+    /// Creates a linter with no rules; only those added with [`Linter::add_rule`] run.
     ///
     /// # Examples
     ///
     /// ```
-    /// use fast_yaml_linter::Linter;
-    ///
-    /// let linter = Linter::with_all_rules();
-    /// ```
-    #[must_use]
-    pub fn with_all_rules() -> Self {
-        Self {
-            config: LintConfig::default(),
-            registry: RuleRegistry::with_default_rules(),
-        }
-    }
-
-    /// Creates a linter with all default rules and custom configuration.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use std::num::NonZeroUsize;
     /// use fast_yaml_linter::{Linter, LintConfig};
     ///
-    /// let config = LintConfig::new().with_max_line_length(NonZeroUsize::new(120));
-    /// let linter = Linter::with_all_rules_and_config(config);
+    /// let linter = Linter::empty(LintConfig::default());
+    /// assert!(linter.registry().rules().is_empty());
     /// ```
     #[must_use]
-    pub fn with_all_rules_and_config(config: LintConfig) -> Self {
+    pub const fn empty(config: LintConfig) -> Self {
         Self {
             config,
-            registry: RuleRegistry::with_default_rules(),
+            registry: RuleRegistry::new(),
         }
     }
 
@@ -423,15 +387,15 @@ impl Linter {
     /// # Errors
     ///
     /// Returns [`DuplicateRule`] when a rule with the same id is already registered; the
-    /// built-in rules are registered by [`Linter::with_all_rules`] and [`Linter::with_config`].
+    /// built-in rules are registered by [`Linter::with_config`] and [`Linter::default`].
     ///
     /// # Examples
     ///
     /// ```
-    /// use fast_yaml_linter::Linter;
+    /// use fast_yaml_linter::{LintConfig, Linter};
     /// use fast_yaml_linter::rules::{DuplicateKeysRule, Rule};
     ///
-    /// let mut linter = Linter::new();
+    /// let mut linter = Linter::empty(LintConfig::default());
     /// linter.add_rule(Rule::Source(Box::new(DuplicateKeysRule))).unwrap();
     /// assert!(linter.add_rule(Rule::Source(Box::new(DuplicateKeysRule))).is_err());
     /// ```
@@ -462,7 +426,7 @@ impl Linter {
     /// use fast_yaml_linter::Linter;
     ///
     /// let yaml = "name: John\nage: 30";
-    /// let linter = Linter::with_all_rules();
+    /// let linter = Linter::default();
     /// let diagnostics = linter.lint(yaml).unwrap();
     /// ```
     pub fn lint(&self, source: &str) -> Result<Vec<Diagnostic>, LintError> {
@@ -518,7 +482,7 @@ impl Linter {
     /// ```
     /// use fast_yaml_linter::Linter;
     ///
-    /// let linter = Linter::with_all_rules();
+    /// let linter = Linter::default();
     /// let source = linter.source("a: 1\n").unwrap();
     /// assert!(linter.lint_source(&source).is_ok());
     /// ```
@@ -542,7 +506,7 @@ impl Linter {
     /// use fast_yaml_linter::{LintSource, Linter};
     ///
     /// let source = LintSource::new("name: John\n").unwrap();
-    /// let diagnostics = Linter::with_all_rules().lint_source(&source).unwrap();
+    /// let diagnostics = Linter::default().lint_source(&source).unwrap();
     /// ```
     pub fn lint_source(&self, input: &LintSource<'_>) -> Result<Vec<Diagnostic>, LintError> {
         self.run(input, None)
@@ -675,7 +639,7 @@ impl Linter {
     /// ```
     /// use fast_yaml_linter::Linter;
     ///
-    /// let linter = Linter::with_all_rules();
+    /// let linter = Linter::default();
     /// assert!(!linter.registry().rules().is_empty());
     /// ```
     #[must_use]
@@ -685,8 +649,9 @@ impl Linter {
 }
 
 impl Default for Linter {
+    /// The built-in rules with the default configuration.
     fn default() -> Self {
-        Self::new()
+        Self::with_config(LintConfig::default())
     }
 }
 
@@ -791,7 +756,7 @@ mod tests {
 
     #[test]
     fn test_adding_a_rule_twice_is_an_error() {
-        let mut linter = Linter::new();
+        let mut linter = Linter::empty(LintConfig::default());
         linter
             .add_rule(Rule::Source(Box::new(AlwaysFlags::new())))
             .unwrap();
@@ -892,7 +857,7 @@ mod tests {
     #[test]
     fn test_lint_rejects_deeply_nested_input() {
         let input = format!("{}x", "- ".repeat(20_000));
-        let err = Linter::with_all_rules().lint(&input).unwrap_err();
+        let err = Linter::default().lint(&input).unwrap_err();
         assert_matches!(
             err,
             LintError::ParseError(fast_yaml_core::ParseError::LimitExceeded { .. })
@@ -1015,7 +980,7 @@ mod tests {
     fn test_lint_rejects_tag_prefix_amplification() {
         let mut input = format!("%TAG !e! tag:e.com,{}\n---\n", "a".repeat(100_000));
         input.extend((0..1_000).map(|i| format!("k{i}: !e!x v\n")));
-        let err = Linter::with_all_rules().lint(&input).unwrap_err();
+        let err = Linter::default().lint(&input).unwrap_err();
         assert_matches!(
             err,
             LintError::ParseError(fast_yaml_core::ParseError::LimitExceeded {
@@ -1096,13 +1061,13 @@ mod tests {
 
     #[test]
     fn test_linter_new() {
-        let linter = Linter::new();
+        let linter = Linter::empty(LintConfig::default());
         assert!(linter.registry().rules().is_empty());
     }
 
     #[test]
     fn test_linter_with_all_rules() {
-        let linter = Linter::with_all_rules();
+        let linter = Linter::default();
         assert_eq!(linter.registry().rules().len(), 25);
     }
 
@@ -1139,7 +1104,7 @@ mod tests {
     #[test]
     fn test_linter_lint_valid() {
         let yaml = "name: John\nage: 30";
-        let linter = Linter::with_all_rules();
+        let linter = Linter::default();
         let diagnostics = linter.lint(yaml).unwrap();
 
         assert!(
@@ -1152,7 +1117,7 @@ mod tests {
     #[test]
     fn test_linter_lint_invalid_yaml() {
         let yaml = "invalid: [unclosed";
-        let linter = Linter::with_all_rules();
+        let linter = Linter::default();
         let result = linter.lint(yaml);
 
         assert!(result.is_err());
@@ -1173,7 +1138,7 @@ mod tests {
     fn test_multidoc_key_ordering_all_documents() {
         // Regression test for #142: key-ordering must fire in ALL documents, not just the first.
         let yaml = "---\nb: 1\na: 2\n---\nd: 1\nc: 2\n";
-        let linter = Linter::with_all_rules_and_config(LintConfig::new());
+        let linter = Linter::with_config(LintConfig::new());
         let diagnostics = linter.lint(yaml).unwrap();
 
         let ordering_diags: Vec<_> = diagnostics
@@ -1193,7 +1158,7 @@ mod tests {
     fn test_multidoc_empty_values_all_documents() {
         // Regression test for #142: empty-values must fire in ALL documents, not just the first.
         let yaml = "---\nfoo:\n---\nbar:\n";
-        let linter = Linter::with_all_rules();
+        let linter = Linter::default();
         let diagnostics = linter.lint(yaml).unwrap();
 
         let empty_diags: Vec<_> = diagnostics
@@ -1205,7 +1170,7 @@ mod tests {
     }
 
     fn empty_value_lines(yaml: &str) -> Vec<usize> {
-        Linter::with_all_rules()
+        Linter::default()
             .lint(yaml)
             .unwrap()
             .iter()
@@ -1230,9 +1195,7 @@ mod tests {
 
     #[test]
     fn test_multidoc_truthy_positions_after_document_start() {
-        let diags = Linter::with_all_rules()
-            .lint("a: yes\n---\nb: no\n")
-            .unwrap();
+        let diags = Linter::default().lint("a: yes\n---\nb: no\n").unwrap();
         let lines: Vec<usize> = diags
             .iter()
             .filter(|d| d.code.as_str() == crate::config::RuleName::Truthy.as_str())
@@ -1245,7 +1208,7 @@ mod tests {
     fn test_single_doc_key_ordering_no_regression() {
         // Verify single-doc YAML with correct key order produces no key-ordering diagnostic.
         let yaml = "a: 1\nb: 2\nc: 3\n";
-        let linter = Linter::with_all_rules();
+        let linter = Linter::default();
         let diagnostics = linter.lint(yaml).unwrap();
 
         assert!(
@@ -1260,7 +1223,7 @@ mod tests {
     fn test_single_doc_empty_values_no_regression() {
         // Verify single-doc YAML without empty values produces no empty-values diagnostic.
         let yaml = "foo: bar\nbaz: qux\n";
-        let linter = Linter::with_all_rules();
+        let linter = Linter::default();
         let diagnostics = linter.lint(yaml).unwrap();
 
         assert!(
@@ -1275,7 +1238,7 @@ mod tests {
     fn test_require_document_start_missing() {
         let yaml = "key: value\n";
         let config = LintConfig::new().with_document_start(MarkerPresence::Required);
-        let linter = Linter::with_all_rules_and_config(config);
+        let linter = Linter::with_config(config);
         let diagnostics = linter.lint(yaml).unwrap();
         assert!(
             diagnostics
@@ -1289,7 +1252,7 @@ mod tests {
     fn test_require_document_start_present() {
         let yaml = "---\nkey: value\n";
         let config = LintConfig::new().with_document_start(MarkerPresence::Required);
-        let linter = Linter::with_all_rules_and_config(config);
+        let linter = Linter::with_config(config);
         let diagnostics = linter.lint(yaml).unwrap();
         assert!(
             !diagnostics
@@ -1303,7 +1266,7 @@ mod tests {
     fn test_require_document_end_missing() {
         let yaml = "key: value\n";
         let config = LintConfig::new().with_document_end(MarkerPresence::Required);
-        let linter = Linter::with_all_rules_and_config(config);
+        let linter = Linter::with_config(config);
         let diagnostics = linter.lint(yaml).unwrap();
         assert!(
             diagnostics
@@ -1317,7 +1280,7 @@ mod tests {
     fn test_require_document_end_present() {
         let yaml = "key: value\n...\n";
         let config = LintConfig::new().with_document_end(MarkerPresence::Required);
-        let linter = Linter::with_all_rules_and_config(config);
+        let linter = Linter::with_config(config);
         let diagnostics = linter.lint(yaml).unwrap();
         assert!(
             !diagnostics
@@ -1331,7 +1294,7 @@ mod tests {
     fn test_document_start_forbidden_flags_existing_marker() {
         let yaml = "---\nkey: value\n";
         let config = config_with_rule(RuleName::DocumentStart, "{present: forbidden}");
-        let linter = Linter::with_all_rules_and_config(config);
+        let linter = Linter::with_config(config);
         let diagnostics = linter.lint(yaml).unwrap();
         assert!(
             diagnostics
@@ -1378,7 +1341,7 @@ mod tests {
 
     #[test]
     fn test_lint_bom_input_uses_normalized_coordinates() {
-        let linter = Linter::with_all_rules();
+        let linter = Linter::default();
         let plain = linter.lint("# c\na: 1").unwrap();
         let bom = linter.lint("\u{FEFF}# c\na: 1").unwrap();
         assert_same_coordinates(&plain, &bom, "# c\na: 1");
@@ -1386,7 +1349,7 @@ mod tests {
 
     #[test]
     fn test_lint_prefix_bom_lines_use_normalized_coordinates() {
-        let linter = Linter::with_all_rules();
+        let linter = Linter::default();
         let bom = '\u{FEFF}';
         for (plain_src, bom_src) in [
             (
@@ -1406,7 +1369,7 @@ mod tests {
 
     #[test]
     fn test_lint_rejects_non_printable_characters() {
-        let linter = Linter::with_all_rules();
+        let linter = Linter::default();
         for source in ["a: \u{FFFE}", "a: 1\u{7F}", "a: \"x\u{86}\""] {
             assert!(linter.lint(source).is_err(), "{source:?}");
         }
@@ -1414,12 +1377,12 @@ mod tests {
 
     #[test]
     fn test_lint_rejects_nul() {
-        assert!(Linter::with_all_rules().lint("a: 1\0\nb: 2").is_err());
+        assert!(Linter::default().lint("a: 1\0\nb: 2").is_err());
     }
 
     #[test]
     fn test_lint_bom_uses_normalized_coordinates() {
-        let linter = Linter::with_all_rules();
+        let linter = Linter::default();
         let src = "a: 1";
         let plain = linter.lint(src).unwrap();
         let bom = linter.lint("\u{FEFF}a: 1").unwrap();
@@ -1428,29 +1391,25 @@ mod tests {
 
     #[test]
     fn test_lint_bom_before_mapping_no_error() {
-        let diagnostics = Linter::with_all_rules().lint("\u{FEFF}a: 1\n").unwrap();
+        let diagnostics = Linter::default().lint("\u{FEFF}a: 1\n").unwrap();
         assert!(diagnostics.is_empty(), "unexpected: {diagnostics:?}");
     }
 
     #[test]
     fn lint_reports_merge_error_hidden_by_duplicate_key() {
-        let err = Linter::with_all_rules()
-            .lint("x: {<<: 1}\nx: 2\n")
-            .unwrap_err();
+        let err = Linter::default().lint("x: {<<: 1}\nx: 2\n").unwrap_err();
         assert!(err.to_string().contains("line 1, column 5"), "{err}");
     }
 
     #[test]
     fn test_comment_only_source_lints_without_documents() {
-        let diagnostics = Linter::with_all_rules().lint("# only a comment\n").unwrap();
+        let diagnostics = Linter::default().lint("# only a comment\n").unwrap();
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
     }
 
     #[test]
     fn test_lint_scans_comments_in_the_loader_pass() {
-        let diagnostics = Linter::with_all_rules()
-            .lint("a: 1\n---\nb: 2 #x\n")
-            .unwrap();
+        let diagnostics = Linter::default().lint("a: 1\n---\nb: 2 #x\n").unwrap();
         let lines: Vec<_> = diagnostics
             .iter()
             .filter(|d| d.code.as_str() == "comments")

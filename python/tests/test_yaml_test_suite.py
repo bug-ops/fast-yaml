@@ -76,7 +76,7 @@ def test_yaml_test_suite(case):
             assert len(actual_docs) == len(expected_docs), (
                 f"multi-doc count mismatch: {len(actual_docs)} != {len(expected_docs)}"
             )
-            for i, (actual, expected) in enumerate(zip(actual_docs, expected_docs)):
+            for i, (actual, expected) in enumerate(zip(actual_docs, expected_docs, strict=True)):
                 ok, reason = yaml_json_equal(actual, expected)
                 assert ok, f"doc[{i}]: {reason}"
         else:

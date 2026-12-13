@@ -383,7 +383,7 @@ pub fn merge_into<T: MergeTarget>(
 }
 
 #[cfg(test)]
-#[allow(
+#[expect(
     clippy::disallowed_methods,
     reason = "tests drive the raw parser as the reference"
 )]

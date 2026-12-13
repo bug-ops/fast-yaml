@@ -1,33 +1,13 @@
 //! Rule to check octal value representations.
 
 use super::RuleId;
-use crate::OneBased;
 use crate::config::RuleName;
+use fast_yaml_core::ScalarStyle;
 use serde::{Deserialize, Serialize};
 
 use crate::config::RuleOptions;
-use crate::context::lines_of;
-use crate::source::offset::ByteOffset;
+use crate::nodes::{Node, TagKind};
 use crate::{Finding, LintConfig, LintContext, Severity};
-
-/// Returns the portion of a YAML source line before any inline comment.
-///
-/// A `#` starts a comment only when preceded by whitespace (or at start of line).
-/// This avoids stripping `#` characters inside quoted strings — the caller already
-/// skips quoted values, so the approximation is sufficient for value scanning.
-fn strip_inline_comment(line: &str) -> &str {
-    let bytes = line.as_bytes();
-    let comment_start = bytes.iter().enumerate().position(|(i, &b)| {
-        b == b'#'
-            && i.checked_sub(1)
-                .and_then(|prev| bytes.get(prev))
-                .is_none_or(|&p| p == b' ' || p == b'\t')
-    });
-    if let Some(i) = comment_start {
-        return line.get(..i).unwrap_or(line);
-    }
-    line
-}
 
 /// Linting rule for octal values.
 ///
@@ -87,112 +67,56 @@ impl super::LintRule for OctalValuesRule {
 
 impl super::SourceRule for OctalValuesRule {
     fn check(&self, context: &LintContext, config: &LintConfig) -> Vec<Finding> {
-        let source = context.source();
         let options = &config.rules.octal_values.options;
-        let forbid_implicit = options.forbid_implicit_octal;
-        let forbid_explicit = options.forbid_explicit_octal;
-
-        if !forbid_implicit && !forbid_explicit {
+        if !options.forbid_implicit_octal && !options.forbid_explicit_octal {
             return Vec::new();
         }
 
+        let source_context = context.source_context();
+        let index = context.nodes();
         let mut diagnostics = Vec::new();
-        for (line_idx, line) in lines_of(source).enumerate() {
-            let line_num = OneBased::from_index(line_idx);
-            let line_offset = context.source_context().get_line_offset(line_num);
-            Self::check_line(context, config, &mut diagnostics, line, line_offset);
+        for node in index.nodes() {
+            let Node::Scalar(scalar) = node else {
+                continue;
+            };
+            if scalar.tag != TagKind::None || scalar.style != ScalarStyle::Plain {
+                continue;
+            }
+            let text = index.text(scalar);
+            let message = match OctalKind::of(text) {
+                Some(OctalKind::Implicit) if options.forbid_implicit_octal => format!(
+                    "found implicit octal value '{text}' (use quoted string or explicit '0o' prefix)"
+                ),
+                Some(OctalKind::Explicit) if options.forbid_explicit_octal => format!(
+                    "found explicit octal value '{text}' (use quoted string to avoid ambiguity)"
+                ),
+                _ => continue,
+            };
+            diagnostics.push(Finding::new(
+                message,
+                source_context.span_of_bytes(scalar.range),
+            ));
         }
         diagnostics
     }
 }
 
-impl OctalValuesRule {
-    fn check_line(
-        context: &LintContext,
-        config: &LintConfig,
-        diagnostics: &mut Vec<Finding>,
-        line: &str,
-        line_offset: usize,
-    ) {
-        let options = &config.rules.octal_values.options;
-        let forbid_implicit = options.forbid_implicit_octal;
-        let forbid_explicit = options.forbid_explicit_octal;
+/// The octal spelling of a plain scalar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OctalKind {
+    /// A leading zero, as in `0755` (YAML 1.1).
+    Implicit,
+    /// The `0o` prefix, as in `0o755` (YAML 1.2).
+    Explicit,
+}
 
-        // Strip inline comment before scanning for octal tokens.
-        let line_without_comment = strip_inline_comment(line);
-
-        // Skip pure comment lines.
-        if line_without_comment.trim_start().starts_with('#') {
-            return;
-        }
-
-        // Find value parts (after : or -)
-        let parts: Vec<(usize, &str)> = line_without_comment
-            .split_once(':')
-            .or_else(|| {
-                line_without_comment
-                    .trim_start()
-                    .starts_with('-')
-                    .then(|| line_without_comment.split_once('-'))
-                    .flatten()
-            })
-            .map_or_default(|(before, after)| vec![(before.len() + 1, after)]);
-
-        for (part_start_in_line, part) in parts {
-            let trimmed = part.trim_start();
-
-            // Skip if empty or quoted
-            if trimmed.is_empty()
-                || trimmed.starts_with('"')
-                || trimmed.starts_with('\'')
-                || trimmed.starts_with('[')
-                || trimmed.starts_with('{')
-            {
-                continue;
-            }
-
-            // Byte offset of `trimmed` within `line`
-            let trim_offset_in_line = part_start_in_line + (part.len() - part.trim_start().len());
-
-            // Extract the value token (before any space)
-            let value_token = trimmed.split_whitespace().next().unwrap_or(trimmed);
-
-            // Check for explicit octal (0o prefix)
-            if forbid_explicit
-                && value_token.starts_with("0o")
-                && let Some(rest) = value_token.strip_prefix("0o")
-                && rest.chars().all(|c| c.is_ascii_digit() && c < '8')
-            {
-                let span = context.source_context().span_at(
-                    ByteOffset::new(line_offset + trim_offset_in_line),
-                    value_token.len(),
-                );
-                diagnostics.push(
-                    Finding::new(format!(
-                            "found explicit octal value '{value_token}' (use quoted string to avoid ambiguity)"
-                        ), span),
-                );
-            }
-
-            // Check for implicit octal (leading zero followed by octal digits)
-            if forbid_implicit
-                && let Some(rest) = value_token.strip_prefix('0')
-                && !rest.is_empty()
-                && !value_token.starts_with("0o")
-                && !value_token.starts_with("0x")
-                && rest.chars().all(|c| c.is_ascii_digit() && c < '8')
-            {
-                let span = context.source_context().span_at(
-                    ByteOffset::new(line_offset + trim_offset_in_line),
-                    value_token.len(),
-                );
-                diagnostics.push(
-                    Finding::new(format!(
-                            "found implicit octal value '{value_token}' (use quoted string or explicit '0o' prefix)"
-                        ), span),
-                );
-            }
-        }
+impl OctalKind {
+    fn of(text: &str) -> Option<Self> {
+        let rest = text.strip_prefix('0')?;
+        let (kind, digits) = rest
+            .strip_prefix('o')
+            .map_or((Self::Implicit, rest), |digits| (Self::Explicit, digits));
+        (!digits.is_empty() && digits.bytes().all(|b| matches!(b, b'0'..=b'7'))).then_some(kind)
     }
 }
 
@@ -265,6 +189,26 @@ mod tests {
         let lint_context = LintContext::new(yaml);
         let diagnostics = rule.diagnose(&lint_context, &config);
         assert_eq!(diagnostics, []);
+    }
+
+    #[test]
+    fn test_octal_values_one_disabled_kind_keeps_the_other() {
+        for (option, reported) in [
+            (
+                "{forbid-implicit-octal: false}",
+                "explicit octal value '0o10'",
+            ),
+            (
+                "{forbid-explicit-octal: false}",
+                "implicit octal value '010'",
+            ),
+        ] {
+            let config = config_with_rule(RuleName::OctalValues, option);
+            let lint_context = LintContext::new("a: 010\nb: 0o10\n");
+            let diagnostics = OctalValuesRule.diagnose(&lint_context, &config);
+            assert_eq!(diagnostics.len(), 1, "{option}: {diagnostics:?}");
+            assert!(diagnostics[0].message.contains(reported), "{option}");
+        }
     }
 
     #[test]
@@ -442,5 +386,34 @@ mod tests {
             "expected offset 6 for octal value, got {}",
             span.start.offset()
         );
+    }
+
+    #[test]
+    fn test_octal_values_ignores_block_and_quoted_text() {
+        let yaml =
+            "script: |\n  chmod 0755 file\n  mode: 0644\nother: >\n  - 0o17\nq: \"a: 010\"\n";
+        let lint_context = LintContext::new(yaml);
+        let diagnostics = OctalValuesRule.diagnose(&lint_context, &LintConfig::default());
+        assert_eq!(diagnostics, []);
+    }
+
+    #[test]
+    fn test_octal_values_flow_collections_and_keys() {
+        let yaml = "a: [010, 0o17]\nb: {c: 010}\n? 010\n: x\n";
+        let lint_context = LintContext::new(yaml);
+        let diagnostics = OctalValuesRule.diagnose(&lint_context, &LintConfig::default());
+        let at: Vec<_> = diagnostics
+            .iter()
+            .map(|d| (d.span.start.line().get(), d.span.start.column().get()))
+            .collect();
+        assert_eq!(at, [(1, 5), (1, 10), (2, 8), (3, 3)]);
+    }
+
+    #[test]
+    fn test_octal_values_skips_tagged_and_bare_prefix() {
+        let yaml = "a: !!str 010\nb: 0o\n";
+        let lint_context = LintContext::new(yaml);
+        let diagnostics = OctalValuesRule.diagnose(&lint_context, &LintConfig::default());
+        assert_eq!(diagnostics, []);
     }
 }

@@ -9,7 +9,7 @@ use fast_yaml_linter::{
 };
 
 fn lint_code(yaml: &str, code: &str) -> Vec<Diagnostic> {
-    Linter::with_all_rules()
+    Linter::default()
         .lint(yaml)
         .unwrap()
         .into_iter()
@@ -180,7 +180,7 @@ fn mapper_find_colon_after_key_multibyte() {
 /// Lints `yaml` with every rule and checks each span is in-bounds in the BOM-free text, on char
 /// boundaries, ordered, and that line, column and offset of both ends agree with each other.
 fn assert_spans_valid(yaml: &str) {
-    let Ok(diags) = Linter::with_all_rules().lint(yaml) else {
+    let Ok(diags) = Linter::default().lint(yaml) else {
         return;
     };
     let normalized = fast_yaml_core::NormalizedInput::new(yaml).unwrap();
@@ -564,7 +564,7 @@ fn commas_ignore_directives_and_verbatim_tags() {
 }
 
 fn lint_with(yaml: &str, config: LintConfig, code: &str) -> Vec<Diagnostic> {
-    Linter::with_all_rules_and_config(config)
+    Linter::with_config(config)
         .lint(yaml)
         .unwrap()
         .into_iter()
@@ -736,9 +736,7 @@ fn spans_consistent_with_markers_required() {
         "é: 1\r\n...\r\n",
     ];
     for yaml in inputs {
-        let diags = Linter::with_all_rules_and_config(config.clone())
-            .lint(yaml)
-            .unwrap();
+        let diags = Linter::with_config(config.clone()).lint(yaml).unwrap();
         let ctx = SourceContext::new(yaml);
         for d in diags {
             for loc in [d.span.start, d.span.end] {
@@ -830,10 +828,7 @@ fn colons_and_syntax_errors_agree_with_indentation_after_separators() {
             "{yaml:?}"
         );
         let broken = format!("a: x{separator}y\nb: [\n");
-        let error = Linter::with_all_rules()
-            .lint(&broken)
-            .unwrap_err()
-            .to_string();
+        let error = Linter::default().lint(&broken).unwrap_err().to_string();
         assert!(error.contains("line 3, column 1"), "{broken:?}: {error}");
     }
 }

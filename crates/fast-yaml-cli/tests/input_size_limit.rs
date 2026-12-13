@@ -152,3 +152,16 @@ fn batch_lint_honors_limit() {
     let output = fy(&["lint", root]).output().unwrap();
     assert_eq!(output.status.code(), Some(0));
 }
+
+#[test]
+fn convert_rejects_json_with_too_many_nodes() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let path = dir.path().join("a.json");
+    std::fs::write(&path, format!("[{}0]", "0,".repeat(16 << 20))).unwrap();
+    let output = fy(&["convert", "yaml", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("values and keys"), "{stderr}");
+}

@@ -49,19 +49,19 @@ def test_bounds_are_accepted_and_bool_is_a_type_error(call, low, high):
     call(low)
     call(high)
     with pytest.raises(TypeError):
-        call(True)
+        call(True)  # noqa: FBT003  # a bool is the input under test
     with pytest.raises(TypeError):
         call("4")
 
 
 def test_batch_config_no_longer_accepts_sequential_threshold():
     with pytest.raises(TypeError, match="sequential_threshold"):
-        batch.BatchConfig(sequential_threshold=1024)
+        batch.BatchConfig(sequential_threshold=1024)  # type: ignore[call-arg]  # removed option
 
 
 def test_batch_config_limits_are_keyword_only():
     with pytest.raises(TypeError):
-        batch.BatchConfig(None, None, 4)
+        batch.BatchConfig(None, None, 4)  # type: ignore[call-arg]  # deliberately invalid input
     assert batch.BatchConfig(4, 1024) is not None
 
 

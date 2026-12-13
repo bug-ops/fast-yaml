@@ -8,6 +8,7 @@ use crate::input::NormalizedInput;
 use crate::limits::{Indent, MaxDepth, ParseLimits};
 use crate::value::Value;
 use flow::FlowWriter;
+use scalar::MultilineStrings;
 pub(crate) use walk::EventSink;
 pub use walk::Layout;
 use walk::{WalkOptions, walk};
@@ -187,7 +188,11 @@ impl Emitter {
     pub fn emit_str_with_config(value: &Value, config: &EmitterConfig) -> EmitResult<String> {
         let options = WalkOptions {
             layout: config.layout,
-            multiline: config.multiline_strings,
+            multiline: if config.multiline_strings {
+                MultilineStrings::Literal
+            } else {
+                MultilineStrings::Quoted
+            },
             max_depth: config.max_emit_depth,
         };
         if config.layout == Layout::Flow {

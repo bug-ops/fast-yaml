@@ -6,13 +6,14 @@ on:
 
 permissions:
   contents: read
-  issues: write
 
 jobs:
   label-issue:
     name: Apply Labels to Issue
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      issues: write # apply labels and comment
 
     steps:
       - name: Apply labels based on issue content

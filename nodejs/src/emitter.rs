@@ -4,7 +4,7 @@
 //! JavaScript objects to YAML strings.
 
 use crate::conversion::js_to_yaml;
-use crate::limits::reject_removed_option;
+use crate::limits::{Removal, reject_removed_option};
 use crate::options::emitter_indent;
 use fast_yaml_core::{DumpBudget, Layout, MaxOutputBytes};
 use napi::{Env, Result as NapiResult, bindgen_prelude::*};
@@ -33,8 +33,12 @@ fn check_output_size(output: String) -> napi::Result<String> {
 }
 
 fn emitter_config(opts: &DumpOptions) -> NapiResult<fast_yaml_core::EmitterConfig> {
-    reject_removed_option("width", opts.width.is_some())?;
-    reject_removed_option("allowUnicode", opts.allow_unicode.is_some())?;
+    reject_removed_option("width", opts.width.is_some(), Removal::Dropped)?;
+    reject_removed_option(
+        "allowUnicode",
+        opts.allow_unicode.is_some(),
+        Removal::Dropped,
+    )?;
     Ok(fast_yaml_core::EmitterConfig::new()
         .with_indent(emitter_indent(opts.indent)?)
         .with_layout(Layout::from_flow_flag(opts.default_flow_style))
@@ -53,9 +57,11 @@ pub struct DumpOptions {
     pub sort_keys: Option<bool>,
 
     /// Removed: the emitter never wrapped lines; passing it throws.
+    #[napi(ts_type = "never")]
     pub width: Option<f64>,
 
     /// Removed: output is always unicode; passing it throws.
+    #[napi(ts_type = "never")]
     pub allow_unicode: Option<bool>,
 
     /// Indentation width in spaces (default: 2).
@@ -170,17 +176,26 @@ fn dump_one(env: Env, data: Unknown, opts: &DumpOptions) -> napi::Result<String>
 #[napi(catch_unwind)]
 pub fn safe_dump_all(
     env: Env,
-    documents: Vec<Unknown<'static>>,
+    #[napi(ts_arg_type = "Array<unknown>")] documents: Array<'static>,
     options: Option<DumpOptions>,
 ) -> napi::Result<String> {
     let opts = options.unwrap_or_default();
     throw_or_default(env, dump_many(env, documents, &opts))
 }
 
-fn dump_many(env: Env, documents: Vec<Unknown>, opts: &DumpOptions) -> napi::Result<String> {
+fn dump_many(env: Env, documents: Array, opts: &DumpOptions) -> napi::Result<String> {
     let mut budget = DumpBudget::default();
-    let mut yamls = Vec::with_capacity(documents.len());
-    for doc in documents {
+    let count = documents.len();
+    // Charged before any conversion, so a huge or sparse array fails without being copied. The
+    // first document is the free root, as in `safeDump`.
+    budget
+        .charge_nodes(count.saturating_sub(1) as usize)
+        .map_err(|kind| napi::Error::from_reason(format!("cannot serialize to YAML: {kind}")))?;
+    let mut yamls = Vec::with_capacity(count as usize);
+    for index in 0..count {
+        let doc: Unknown = documents.get(index)?.ok_or_else(|| {
+            napi::Error::from_reason("internal error: document index out of range")
+        })?;
         let mut yaml = js_to_yaml(env, doc, &mut budget)?;
         if opts.sort_keys.unwrap_or(false) {
             yaml.sort_keys();

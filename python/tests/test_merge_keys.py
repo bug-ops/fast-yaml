@@ -1,7 +1,7 @@
 """Merge key (<<) order and precedence, identical across safe_load and parse_parallel."""
 
 import pytest
-import yaml as pyyaml
+import yaml as pyyaml  # type: ignore[import-untyped]  # types-PyYAML is not a dev dependency
 
 import fast_yaml
 from fast_yaml import parallel

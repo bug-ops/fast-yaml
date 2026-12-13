@@ -36,7 +36,7 @@ WORDS = [
     "a #b",
     "- item",
     "tab\there",
-    " ",
+    " ",  # noqa: RUF001  # the raw separator is the input under test
     "café",
     "0b1010",
     "a -",

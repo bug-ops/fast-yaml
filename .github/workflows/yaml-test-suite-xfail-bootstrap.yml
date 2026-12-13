@@ -46,7 +46,7 @@ jobs:
           enable-cache: true
 
       - name: Install Python dependencies
-        run: cd python && uv sync
+        run: cd python && uv sync --locked
 
       - name: Build Python extension
         run: cd python && uv run maturin develop

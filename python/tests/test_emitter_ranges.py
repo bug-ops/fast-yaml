@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import tempfile
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -44,15 +45,15 @@ def test_batch_config_validates_indent():
 
 @pytest.mark.parametrize("option", ["width", "allow_unicode"])
 def test_removed_dump_options_are_rejected(option):
-    value = 80 if option == "width" else True
+    options: dict[str, Any] = {option: 80 if option == "width" else True}
     for dump in (fast_yaml.safe_dump, fast_yaml.dump, fast_yaml.safe_dump_all):
-        data = [{"a": 1}] if dump is fast_yaml.safe_dump_all else {"a": 1}
+        data: Any = [{"a": 1}] if dump is fast_yaml.safe_dump_all else {"a": 1}
         with pytest.raises(TypeError):
-            dump(data, **{option: value})
+            dump(data, **options)
     with pytest.raises(TypeError):
-        parallel.dump_parallel([{"a": 1}], **{option: value})
+        parallel.dump_parallel([{"a": 1}], **options)
     with pytest.raises(TypeError):
-        batch.BatchConfig(**{option: value})
+        batch.BatchConfig(**options)
 
 
 def test_sort_keys_orders_numbers_by_value_and_sets_alike():

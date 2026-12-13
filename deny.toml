@@ -7,6 +7,9 @@ targets = [
     "x86_64-apple-darwin",
     "aarch64-apple-darwin",
     "x86_64-pc-windows-msvc",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-unknown-linux-musl",
+    "aarch64-pc-windows-msvc",
 ]
 
 [advisories]
@@ -31,16 +34,20 @@ confidence-threshold = 0.8
 
 [bans]
 multiple-versions = "warn"
-wildcards = "allow"
+wildcards = "deny"
+# Path dependencies of unpublished crates (the fuzz workspace) carry no version
+allow-wildcard-paths = true
 highlight = "all"
 
 # Deny specific crates
-deny = []
+deny = [
+    { crate = "ring", reason = "no post-quantum support (project PQC policy)" },
+]
 
 # Skip specific crates from duplicate checking
 skip = []
 
 [sources]
-unknown-registry = "warn"
-unknown-git = "warn"
+unknown-registry = "deny"
+unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]

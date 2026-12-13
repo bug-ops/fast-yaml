@@ -127,7 +127,9 @@ fy parse --max-input-bytes 10MiB --max-depth 64 --max-alias-bytes 1MiB --max-doc
 | Documents per stream | `--max-documents` | 100000 | 1 to 10000000 |
 | Parser scan-ahead | `--max-scan-ahead` | 4 MiB | 1 B to 1 GiB |
 
-A limit that is hit fails with a `YAML resource limit exceeded` error (exit 1) and a hint naming the flag to raise. For `fy lint`, `max-input-bytes`, `max-scan-ahead` and `max-diagnostics` can also be set in the config file.
+A limit that is hit fails with a `YAML resource limit exceeded` error (exit 1) and a hint naming the flag to raise. For `fy lint`, `max-input-bytes`, `max-scan-ahead` and `max-diagnostics` can also be set in the config file. A config file that `fy lint` discovers on its own can only lower `max-input-bytes` and `max-scan-ahead`; raising them takes `--config <FILE>` or the flag.
+
+`fy convert yaml` also caps one JSON document at 4 Mi (4,194,304) values and keys, and at 256 MiB of YAML indentation implied by its nesting.
 
 **Resource Limits (Python):**
 ```python
@@ -231,7 +233,9 @@ Security-critical code areas requiring extra scrutiny:
 - Safe schema support only (no arbitrary code execution)
 - Configurable, always-on resource limits: input size, nesting depth, alias expansion, document count, parser scan-ahead
 - Input that is not valid UTF-8, contains NUL, or is UTF-16/UTF-32 is rejected with an error
-- File writes (`-i`, `-o`) are atomic, and `-o` refuses to overwrite an input file
+- File writes (`-i`, `-o`) are atomic, refuse read-only files, and `-o` refuses to overwrite an input file
+- `fy` refuses a directory argument or glob base reached through a symlink (a file named explicitly inside a symlinked directory is still followed)
+- Python `format_files_in_place` and Node.js `formatFilesInPlace` refuse hard links, symlinks and commented files unless allowed; symlinked parent directories are followed, so check paths from an untrusted tree against a base directory
 - File names are escaped in terminal output so a hostile name cannot forge lines or move the cursor
 
 **Dependency Security:**

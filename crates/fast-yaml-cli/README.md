@@ -184,7 +184,7 @@ Every `fy` command accepts `--max-scan-ahead` (characters, 1 to 1GiB, default 4M
 nested in another flow collection, or after a tab), so any JSON document longer than the limit, minified or
 pretty-printed, one scalar, or a run of comments longer than the limit is rejected with a hint to raise it;
 block YAML, `key: [..]` and `--- [..]` are never affected. For `fy lint` the `max-scan-ahead` key of
-`.fast-yaml.yaml` sets the limit when the flag is absent. `fy format` applies it to stdin, a single file and
+`.fast-yaml.yaml` sets the limit when the flag is absent (see [Limits set in a config file](#limits-set-in-a-config-file)). `fy format` applies it to stdin, a single file and
 batch runs.
 
 ```bash
@@ -200,6 +200,18 @@ batch run, and stdin larger than `--max-input-bytes` (alias `--max-input-size`; 
 ```bash
 fy parse --max-input-bytes 500MiB huge.yaml
 ```
+
+### Limits set in a config file
+
+A `.fast-yaml.yaml` that `fy lint` discovers on its own can lower `max-input-bytes` and `max-scan-ahead`, not raise
+them above the defaults: the key is ignored with a warning. To raise a limit, name the file with `--config <FILE>`
+or pass `--max-input-bytes` / `--max-scan-ahead`.
+
+### JSON size limit
+
+`fy convert yaml` accepts at most 4 Mi (4,194,304) JSON values and keys in one document, and rejects a document whose
+nesting would emit more than 256 MiB of indentation. Both limits are fixed and checked while the input is read; the
+worst measured peak memory is under 1 GB.
 
 ## Commands
 
@@ -231,6 +243,9 @@ fy parse --max-input-bytes 500MiB huge.yaml
 | `--output` | `-o` | `format`, `convert`, `lint` | Write to file | stdout |
 | `--in-place` | `-i` | `format`, `convert` | Edit file in-place (conflicts with `-o`) | - |
 
+`-i` and `-o` do not replace a read-only file (on Unix, one without the owner write bit): the command fails and the
+file stays as it was. Make it writable first.
+
 ### Batch Mode Options
 
 | Option | Short | Description | Default |
@@ -244,6 +259,13 @@ fy parse --max-input-bytes 500MiB huge.yaml
 
 > [!NOTE]
 > Batch mode activates automatically when processing multiple paths, directories, glob patterns, or when using `--stdin-files`, `--include`, `--exclude`, or `--jobs`. Include and exclude patterns are case-insensitive. A run where every input is filtered out, or a directory holds no YAML files, exits with code 1; an empty `--stdin-files` list exits 0.
+
+### Symlinked directories
+
+A directory argument or the base directory of a glob that is reached through a symlink is refused. Below the current
+directory, any symlink on the way counts; outside it, a symlink directly under `/` (such as `/tmp` on macOS) is
+allowed. Pass the resolved path instead. A file that you name explicitly inside a symlinked directory is still
+followed.
 
 ## Features
 

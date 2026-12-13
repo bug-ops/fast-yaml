@@ -187,9 +187,9 @@ class TestSafeDumpOptions:
         result = fast_yaml.safe_dump(data)
         lines = result.splitlines()
         nested_line = next(ln for ln in lines if "child" in ln)
-        assert nested_line.startswith("  "), f"Expected 2-space indent, got: {repr(nested_line)}"
+        assert nested_line.startswith("  "), f"Expected 2-space indent, got: {nested_line!r}"
         assert not nested_line.startswith("    "), (
-            f"Expected exactly 2-space indent, got: {repr(nested_line)}"
+            f"Expected exactly 2-space indent, got: {nested_line!r}"
         )
 
     def test_indent_2(self):
@@ -198,7 +198,7 @@ class TestSafeDumpOptions:
         result = fast_yaml.safe_dump(data, indent=2)
         lines = result.splitlines()
         nested_line = next(ln for ln in lines if "child" in ln)
-        assert nested_line.startswith("  "), f"Expected 2-space indent, got: {repr(nested_line)}"
+        assert nested_line.startswith("  "), f"Expected 2-space indent, got: {nested_line!r}"
 
     def test_indent_4(self):
         """safe_dump() with indent=4 indents nested values 4 spaces."""
@@ -206,9 +206,9 @@ class TestSafeDumpOptions:
         result = fast_yaml.safe_dump(data, indent=4)
         lines = result.splitlines()
         nested_line = next(ln for ln in lines if "child" in ln)
-        assert nested_line.startswith("    "), f"Expected 4-space indent, got: {repr(nested_line)}"
+        assert nested_line.startswith("    "), f"Expected 4-space indent, got: {nested_line!r}"
         assert not nested_line.startswith("     "), (
-            f"Expected exactly 4-space indent, got: {repr(nested_line)}"
+            f"Expected exactly 4-space indent, got: {nested_line!r}"
         )
 
     def test_indent_8(self):
@@ -217,9 +217,7 @@ class TestSafeDumpOptions:
         result = fast_yaml.safe_dump(data, indent=8)
         lines = result.splitlines()
         nested_line = next(ln for ln in lines if "child" in ln)
-        assert nested_line.startswith("        "), (
-            f"Expected 8-space indent, got: {repr(nested_line)}"
-        )
+        assert nested_line.startswith("        "), f"Expected 8-space indent, got: {nested_line!r}"
 
     def test_default_flow_style_false(self):
         """safe_dump() with default_flow_style=False produces block style."""
@@ -246,7 +244,7 @@ class TestSafeDumpOptions:
         result = fast_yaml.safe_dump(data, indent=4, default_flow_style=False)
         lines = result.splitlines()
         nested_line = next(ln for ln in lines if "child" in ln)
-        assert nested_line.startswith("    "), f"Expected 4-space indent, got: {repr(nested_line)}"
+        assert nested_line.startswith("    "), f"Expected 4-space indent, got: {nested_line!r}"
 
     def test_indent(self):
         """safe_dump() respects indent parameter."""
@@ -298,7 +296,7 @@ class TestSafeDumpAllOptions:
         result = fast_yaml.safe_dump_all(docs, indent=4)
         lines = result.splitlines()
         nested_line = next(ln for ln in lines if "child" in ln)
-        assert nested_line.startswith("    "), f"Expected 4-space indent, got: {repr(nested_line)}"
+        assert nested_line.startswith("    "), f"Expected 4-space indent, got: {nested_line!r}"
 
     def test_explicit_start(self):
         """safe_dump_all() adds document start marker when explicit_start=True."""
@@ -377,7 +375,7 @@ class TestMappingDump:
     def _custom_mapping():
         from collections.abc import Mapping
 
-        class Custom(Mapping):
+        class Custom(Mapping[str, object]):
             def __init__(self, data):
                 self._data = data
 
@@ -436,7 +434,7 @@ class TestMappingDump:
     def test_cyclic_mapping_raises(self):
         from collections import UserDict
 
-        cyc = UserDict()
+        cyc: UserDict[str, object] = UserDict()
         cyc["self"] = cyc
         with pytest.raises(ValueError):
             fast_yaml.safe_dump(cyc)
@@ -448,7 +446,7 @@ class TestMappingDump:
         assert fast_yaml.safe_load(out) == {1: "a", 2.5: "b", False: "c", None: "d"}
 
     def test_items_raising_propagates(self):
-        class Boom(self._custom_mapping()):
+        class Boom(self._custom_mapping()):  # type: ignore[misc]  # the base class is built by a helper
             def items(self):
                 raise RuntimeError("boom")
 
@@ -456,7 +454,7 @@ class TestMappingDump:
             fast_yaml.safe_dump(Boom({"a": 1}))
 
     def test_items_non_pair_raises_type_error(self):
-        class Bad(self._custom_mapping()):
+        class Bad(self._custom_mapping()):  # type: ignore[misc]  # the base class is built by a helper
             def items(self):
                 return [("a", 1, 2)]
 

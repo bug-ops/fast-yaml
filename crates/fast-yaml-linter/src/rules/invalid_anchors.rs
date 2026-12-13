@@ -418,7 +418,12 @@ fn strip_inline_comment(line: &str) -> &str {
             b'\\' if in_double => {
                 i += 2;
             }
-            b'#' if !in_single && !in_double => {
+            b'#' if !in_single
+                && !in_double
+                && i.checked_sub(1)
+                    .and_then(|prev| bytes.get(prev))
+                    .is_none_or(|&p| p == b' ' || p == b'\t') =>
+            {
                 return line.get(..i).unwrap_or(line);
             }
             _ => {
@@ -454,6 +459,25 @@ mod tests {
 
     fn run(yaml: &str) -> Vec<Diagnostic> {
         InvalidAnchorsRule.diagnose(&LintContext::new(yaml), &LintConfig::default())
+    }
+
+    #[test]
+    fn strip_inline_comment_cuts_only_at_an_unquoted_comment() {
+        for (line, kept) in [
+            ("# c", ""),
+            ("a: | # c", "a: | "),
+            ("a: |\t# c", "a: |\t"),
+            ("a#b", "a#b"),
+            ("'a # b' # c", "'a # b' "),
+            ("\"a # b\" # c", "\"a # b\" "),
+            ("\"a \\\" # b\" # c", "\"a \\\" # b\" "),
+            ("\"it's\" # c", "\"it's\" "),
+            ("\"aaaa\\n\" # c", "\"aaaa\\n\" "),
+            ("'say \"' # c", "'say \"' "),
+            ("'a\\' # c", "'a\\' "),
+        ] {
+            assert_eq!(strip_inline_comment(line), kept, "{line:?}");
+        }
     }
 
     #[test]

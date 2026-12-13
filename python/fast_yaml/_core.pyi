@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Mapping
-from typing import Any
+from collections.abc import Iterable, Mapping, Sequence
+from typing import Any, Literal, Protocol
+
+class _SupportsWrite(Protocol):
+    def write(self, text: str, /) -> object: ...
 
 # =============================================================================
 # Loader Classes (PyYAML compatibility)
@@ -134,7 +137,7 @@ def safe_load(
     max_alias_bytes: int | None = None,
     max_scan_ahead: int | None = None,
     max_documents: int | None = None,
-) -> Any:
+) -> Any:  # noqa: ANN401  # parsed YAML is dynamically typed
     """Parse a YAML string and return a Python object.
 
     Args:
@@ -190,7 +193,7 @@ def safe_load_all(
     ...
 
 def safe_dump(
-    data: Any,
+    data: object,
     sort_keys: bool = False,
     indent: int | None = None,
     default_flow_style: bool | None = None,
@@ -217,7 +220,7 @@ def safe_dump(
     ...
 
 def safe_dump_all(
-    documents: Any,
+    documents: Iterable[object],
     sort_keys: bool = False,
     indent: int | None = None,
     default_flow_style: bool | None = None,
@@ -244,8 +247,8 @@ def safe_dump_all(
     ...
 
 def safe_dump_to(
-    data: Any,
-    stream: Any,
+    data: object,
+    stream: _SupportsWrite,
     sort_keys: bool = False,
     indent: int | None = None,
     default_flow_style: bool | None = None,
@@ -281,19 +284,22 @@ def safe_dump_to(
     """
     ...
 
+MAX_INPUT_BYTES: int
+"""Default input cap of the loaders, in bytes."""
+
 def version() -> str:
     """Get the version of the fast-yaml library."""
     ...
 
 def load(
     yaml_str: str,
-    loader: type | None = None,
+    loader: type[SafeLoader | FullLoader | Loader] | SafeLoader | FullLoader | Loader | None = None,
     *,
     max_depth: int | None = None,
     max_alias_bytes: int | None = None,
     max_scan_ahead: int | None = None,
     max_documents: int | None = None,
-) -> Any:
+) -> Any:  # noqa: ANN401  # parsed YAML is dynamically typed
     """Parse a YAML string with an optional Loader (PyYAML compatible).
 
     Args:
@@ -321,7 +327,7 @@ def load(
 
 def load_all(
     yaml_str: str,
-    loader: type | None = None,
+    loader: type[SafeLoader | FullLoader | Loader] | SafeLoader | FullLoader | Loader | None = None,
     *,
     max_depth: int | None = None,
     max_alias_bytes: int | None = None,
@@ -360,10 +366,10 @@ class lint:  # noqa: N801
     class Severity:
         """Diagnostic severity levels."""
 
-        ERROR: str
-        WARNING: str
-        INFO: str
-        HINT: str
+        ERROR: "lint.Severity"
+        WARNING: "lint.Severity"
+        INFO: "lint.Severity"
+        HINT: "lint.Severity"
 
         def as_str(self) -> str: ...
         def __str__(self) -> str: ...
@@ -538,13 +544,13 @@ class lint:  # noqa: N801
         """Format diagnostics as colored terminal output."""
 
         def __init__(self, use_colors: bool = True) -> None: ...
-        def format(self, diagnostics: list["lint.Diagnostic"], source: str) -> str: ...
+        def format(self, diagnostics: list["lint.Diagnostic"]) -> str: ...
 
     class JsonFormatter:
         """Format diagnostics as JSON (requires json-output feature)."""
 
         def __init__(self, pretty: bool = False) -> None: ...
-        def format(self, diagnostics: list["lint.Diagnostic"], source: str) -> str: ...
+        def format(self, diagnostics: list["lint.Diagnostic"]) -> str: ...
 
     @staticmethod
     def lint(
@@ -567,9 +573,9 @@ class lint:  # noqa: N801
 
     @staticmethod
     def format_diagnostics(
-        diagnostics: "list[lint.Diagnostic]",  # type: ignore[name-defined]
-        source: str,
+        diagnostics: "list[Diagnostic]",
         format: str = "text",
+        *,
         use_colors: bool = True,
     ) -> str:
         """Format diagnostics to string."""
@@ -623,7 +629,7 @@ class parallel:  # noqa: N801
 
     @staticmethod
     def dump_parallel(
-        documents: Any,
+        documents: Iterable[object],
         config: "parallel.ParallelConfig | None" = None,
         sort_keys: bool = False,
         indent: int | None = None,
@@ -753,7 +759,7 @@ class batch:  # noqa: N801
 
     @staticmethod
     def process_files(
-        paths: "list[str | os.PathLike[str]]",
+        paths: "Sequence[str | os.PathLike[str]]",
         config: "batch.BatchConfig | None" = None,
     ) -> "batch.BatchResult":
         """Process files and return batch result.
@@ -771,9 +777,9 @@ class batch:  # noqa: N801
 
     @staticmethod
     def format_files(
-        paths: "list[str | os.PathLike[str]]",
+        paths: "Sequence[str | os.PathLike[str]]",
         config: "batch.BatchConfig | None" = None,
-    ) -> "list[batch.FormatResult]":
+    ) -> "list[batch.FormatResult.Formatted | batch.FormatResult.Failed]":
         """Format files and return formatted content (dry-run).
 
         Formats YAML files without writing changes back.
@@ -789,12 +795,20 @@ class batch:  # noqa: N801
 
     @staticmethod
     def format_files_in_place(
-        paths: "list[str | os.PathLike[str]]",
+        paths: "Sequence[str | os.PathLike[str]]",
         config: "batch.BatchConfig | None" = None,
+        *,
+        hard_links: Literal["refuse", "write"] = "refuse",
+        follow_symlinks: bool = False,
+        comments: Literal["reject", "strip"] = "reject",
     ) -> "batch.BatchResult":
         """Format files in place (write changes back).
 
-        Formats YAML files and writes changes atomically.
+        Formats YAML files and writes changes atomically. A file with several hard links
+        (detected on Unix only), a path that is itself a symlink and a file with comments,
+        which formatting would drop, are refused and listed in the result's errors unless
+        ``hard_links="write"``, ``follow_symlinks=True`` or ``comments="strip"`` say otherwise.
+        Symlinked parent directories are followed.
 
         Args:
             paths: List of file paths to format

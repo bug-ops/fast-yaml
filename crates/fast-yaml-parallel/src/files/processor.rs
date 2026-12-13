@@ -12,10 +12,10 @@ use fast_yaml_core::limits::MaxScanAhead;
 use fast_yaml_core::{EmitError, LimitKind, NormalizedInput, ParseError, has_comments_normalized};
 use rayon::prelude::*;
 
-use crate::atomic::{FileId, HardLinkPolicy, stat_identified};
+use crate::atomic::{FileId, HardLinkPolicy, SymlinkPolicy, SymlinkRefused, stat_identified};
 use crate::config::{Config, MIN_PARALLEL_ITEMS};
 use crate::error::{Error, Result};
-use crate::io::{read_file, read_file_identified};
+use crate::io::{read_file, read_file_identified, read_file_no_follow};
 use crate::pool;
 use crate::result::{BatchResult, FileOutcome, FileResult};
 use crate::scan_ahead::ScanAheadLane;
@@ -57,13 +57,31 @@ pub struct FormatOutput {
 pub struct InPlaceTarget {
     path: PathBuf,
     hard_links: HardLinkPolicy,
+    symlinks: SymlinkPolicy,
 }
 
 impl InPlaceTarget {
     /// Creates a target for `path` written under `hard_links`.
     #[must_use]
     pub const fn new(path: PathBuf, hard_links: HardLinkPolicy) -> Self {
-        Self { path, hard_links }
+        Self {
+            path,
+            hard_links,
+            symlinks: SymlinkPolicy::Follow,
+        }
+    }
+
+    /// Sets what happens when the path itself is a symlink; [`SymlinkPolicy::Follow`] unless set.
+    #[must_use]
+    pub const fn with_symlinks(mut self, symlinks: SymlinkPolicy) -> Self {
+        self.symlinks = symlinks;
+        self
+    }
+
+    /// What happens when the path itself is a symlink.
+    #[must_use]
+    pub const fn symlinks(&self) -> SymlinkPolicy {
+        self.symlinks
     }
 
     /// The file to format.
@@ -192,7 +210,7 @@ impl FileProcessor {
     ) -> Vec<(PathBuf, Result<FormatOutput>)> {
         let lane = self.lane();
         let process_file = |path: &Path| {
-            self.format_content(path, emitter_config, comments, &lane)
+            self.format_content(path, SymlinkPolicy::Follow, emitter_config, comments, &lane)
                 .map(|(output, _)| output)
         };
 
@@ -253,7 +271,8 @@ impl FileProcessor {
         let lane = self.lane();
         let check = |path: &PathBuf| {
             let start = Instant::now();
-            match self.format_content(path, emitter_config, comments, &lane) {
+            match self.format_content(path, SymlinkPolicy::Follow, emitter_config, comments, &lane)
+            {
                 Ok((output, _)) => {
                     let duration = start.elapsed();
                     let outcome = if output.changed {
@@ -373,11 +392,16 @@ impl FileProcessor {
     fn format_content(
         &self,
         path: &Path,
+        symlinks: SymlinkPolicy,
         emitter_config: &EmitterConfig,
         comments: CommentPolicy,
         lane: &ScanAheadLane,
     ) -> Result<(FormatOutput, Option<FileId>)> {
-        let (content, id) = read_file_identified(path, self.config.max_input_bytes())?;
+        let max = self.config.max_input_bytes();
+        let (content, id) = match symlinks {
+            SymlinkPolicy::Follow => read_file_identified(path, max)?,
+            SymlinkPolicy::Refuse => read_file_no_follow(path, max)?,
+        };
 
         let normalized = NormalizedInput::new(&content).map_err(|source| Error::Format {
             path: path.to_path_buf(),
@@ -422,14 +446,14 @@ impl FileProcessor {
         let start = std::time::Instant::now();
         let path = target.path();
 
-        let (output, id) = match self.format_content(path, emitter_config, comments, lane) {
+        let read = self.format_content(path, target.symlinks, emitter_config, comments, lane);
+        let (output, id) = match read {
             Ok(read) => read,
             Err(error) => return Self::failed(path, error, start.elapsed()),
         };
 
         if output.changed
-            && let Err(error) =
-                Self::write_file_atomic(path, &output.formatted, target.hard_links, id)
+            && let Err(error) = Self::write_target(target, &output.formatted, id)
         {
             return Self::failed(path, error, start.elapsed());
         }
@@ -442,6 +466,17 @@ impl FileProcessor {
         };
 
         FileResult::new(path.to_path_buf(), outcome)
+    }
+
+    /// Writes the formatted content of `target` back to the file `expected`.
+    fn write_target(target: &InPlaceTarget, content: &str, expected: Option<FileId>) -> Result<()> {
+        if target.symlinks == SymlinkPolicy::Refuse {
+            SymlinkRefused::check(&target.path).map_err(|source| Error::Write {
+                path: target.path.clone(),
+                source,
+            })?;
+        }
+        Self::write_file_atomic(&target.path, content, target.hard_links, expected)
     }
 
     /// Processes files in parallel using Rayon's `par_iter`
@@ -701,6 +736,39 @@ mod tests {
 
     fn write_existing(path: &Path, content: &str, hard_links: HardLinkPolicy) -> Result<()> {
         FileProcessor::write_file_atomic(path, content, hard_links, id_of(path))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_symlink_policy_refuse_leaves_the_target_alone() {
+        let dir = TempDir::new().unwrap();
+        let victim = dir.path().join("victim.yaml");
+        let link = dir.path().join("link.yaml");
+        fs::write(&victim, "key:   value\n").unwrap();
+        std::os::unix::fs::symlink(&victim, &link).unwrap();
+        let processor = FileProcessor::new();
+        let run = |target: InPlaceTarget| {
+            processor.format_in_place(&[target], &EmitterConfig::default(), CommentPolicy::Reject)
+        };
+
+        let refused = run(in_place(&link).with_symlinks(SymlinkPolicy::Refuse));
+        assert_eq!(refused.failed(), 1);
+        let Some((_, Error::Io { source, .. })) = refused.errors().first() else {
+            panic!("unexpected errors: {:?}", refused.errors());
+        };
+        let payload = source
+            .get_ref()
+            .and_then(|e| e.downcast_ref::<SymlinkRefused>());
+        assert_eq!(payload, Some(&SymlinkRefused));
+        assert_eq!(fs::read_to_string(&victim).unwrap(), "key:   value\n");
+
+        // A regular file is formatted under Refuse, and a link is followed by default
+        let regular = run(in_place(&victim).with_symlinks(SymlinkPolicy::Refuse));
+        assert_eq!(regular.changed(), 1);
+        fs::write(&victim, "key:   value\n").unwrap();
+        assert_eq!(run(in_place(&link)).changed(), 1);
+        assert_eq!(fs::read_to_string(&victim).unwrap(), "key: value\n");
+        assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
     }
 
     fn in_place(path: &Path) -> InPlaceTarget {

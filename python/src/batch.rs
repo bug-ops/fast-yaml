@@ -9,8 +9,9 @@ use fast_yaml_core::limits::{AliasBytes, Depth, Documents, InputBytes, ScanAhead
 use fast_yaml_core::{Indent, ParseLimits};
 use fast_yaml_parallel::{
     BatchResult as RustBatchResult, CommentPolicy, Config as RustConfig, Error, ErrorKind,
-    FileProcessor, HardLinkPolicy, InPlaceTarget,
+    FileProcessor, HardLinkPolicy, InPlaceTarget, SymlinkPolicy,
 };
+use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
 /// Class of a failure, the same for every file-level error.
@@ -203,10 +204,6 @@ impl PyBatchConfig {
         max_scan_ahead=None,
         max_documents=None
     ))]
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "mirrors the public Python call signature"
-    )]
     fn new(
         workers: Option<&Bound<'_, PyAny>>,
         max_input_bytes: Option<&Bound<'_, PyAny>>,
@@ -446,6 +443,28 @@ fn format_files(
         .collect())
 }
 
+/// What `format_files_in_place` does with a file that has several hard links.
+fn hard_link_policy(name: &str) -> PyResult<HardLinkPolicy> {
+    match name {
+        "refuse" => Ok(HardLinkPolicy::Refuse),
+        "write" => Ok(HardLinkPolicy::WriteInPlace),
+        other => Err(PyValueError::new_err(format!(
+            "hard_links must be 'refuse' or 'write', got {other:?}"
+        ))),
+    }
+}
+
+/// What `format_files_in_place` does with a file whose comments formatting would drop.
+fn comment_policy(name: &str) -> PyResult<CommentPolicy> {
+    match name {
+        "reject" => Ok(CommentPolicy::Reject),
+        "strip" => Ok(CommentPolicy::Strip),
+        other => Err(PyValueError::new_err(format!(
+            "comments must be 'reject' or 'strip', got {other:?}"
+        ))),
+    }
+}
+
 /// Format files in place (write changes back).
 ///
 /// Formats YAML files and writes changes atomically.
@@ -454,27 +473,42 @@ fn format_files(
 /// Args:
 ///     paths: List of file paths to format
 ///     config: Optional batch processing configuration
+///     hard_links: "refuse" (default) fails a file that has several hard links, "write" writes
+///         through them; hard links are detected on Unix only
+///     follow_symlinks: If False (default), a path that is itself a symlink fails instead of
+///         rewriting its target; symlinked parent directories are still followed
+///     comments: "reject" (default) fails a file that has comments, since formatting drops
+///         them, "strip" drops them
 ///
 /// Returns:
-///     BatchResult with changed/unchanged counts
+///     BatchResult with changed/unchanged counts; refused files are listed in its errors
 ///
 /// Example:
 ///     >>> from fast_yaml._core.batch import format_files_in_place
 ///     >>> result = format_files_in_place(['file1.yaml', 'file2.yaml'])
 ///     >>> print(f"Changed {result.changed} files")
 #[pyfunction]
-#[pyo3(signature = (paths, config=None))]
+#[pyo3(signature = (paths, config=None, *, hard_links="refuse", follow_symlinks=false, comments="reject"))]
 #[expect(
     clippy::needless_pass_by_value,
     clippy::doc_link_with_quotes,
-    clippy::unnecessary_wraps,
-    reason = "PyO3 hands arguments over by value; docstring examples contain quoted lists, not links; the binding signature requires PyResult"
+    reason = "PyO3 hands arguments over by value; docstring examples contain quoted lists, not links"
 )]
 fn format_files_in_place(
     py: Python<'_>,
     paths: Vec<PathBuf>,
     config: Option<PyBatchConfig>,
+    hard_links: &str,
+    follow_symlinks: bool,
+    comments: &str,
 ) -> PyResult<PyBatchResult> {
+    let hard_links = hard_link_policy(hard_links)?;
+    let comments = comment_policy(comments)?;
+    let symlinks = if follow_symlinks {
+        SymlinkPolicy::Follow
+    } else {
+        SymlinkPolicy::Refuse
+    };
     let (rust_config, emitter_config) = config.as_ref().map_or_else(
         || (RustConfig::default(), EmitterConfig::new()),
         |c| (c.inner.clone(), c.to_emitter_config()),
@@ -484,9 +518,9 @@ fn format_files_in_place(
         let processor = FileProcessor::with_config(rust_config);
         let targets: Vec<InPlaceTarget> = paths
             .iter()
-            .map(|path| InPlaceTarget::new(path.clone(), HardLinkPolicy::WriteInPlace))
+            .map(|path| InPlaceTarget::new(path.clone(), hard_links).with_symlinks(symlinks))
             .collect();
-        processor.format_in_place(&targets, &emitter_config, CommentPolicy::Strip)
+        processor.format_in_place(&targets, &emitter_config, comments)
     });
 
     Ok(result.into())

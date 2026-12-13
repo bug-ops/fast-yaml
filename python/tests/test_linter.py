@@ -283,7 +283,7 @@ class TestTextFormatter:
     def test_format_empty_diagnostics(self):
         """Test formatting empty diagnostics list."""
         formatter = lint.TextFormatter()
-        result = formatter.format([], "key: value")
+        result = formatter.format([])
         assert isinstance(result, str)
 
     def test_format_diagnostics(self):
@@ -293,7 +293,7 @@ class TestTextFormatter:
 
         if diagnostics:
             formatter = lint.TextFormatter(use_colors=False)
-            result = formatter.format(diagnostics, "key: 1\nkey: 2\n")
+            result = formatter.format(diagnostics)
             assert isinstance(result, str)
             assert len(result) > 0
 
@@ -314,7 +314,7 @@ class TestJsonFormatter:
     def test_json_format_empty(self):
         """Test JSON formatting empty diagnostics."""
         formatter = lint.JsonFormatter()
-        result = formatter.format([], "key: value")
+        result = formatter.format([])
         assert isinstance(result, str)
         # Should be valid JSON
         parsed = json.loads(result)
@@ -327,7 +327,7 @@ class TestJsonFormatter:
 
         if diagnostics:
             formatter = lint.JsonFormatter(pretty=True)
-            result = formatter.format(diagnostics, "key: 1\nkey: 2\n")
+            result = formatter.format(diagnostics)
             assert isinstance(result, str)
             # Should be valid JSON
             parsed = json.loads(result)
@@ -340,13 +340,13 @@ class TestFormatDiagnosticsFunction:
     def test_format_text(self):
         """Test text format."""
         diagnostics = lint.lint("key: 1\nkey: 2\n")
-        result = lint.format_diagnostics(diagnostics, "key: 1\nkey: 2\n", format="text")
+        result = lint.format_diagnostics(diagnostics, format="text")
         assert isinstance(result, str)
 
     def test_format_json(self):
         """Test JSON format."""
         diagnostics = lint.lint("key: 1\nkey: 2\n")
-        result = lint.format_diagnostics(diagnostics, "key: 1\nkey: 2\n", format="json")
+        result = lint.format_diagnostics(diagnostics, format="json")
         assert isinstance(result, str)
         # Should be valid JSON
         json.loads(result)
@@ -354,7 +354,7 @@ class TestFormatDiagnosticsFunction:
     def test_format_with_colors(self):
         """Test format with colors option."""
         diagnostics = lint.lint("key: value\n")
-        result = lint.format_diagnostics(diagnostics, "key: value\n", use_colors=False)
+        result = lint.format_diagnostics(diagnostics, use_colors=False)
         assert isinstance(result, str)
 
 
@@ -403,10 +403,11 @@ class TestContextLine:
         diagnostics = lint.lint(source)
         assert diagnostics
         for d in diagnostics:
+            assert d.context is not None
             for line in d.context.lines:
                 assert len(line.content) <= 120
 
-        windowed = [line for d in diagnostics for line in d.context.lines]
+        windowed = [line for d in diagnostics if d.context for line in d.context.lines]
         assert any(line.column_offset > 0 and line.truncated_end for line in windowed)
         assert any(line.column_offset == 0 and line.truncated_end for line in windowed)
 

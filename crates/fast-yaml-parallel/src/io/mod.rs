@@ -20,3 +20,4 @@ pub mod reader;
 
 pub use reader::read_file;
 pub use reader::read_file_identified;
+pub use reader::read_file_no_follow;

@@ -9,11 +9,9 @@
 
 use crate::conversion::value_to_python;
 use crate::limits;
-use crate::{check_output_len, check_output_size, python_to_yaml};
+use crate::{check_output_len, check_output_size};
 use fast_yaml_core::limits::{AliasBytes, Depth, Documents, InputBytes, ScanAhead};
-use fast_yaml_core::{
-    DumpBudget, Emitter, EmitterConfig, KeyDomain, Layout, LimitKind, MaxDocuments, Value,
-};
+use fast_yaml_core::{Emitter, EmitterConfig, KeyDomain, Layout, MaxDocuments, Value};
 use fast_yaml_parallel::{
     Config as RustParallelConfig, Error as ParallelError, MIN_PARALLEL_ITEMS, WorkerCount, Workers,
     parse_parallel_with_config, shared_pool,
@@ -52,10 +50,6 @@ impl PyParallelConfig {
         max_alias_bytes=None,
         max_scan_ahead=None
     ))]
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "mirrors the public Python call signature"
-    )]
     fn new(
         thread_count: Option<&Bound<'_, PyAny>>,
         min_chunk_size: Option<&Bound<'_, PyAny>>,
@@ -328,10 +322,6 @@ fn parse_parallel(
     default_flow_style=None,
     explicit_start=false
 ))]
-#[allow(
-    clippy::too_many_arguments,
-    reason = "mirrors the public Python call signature"
-)]
 fn dump_parallel(
     py: Python<'_>,
     documents: &Bound<'_, PyAny>,
@@ -342,22 +332,10 @@ fn dump_parallel(
     explicit_start: bool,
 ) -> PyResult<String> {
     // Collect documents from Python iterator (requires GIL)
-    let iter = documents.try_iter()?;
-    let mut yaml_values = Vec::new();
-    let mut budget = DumpBudget::default();
-
-    for item in iter {
-        let item = item?;
-        let yaml = python_to_yaml(&item, &mut budget)?;
-        yaml_values.push(yaml);
-    }
-
     let max_docs = config.map_or(MaxDocuments::DEFAULT, |cfg| {
         cfg.inner.parse_limits().max_documents
     });
-    if yaml_values.len() > max_docs.get() {
-        return Err(crate::limit_error(LimitKind::Documents(max_docs)));
-    }
+    let mut yaml_values = crate::convert_documents(documents, Some(max_docs))?;
 
     // Sort keys if requested (serial, before parallel phase)
     if sort_keys {

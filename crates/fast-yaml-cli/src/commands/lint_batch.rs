@@ -6,6 +6,7 @@
 //! the reports behind it, not the workers, and both output streams are deterministic whatever
 //! the worker interleaving.
 
+use fast_yaml_cli::color::ColorMode;
 use std::collections::HashMap;
 use std::fmt;
 use std::io::Write;
@@ -134,7 +135,7 @@ trait OutputFormat: Sync {
 
 /// Human-readable output, rendered by the worker.
 struct TextOutput {
-    use_color: bool,
+    color: ColorMode,
 }
 
 /// One JSON array of all diagnostics.
@@ -302,7 +303,7 @@ pub fn execute_lint_batch(
             &file_paths,
             &linter,
             &TextOutput {
-                use_color: common.output.use_color(),
+                color: common.output.color(),
             },
             filter,
             &mut sink,
@@ -461,7 +462,7 @@ impl OutputFormat for TextOutput {
         if diagnostics.is_empty() {
             return String::new();
         }
-        let formatter = TextFormatter::new().with_color(Coloring::from(self.use_color));
+        let formatter = TextFormatter::new().with_color(Coloring::from(self.color));
         let context = source.context();
         formatter.format(Findings::FromSource {
             diagnostics: &diagnostics,
@@ -688,7 +689,7 @@ mod tests {
             outcome: Err(Failed {
                 failure: FileFailure::Lint {
                     path: PathBuf::from(path),
-                    source: Linter::with_all_rules().lint("a: [").unwrap_err(),
+                    source: Linter::default().lint("a: [").unwrap_err(),
                 },
                 salvage,
             }),
@@ -836,9 +837,11 @@ mod tests {
             failed("bad.yaml"),
         ];
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let any = TextOutput { use_color: false }
-            .emit(&mut out, &mut err, reports.into_iter())
-            .unwrap();
+        let any = TextOutput {
+            color: ColorMode::Plain,
+        }
+        .emit(&mut out, &mut err, reports.into_iter())
+        .unwrap();
         assert!(any);
         assert_eq!(String::from_utf8(out).unwrap(), "dirty.yaml:\ndetails\n");
         assert!(
@@ -851,8 +854,10 @@ mod tests {
     #[test]
     fn text_write_errors_are_propagated() {
         let reports = vec![linted("dirty.yaml", "details\n".to_owned(), true)];
-        let result =
-            TextOutput { use_color: false }.emit(BrokenPipe, Vec::new(), reports.into_iter());
+        let result = TextOutput {
+            color: ColorMode::Plain,
+        }
+        .emit(BrokenPipe, Vec::new(), reports.into_iter());
         assert!(result.is_err());
     }
 
@@ -952,7 +957,7 @@ mod tests {
     #[test]
     fn json_places_context_after_span_and_file_last() {
         let source = LintSource::new("a:   1\n").unwrap();
-        let diagnostics = Linter::with_all_rules().lint_source(&source).unwrap();
+        let diagnostics = Linter::default().lint_source(&source).unwrap();
         let payload = JsonOutput.payload(diagnostics, &source);
         assert!(payload.iter().all(|(_, context)| context.is_some()));
 

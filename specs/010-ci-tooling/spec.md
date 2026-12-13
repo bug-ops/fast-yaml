@@ -54,7 +54,7 @@ AS A contributor I WANT `mise run ci` to run format, lint, doc, test and deny ch
 ```
 GIVEN a clean checkout with `mise install --locked` done
 WHEN  I run `mise run ci`
-THEN  fmt:check, lint, doc, test:rust, test:python, test:nodejs and deny run one after another and the first failure stops the run
+THEN  fmt:check, lint, doc, test:rust, test:python, test:nodejs, check:node-package, deny, audit:python and secrets run one after another and the first failure stops the run
 ```
 
 ### US-003: Update a tool version safely (P2)
@@ -83,7 +83,7 @@ THEN  the Python 3.10 pinned in the lock runs the binding tests
 
 | ID | Requirement | Priority |
 |----|-------------|----------|
-| FR-001 | THE SYSTEM SHALL declare Node.js (24), pnpm (10.33.0), Python (3.12), uv, cargo-nextest, cargo-deny, cargo-hack, cargo-llvm-cov and cargo-semver-checks in `.config/mise/config.toml`; uv and the cargo tools are declared as `latest` and become reproducible only through the lockfile (FR-002). | must |
+| FR-001 | THE SYSTEM SHALL declare Node.js (24), pnpm (10.33.0), Python (3.12), uv, cargo-nextest, cargo-deny, cargo-hack, cargo-llvm-cov, cargo-semver-checks and gitleaks in `.config/mise/config.toml`; uv, gitleaks and the cargo tools are declared as `latest` and become reproducible only through the lockfile (FR-002). | must |
 | FR-002 | THE SYSTEM SHALL commit `.config/mise/mise.lock` with a sha256 checksum per tool and platform for `linux-x64`, `linux-arm64`, `macos-arm64` and `windows-x64`. The `linux-x64`, `macos-arm64` and `windows-x64` entries have been installed in CI (run 41342007315); `linux-arm64` is checksum-complete but installed by no job (section 8). | must |
 | FR-003 | WHEN a tool is added or a version changes, THE MAINTAINER SHALL regenerate `.config/mise/mise.lock` and every `.config/mise/mise.<env>.lock` with `mise lock --platform linux-x64,linux-arm64,macos-arm64,windows-x64` (with `MISE_ENV` set for the env lockfiles) in the same PR. | must |
 | FR-004 | THE SYSTEM SHALL install tools in CI with `--locked` (added by the setup action when a lockfile exists), together with `MISE_SAFE`, on Linux, macOS and Windows runners (run 41342007315). | must |
@@ -94,9 +94,9 @@ THEN  the Python 3.10 pinned in the lock runs the binding tests
 
 | ID | Requirement | Priority |
 |----|-------------|----------|
-| FR-010 | THE SYSTEM SHALL define a task for every check CI runs through mise: `fmt:check{,:rust,:python,:nodejs}`, `lint{,:clippy,:unsafe-allow,:clippy-hack,:python,:nodejs}`, `audit:nodejs`, `doc`, `test:rust`, `test:core-no-arena`, `build:{fy,python,nodejs}`, `test:{python,nodejs}`, `release:nodejs`, `coverage:{rust,python,nodejs}`, `deny`, `semver`, `lint:clippy-windows`, `lint:clippy-wasm`, `msrv`, plus `fmt` and `ci`. | must |
-| FR-011 | EACH task SHALL run the same command the replaced inline CI step ran; checks that were non-blocking in CI (`mypy`, `semver`) SHALL remain non-blocking in the task. | must |
-| FR-012 | THE `ci` task SHALL run `fmt:check`, `lint`, `doc`, `test:rust`, `test:python`, `test:nodejs` and `deny` sequentially, not through parallel `depends`, because parallel runs race on the cargo lock and on `pnpm install`. | must |
+| FR-010 | THE SYSTEM SHALL define a task for every check CI runs through mise: `fmt:check{,:rust,:python,:nodejs}`, `lint{,:clippy,:unsafe-allow,:clippy-hack,:python,:nodejs}`, `audit:nodejs`, `audit:python`, `secrets`, `check:node-package`, `doc`, `test:rust`, `test:core-no-arena`, `build:{fy,python,nodejs}`, `test:{python,nodejs}`, `release:nodejs`, `coverage:{rust,python,nodejs}`, `deny`, `semver`, `lint:clippy-windows`, `lint:clippy-wasm`, `msrv`, plus `fmt` and `ci`. | must |
+| FR-011 | EACH task SHALL run the same command as the CI job that calls it; the only non-blocking check is `semver`. `lint:python` runs strict `mypy` over `fast_yaml` and `scripts`, and a second relaxed-annotation run over `tests`, and fails on either (#788). | must |
+| FR-012 | THE `ci` task SHALL run `fmt:check`, `lint`, `doc`, `test:rust`, `test:python`, `test:nodejs`, `check:node-package`, `deny`, `audit:python` and `secrets` sequentially, not through parallel `depends`, because parallel runs race on the cargo lock and on `pnpm install`. | must |
 | FR-013 | THE SYSTEM SHALL set `RUSTFLAGS` and `RUSTDOCFLAGS` in the `env` of the task that needs them, not in a global `[env]`. | must |
 | FR-014 | THE SYSTEM SHALL NOT declare `sources`/`outputs` on build tasks, so a restored `target/` cannot make a task skip a needed rebuild. | must |
 | FR-015 | THE binding test tasks (`test:python`, `test:nodejs`) SHALL set `FY_BIN` to the debug `fy` binary, with `.exe` on Windows (verified on windows-latest, run 41342007315); the `coverage:*` tasks run on Linux only and set it without `.exe`. | must |
@@ -110,9 +110,9 @@ THEN  the Python 3.10 pinned in the lock runs the binding tests
 | FR-021 | THE workflow SHALL set `MISE_TASK_RUN_AUTO_INSTALL=false` at workflow level so a tool missing from `install_args` fails the job. | must |
 | FR-022 | THE `MISE_SAFE=1` setting SHALL apply to every install step that installs tools and to no other step, because safe mode disables `mise run`; the `install: false` steps in `Lint (rust)` and `Check MSRV` do not set it. Verified on Linux, macOS and Windows (run 41342007315). | must |
 | FR-023 | WHEN a matrix leg needs a non-default tool version, THE workflow SHALL select it through `MISE_ENV` set from the leg's `mise-env` field, and SHALL leave `MISE_ENV` unset (not empty) for default legs. `test-python` sets it as job env (always non-empty); `test-nodejs` exports it through `$GITHUB_ENV` in a step before the setup action, only when the field is non-empty. The behavior of an empty `MISE_ENV` is `[unverified in real CI]`, which is why it is avoided. | must |
-| FR-024 | THE `changes` job SHALL treat `.config/mise/**` as a CI-relevant path. | must |
+| FR-024 | THE `changes` job SHALL treat `.config/mise/**` as a CI-relevant path, and root tool configuration (`**/clippy.toml`, `.cargo/**`, `deny.toml`, `.config/nextest.toml`, `rust-toolchain*`, `**/rustfmt.toml`) and `fuzz/**` SHALL run the Rust jobs (#790); `scripts/check-node-package.mjs` runs the Node.js jobs. | must |
 | FR-025 | NEW CI jobs SHALL call `mise run <task>` instead of a `setup-*` action followed by inline commands. | must |
-| FR-026 | THE `CI Success` job (`ci-success`) SHALL remain the only required check and SHALL list every gating job in `needs`, including `changes`; other job names MAY change. `changes` MUST have result `success`: `skipped` and `cancelled` fail `CI Success`, because a non-successful `changes` skips every dependent job. The other jobs keep the success-or-skipped rule. | must |
+| FR-026 | THE `CI Success` job (`ci-success`) SHALL remain the only required check and SHALL list every gating job in `needs`, including `changes`; other job names MAY change. `changes` and `secrets` MUST have result `success`: `skipped` and `cancelled` fail `CI Success`, because a non-successful `changes` skips every dependent job. The other jobs keep the success-or-skipped rule. | must |
 | FR-027 | WHEN a job selects a Python or Node.js version, THE job SHALL assert after setup that the interpreter in use has the matrix version (`uv python find` in `python/`; `node --version`), so an ignored `MISE_ENV` or a uv-downloaded Python fails the job. The assertion steps run through mise shims on Windows (verified, run 41342007315). | must |
 | FR-028 | THE steps that report an independent failure class (SARIF, Verify Clippy, `doc` in `Lint (rust)`; the format step in `Python Quality Checks`) SHALL run under `if: ${{ !cancelled() }}`, so one push reports every failed class; the job still fails. | should |
 
@@ -133,6 +133,14 @@ THEN  the Python 3.10 pinned in the lock runs the binding tests
 | FR-033 | THE lockfiles SHALL be reviewed like code: a lock diff that changes a version or checksum not mentioned in the PR is a review blocker. | should |
 | FR-039 | THE workspace lint table (`[workspace.lints.clippy]` in `Cargo.toml`) SHALL set `allow_attributes_without_reason = "warn"`, which `lint:clippy` and `lint:clippy-windows` (run with `-D warnings`) turn into a failure, so every `#[allow]` and `#[expect]` carries a `reason`; `#[expect(..., reason)]` is used wherever the lint fires reliably, and `#[allow]` stays only on macro-expanded items and `unsafe_code` items, which the `lint:unsafe-allow` allowlist pins (#698, #715, #727). | must |
 | FR-040 | THE repository SHALL set `build.warnings = "deny"` in `.cargo/config.toml` so compiler warnings fail local builds as `-D warnings` does in CI; `cargo check --config 'build.warnings="warn"'` is the documented work-in-progress escape hatch, and the key needs cargo 1.97 or newer (the MSRV 1.99 satisfies it) (#734). | must |
+| FR-041 | `lint:clippy-hack` SHALL also run `cargo hack check --locked --feature-powerset --workspace --exclude fast-yaml --exclude fast-yaml-nodejs`, so manifest lints and a build without dev-dependencies are covered (#776). | must |
+| FR-042 | Node.js installs in tasks and workflows SHALL use `pnpm install --frozen-lockfile`, and Python syncs `uv sync --locked` (#791, #817). | must |
+| FR-043 | THE `Secret Scan` job SHALL run `mise run secrets` (gitleaks over the whole history, `.github/gitleaks.toml`) without a `changes` filter; the allowlist is limited by path and pattern to reviewed false positives (#818). | must |
+| FR-044 | THE `Python Quality Checks` job SHALL run `mise run audit:python` (`uv audit` of `python/uv.lock`); it lives in that job rather than in `Security Audit` (#818). | must |
+| FR-045 | THE `deny` task SHALL also check advisories of the `fuzz/` workspace with its lockfile in sync; `deny.toml` SHALL ban `ring`, deny wildcard requirements (path dependencies of unpublished crates excepted) and unknown registries or git sources (#817, #818). | must |
+| FR-046 | THE fuzz workflow SHALL fail on an out-of-sync `fuzz/Cargo.lock` and run `parse`, `format`, `lint`, `validate_differential`, `format_options`, `lint_config` and `convert_json` (#758, #818). | must |
+| FR-047 | THE release workflow SHALL use no build caches, SHALL declare workflow permissions per job in the labeling and automerge workflows, and SHALL pin `maturin` to `1.16.*`; before publishing it SHALL verify that the npm tarball holds exactly the seven release binaries and both license texts and exports no test hooks (#814, #817). | must |
+| FR-048 | THE `Test NodeJS` leg for Node 24 on Linux SHALL run `mise run check:node-package` (#820). | must |
 
 ## 4. Key entities
 
@@ -146,7 +154,7 @@ THEN  the Python 3.10 pinned in the lock runs the binding tests
 ## 5. Edge cases and error handling
 
 - A tool listed in a task but not in the job's `install_args` fails with a missing-tool error (FR-021), not a silent install.
-- `pnpm install --no-frozen-lockfile` in the Node.js tasks can modify `nodejs/pnpm-lock.yaml`; this matches the pre-mise CI and is not a task failure.
+- A `package.json` change without the matching `nodejs/pnpm-lock.yaml` update fails the install (FR-042).
 - `mise run test:python` without `YAML_TEST_SUITE_PATH` runs the binding tests but skips the full yaml-test-suite; CI checks out `yaml/yaml-test-suite` at `data-2022-01-17` in `Test Python` and `Python Coverage`, so the CI leg runs more than the default local run.
 - On `test-nodejs` default legs `MISE_ENV` is unset, not empty; an empty value set at job level was avoided because its parsing is unverified.
 - A version-leg name with a dot writes into `.config/mise/mise.lock` instead of its own file (documented mise behavior; not tested in this repository).
@@ -211,13 +219,14 @@ Events are not mixed: push runs only. Only one green `schedule` run exists after
 | 4 | P3 | MSRV and Rust toolchains | All Rust toolchains (including 1.99.0) stay on rustup / `dtolnay/rust-toolchain`; the `msrv` job runs the check through the `msrv` mise task (FR-034). The release build check stays on rustup only. | Pin Rust in mise only if rustup and mise can share one toolchain definition without drift. |
 | 5 | P3 | `mise run ci` coverage | The local gate omits coverage, `lint:clippy-hack`, `test:core-no-arena`, `audit:nodejs`, `semver`, `release:nodejs`, MSRV and SARIF. | [NEEDS CLARIFICATION: accept, or add a fuller aggregate task?] **Proposed:** accept; CONTRIBUTING.md lists the omissions. |
 | 6 | P2 | Caches | `cache: false` plus removed `setup-node` pnpm-store and `setup-uv` caches make downloads cold on every run; rust-cache keys for the Python legs and the powerset changed. | Accepted: the cold merge run took 871 s, and the 9 warm green push runs after it have a median of 535 s, and the 10-run median is 541 s (SC-003, issue #675); no downloads are cached. |
-| 7 | P3 | pnpm lockfile drift | Node.js tasks run `pnpm install --no-frozen-lockfile`, so a task run modifies `nodejs/pnpm-lock.yaml` locally. | Move to `--frozen-lockfile` after the lockfile is reconciled. |
+| 7 | P3 | pnpm lockfile drift | **Resolved** (#791): tasks and workflows install with `--frozen-lockfile`. | None. |
 | 8 | P3 | Fork PRs | Behavior of the setup action under fork-PR token restrictions is `[unverified in real CI]`. | [NEEDS CLARIFICATION: check on the first fork PR.] **Proposed:** keep `MISE_SAFE` on installs and `permissions: contents: read`; no change unless it fails. |
 | 9 | P1 | Pilot decision | Issue #665 asks for a before/after measurement table (CI time, setup-step count, workflow lines) and an adopt, partial or abandon decision with a follow-up for other repositories. Both are tracked in issue #668 (follow-up of #665). | **Decision (issue #675): adopt partially.** SC-003 holds (median 541 s vs the 600 s baseline, limit 660 s; section 6) and the Windows and macOS legs pass on main. Rust toolchains stay on rustup (item 4). The rollout for other repositories is tracked in #724. |
 | 10 | P2 | Platforms beyond Linux x64 | `linux-arm64` is installed by no CI job; the `macos-latest` legs (Test Rust, Test Python, Test NodeJS, NodeJS Build) install on `macos-arm64` and passed in run 41342007315. | [NEEDS CLARIFICATION: keep or drop the `linux-arm64` lock entries?] **Proposed:** keep them for local Linux arm64 development. |
 | 11 | P3 | `ci-success` needs `changes` | **Resolved** by issue #670: `changes` is in `needs` and must be `success` (FR-026). | None. |
 | 12 | P3 | Assertion steps on Windows | The version assertions use `shell: bash` and mise shims; the Windows assertion steps passed in run 41342007315. | **Resolved.** |
-| 13 | P3 | Non-blocking failures | `lint:python` ends mypy with `\|\| true` and `semver` ends with `\|\| true`, as the replaced steps were `continue-on-error`; the failure is no longer a separate warning annotation in the log summary. | Accept, or split mypy into its own non-blocking step. |
+| 13 | P3 | Non-blocking failures | `mypy` is blocking (#788). `semver` still ends with `\|\| true`, so its failure is not a separate warning annotation. | Accept. |
+| 14 | P3 | Remaining release hardening | `NPM_TOKEN` and `CODECOV_TOKEN` are outside protected environments / trusted publishing; release Rust builds run without `--locked`; the installer checks only a same-origin checksum. | open, #825, #828, #816 |
 
 ### Resolution of the open questions of issue #665
 
@@ -246,7 +255,7 @@ mise is additive for contributors. To revert, restore the pre-#669 workflow step
 | `sources`/`outputs` on heavy tasks | None (FR-014) | A restored `target/` could skip a needed rebuild |
 | `minimum_release_age` left at the default | Not configured in any mise file | Versions come from the lockfile; the setting is irrelevant with `--locked` |
 | `cargo:` or `aqua:` backend to be decided | `aqua:` then `github:` (FR-005) | Checksums without source builds |
-| Mypy and semver as `continue-on-error` steps | `\|\| true` inside `lint:python` and `semver` (item 13) | Same blocking behavior, less visible |
+| Mypy and semver as `continue-on-error` steps | `semver` ends with `\|\| true`; mypy is blocking since #788 (item 13) | Mypy passes strictly |
 
 ## 9. See also
 

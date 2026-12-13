@@ -26,7 +26,15 @@
   "files": [
     "index.js",
     "index.d.ts",
-    "*.node"
+    "fastyaml-rs.linux-x64-gnu.node",
+    "fastyaml-rs.linux-x64-musl.node",
+    "fastyaml-rs.linux-arm64-gnu.node",
+    "fastyaml-rs.darwin-x64.node",
+    "fastyaml-rs.darwin-arm64.node",
+    "fastyaml-rs.win32-x64-msvc.node",
+    "fastyaml-rs.win32-arm64-msvc.node",
+    "LICENSE-MIT",
+    "LICENSE-APACHE"
   ],
   "napi": {
     "binaryName": "fastyaml-rs",
@@ -43,9 +51,9 @@
     ]
   },
   "scripts": {
-    "build": "napi build --platform --release",
-    "build:debug": "napi build --platform",
-    "build:test": "napi build --platform --features test-panic",
+    "build": "napi build --platform --release --js-package-name ./fastyaml-rs --no-const-enum --runtime-string-enum",
+    "build:debug": "napi build --platform --js-package-name ./fastyaml-rs --no-const-enum --runtime-string-enum",
+    "build:test": "napi build --platform --features test-panic --binary-only",
     "test": "vitest run",
     "test:panic": "vitest run __test__/panic.spec.ts",
     "test:watch": "vitest",
@@ -57,7 +65,7 @@
     "lint": "biome lint .",
     "check": "biome check --write .",
     "typecheck": "tsc --noEmit",
-    "prepublishOnly": "napi prepublish -t npm",
+    "prepublishOnly": "node ../scripts/check-no-test-hooks.mjs",
     "artifacts": "napi artifacts",
     "version": "napi version"
   },
@@ -72,7 +80,6 @@
   },
   "pnpm": {
     "overrides": {
-      "vite": ">=8.1.6",
       "js-yaml": ">=5.4.1",
       "postcss": ">=8.5.18",
       "nanoid": ">=3.3.17",

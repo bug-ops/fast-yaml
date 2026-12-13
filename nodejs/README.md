@@ -48,7 +48,7 @@ const yamlStr = safeDump(data);
 console.log(yamlStr);
 ```
 
-> **Migrating from js-yaml?** The API is compatible — just change your import!
+> **Migrating from js-yaml?** The API is compatible — just change your import! Dumping is `safeDump` / `safeDumpAll`; there is no `dump`.
 
 ## API Reference
 
@@ -111,13 +111,13 @@ const yaml = safeDump(data, {
 
 ### Aliases
 
-For js-yaml compatibility, `load` and `dump` are provided as aliases:
+For js-yaml compatibility, `load` and `loadAll` are provided as aliases of `safeLoad` and `safeLoadAll`. There is no `dump` alias: use `safeDump` and `safeDumpAll`.
 
 ```typescript
-import { load, dump } from 'fastyaml-rs';
+import { load, safeDump } from 'fastyaml-rs';
 
 const data = load('key: value');
-const yaml = dump(data);
+const yaml = safeDump(data);
 ```
 
 ### Linting
@@ -129,7 +129,7 @@ const yaml = dump(data);
 Process multiple YAML files in parallel:
 
 ```typescript
-import { processFiles, formatFilesInPlace, BatchConfig } from 'fastyaml-rs';
+import { processFiles, type BatchConfig } from 'fastyaml-rs';
 
 // Parse multiple files
 const result = processFiles([
@@ -141,7 +141,7 @@ console.log(`Processed ${result.total} files, ${result.failed} failed`);
 
 // With configuration
 const config: BatchConfig = { workers: 4, indent: 2 };
-const result = processFiles(paths, config);
+const configured = processFiles(['config1.yaml'], config);
 ```
 
 ### Format Files
@@ -160,8 +160,25 @@ for (const result of results) {
 }
 
 // In-place: format and write back
-const result = formatFilesInPlace(['config.yaml']);
-console.log(`Changed ${result.changed} files`);
+const written = formatFilesInPlace(['config.yaml']);
+console.log(`Changed ${written.changed} files`);
+```
+
+`formatFilesInPlace` does not overwrite what it could damage. These files are listed in `errors` and left unchanged unless the third argument allows them:
+
+| Option           | Default    | Other value | Applies to                                                        |
+| ---------------- | ---------- | ----------- | ----------------------------------------------------------------- |
+| `comments`       | `'reject'` | `'strip'`   | Files with comments, which formatting drops                       |
+| `followSymlinks` | `false`    | `true`      | Paths that are symlinks; symlinked parent directories are followed |
+| `hardLinks`      | `'refuse'` | `'write'`   | Files with several hard links (detected on Unix only)             |
+
+Read-only files are always refused.
+
+```typescript
+import { formatFilesInPlace } from 'fastyaml-rs';
+
+const stripped = formatFilesInPlace(['config.yaml'], undefined, { comments: 'strip' });
+console.log(`Changed ${stripped.changed}, refused ${stripped.failed}`);
 ```
 
 ### BatchConfig Options
@@ -299,6 +316,8 @@ safeLoad('null'); // null
 | `[a, b, c]`            | `Array`         |
 | `{a: 1, b: 2}`         | `Object`        |
 | `!!set {a, b}`         | `{a: null, b: null}` (js-yaml form) |
+
+`safeDump` throws for binary data (`Buffer`, typed arrays, `DataView`, `ArrayBuffer`, `SharedArrayBuffer`), `RegExp` and `Error` objects, which have no YAML representation.
 
 Floats are written with a dot and a signed exponent so YAML 1.1 readers such as PyYAML read them as floats (`1e300` becomes `1.0e+300`). `safeDump` writes a JavaScript `Set` as a `!!set` and a `Map` as a mapping, so the round trip
 through `safeLoad` is one-way (a `!!set` loads as an object). Two `Set` members or `Map` keys that

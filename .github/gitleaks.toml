@@ -1,0 +1,12 @@
+# gitleaks configuration: the default rules plus reviewed false positives.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "ANSI colour sequence followed by a dummy value in CLI output tests"
+condition = "AND"
+paths = [
+    '''^crates/fast-yaml-cli/tests/lint_ci_formats\.rs$''',
+    '''^crates/fast-yaml-cli/tests/lint_input_limit\.rs$''',
+]
+regexes = ['''0123456789abc''']

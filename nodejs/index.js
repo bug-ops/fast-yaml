@@ -99,8 +99,8 @@ function requireNative() {
         loadErrors.push(e)
       }
       try {
-        const binding = require('fastyaml-rs-android-arm64')
-        const bindingPackageVersion = require('fastyaml-rs-android-arm64/package.json').version
+        const binding = require('./fastyaml-rs-android-arm64')
+        const bindingPackageVersion = require('./fastyaml-rs-android-arm64/package.json').version
         if (__napiStripBuildMetadata(bindingPackageVersion) !== '0.8.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
           throw new Error(`Native binding package version mismatch, expected 0.8.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
         }
@@ -115,8 +115,8 @@ function requireNative() {
         loadErrors.push(e)
       }
       try {
-        const binding = require('fastyaml-rs-android-arm-eabi')
-        const bindingPackageVersion = require('fastyaml-rs-android-arm-eabi/package.json').version
+        const binding = require('./fastyaml-rs-android-arm-eabi')
+        const bindingPackageVersion = require('./fastyaml-rs-android-arm-eabi/package.json').version
         if (__napiStripBuildMetadata(bindingPackageVersion) !== '0.8.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
           throw new Error(`Native binding package version mismatch, expected 0.8.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
         }
@@ -136,8 +136,8 @@ function requireNative() {
           loadErrors.push(e)
         }
         try {
-          const binding = require('fastyaml-rs-win32-x64-gnu')
-          const bindingPackageVersion = require('fastyaml-rs-win32-x64-gnu/package.json').version
+          const binding = require('./fastyaml-rs-win32-x64-gnu')
+          const bindingPackageVersion = require('./fastyaml-rs-win32-x64-gnu/package.json').version
           if (__napiStripBuildMetadata(bindingPackageVersion) !== '0.8.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
             throw new Error(`Native binding package version mismatch, expected 0.8.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
           }
@@ -152,8 +152,8 @@ function requireNative() {
           loadErrors.push(e)
         }
         try {
-          const binding = require('fastyaml-rs-win32-x64-msvc')
-          const bindingPackageVersion = require('fastyaml-rs-win32-x64-msvc/package.json').version
+          const binding = require('./fastyaml-rs-win32-x64-msvc')
+          const bindingPackageVersion = require('./fastyaml-rs-win32-x64-msvc/package.json').version
           if (__napiStripBuildMetadata(bindingPackageVersion) !== '0.8.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
             throw new Error(`Native binding package version mismatch, expected 0.8.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
           }
@@ -169,8 +169,8 @@ function requireNative() {
         loadErrors.push(e)
       }
       try {
-        const binding = require('fastyaml-rs-win32-ia32-msvc')
-        const bindingPackageVersion = require('fastyaml-rs-win32-ia32-msvc/package.json').version
+        const binding = require('./fastyaml-rs-win32-ia32-msvc')
+        const bindingPackageVersion = require('./fastyaml-rs-win32-ia32-msvc/package.json').version
         if (__napiStripBuildMetadata(bindingPackageVersion) !== '0.8.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
           throw new Error(`Native binding package version mismatch, expected 0.8.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
         }
@@ -185,8 +185,8 @@ function requireNative() {
         loadErrors.push(e)
       }
       try {
-        const binding = require('fastyaml-rs-win32-arm64-msvc')
-        const bindingPackageVersion = require('fastyaml-rs-win32-arm64-msvc/package.json').version
+        const binding = require('./fastyaml-rs-win32-arm64-msvc')
+        const bindingPackageVersion = require('./fastyaml-rs-win32-arm64-msvc/package.json').version
         if (__napiStripBuildMetadata(bindingPackageVersion) !== '0.8.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
           throw new Error(`Native binding package version mismatch, expected 0.8.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
         }
@@ -204,8 +204,8 @@ function requireNative() {
       loadErrors.push(e)
     }
     try {
-      const binding = require('fastyaml-rs-darwin-universal')
-      const bindingPackageVersion = require('fastyaml-rs-darwin-universal/package.json').version
+      const binding = require('./fastyaml-rs-darwin-universal')
+      const bindingPackageVersion = require('./fastyaml-rs-darwin-universal/package.json').version
       if (__napiStripBuildMetadata(bindingPackageVersion) !== '0.8.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
         throw new Error(`Native binding package version mismatch, expected 0.8.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
       }
@@ -220,8 +220,8 @@ function requireNative() {
         loadErrors.push(e)
       }
       try {
-        const binding = require('fastyaml-rs-darwin-x64')
-        const bindingPackageVersion = require('fastyaml-rs-darwin-x64/package.json').version
+        const binding = require('./fastyaml-rs-darwin-x64')
+        const bindingPackageVersion = require('./fastyaml-rs-darwin-x64/package.json').version
         if (__napiStripBuildMetadata(bindingPackageVersion) !== '0.8.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
           throw new Error(`Native binding package version mismatch, expected 0.8.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
         }
@@ -236,8 +236,8 @@ function requireNative() {
         loadErrors.push(e)
       }
       try {
-        const binding = require('fastyaml-rs-darwin-arm64')
-        const bindingPackageVersion = require('fastyaml-rs-darwin-arm64/package.json').version
+        const binding = require('./fastyaml-rs-darwin-arm64')
+        const bindingPackageVersion = require('./fastyaml-rs-darwin-arm64/package.json').version
         if (__napiStripBuildMetadata(bindingPackageVersion) !== '0.8.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
           throw new Error(`Native binding package version mismatch, expected 0.8.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
         }
@@ -256,8 +256,8 @@ function requireNative() {
         loadErrors.push(e)
       }
       try {
-        const binding = require('fastyaml-rs-freebsd-x64')
-        const bindingPackageVersion = require('fastyaml-rs-freebsd-x64/package.json').version
+        const binding = require('./fastyaml-rs-freebsd-x64')
+        const bindingPackageVersion = require('./fastyaml-rs-freebsd-x64/package.json').version
         if (__napiStripBuildMetadata(bindingPackageVersion) !== '0.8.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
           throw new Error(`Native binding package version mismatch, expected 0.8.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
         }
@@ -272,8 +272,8 @@ function requireNative() {
         loadErrors.push(e)
       }
       try {
-        const binding = require('fastyaml-rs-freebsd-arm64')
-        const bindingPackageVersion = require('fastyaml-rs-freebsd-arm64/package.json').version
+        const binding = require('./fastyaml-rs-freebsd-arm64')
+        const bindingPackageVersion = require('./fastyaml-rs-freebsd-arm64/package.json').version
         if (__napiStripBuildMetadata(bindingPackageVersion) !== '0.8.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
           throw new Error(`Native binding package version mismatch, expected 0.8.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
         }
@@ -288,8 +288,8 @@ function requireNative() {
         loadErrors.push(e)
       }
       try {
-        const binding = require('fastyaml-rs-freebsd-ppc64')
-        const bindingPackageVersion = require('fastyaml-rs-freebsd-ppc64/package.json').version
+        const binding = require('./fastyaml-rs-freebsd-ppc64')
+        const bindingPackageVersion = require('./fastyaml-rs-freebsd-ppc64/package.json').version
         if (__napiStripBuildMetadata(bindingPackageVersion) !== '0.8.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
           throw new Error(`Native binding package version mismatch, expected 0.8.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
         }
@@ -309,8 +309,8 @@ function requireNative() {
           loadErrors.push(e)
         }
         try {
-          const binding = require('fastyaml-rs-linux-x64-musl')
-          const bindingPackageVersion = require('fastyaml-rs-linux-x64-musl/package.json').version
+          const binding = require('./fastyaml-rs-linux-x64-musl')
+          const bindingPackageVersion = require('./fastyaml-rs-linux-x64-musl/package.json').version
           if (__napiStripBuildMetadata(bindingPackageVersion) !== '0.8.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
             throw new Error(`Native binding package version mismatch, expected 0.8.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
           }
@@ -325,8 +325,8 @@ function requireNative() {
           loadErrors.push(e)
         }
         try {
-          const binding = require('fastyaml-rs-linux-x64-gnu')
-          const bindingPackageVersion = require('fastyaml-rs-linux-x64-gnu/package.json').version
+          const binding = require('./fastyaml-rs-linux-x64-gnu')
+          const bindingPackageVersion = require('./fastyaml-rs-linux-x64-gnu/package.json').version
           if (__napiStripBuildMetadata(bindingPackageVersion) !== '0.8.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
             throw new Error(`Native binding package version mismatch, expected 0.8.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
           }
@@ -343,8 +343,8 @@ function requireNative() {
           loadErrors.push(e)
         }
         try {
-          const binding = require('fastyaml-rs-linux-arm64-musl')
-          const bindingPackageVersion = require('fastyaml-rs-linux-arm64-musl/package.json').version
+          const binding = require('./fastyaml-rs-linux-arm64-musl')
+          const bindingPackageVersion = require('./fastyaml-rs-linux-arm64-musl/package.json').version
           if (__napiStripBuildMetadata(bindingPackageVersion) !== '0.8.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
             throw new Error(`Native binding package version mismatch, expected 0.8.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
           }
@@ -359,8 +359,8 @@ function requireNative() {
           loadErrors.push(e)
         }
         try {
-          const binding = require('fastyaml-rs-linux-arm64-gnu')
-          const bindingPackageVersion = require('fastyaml-rs-linux-arm64-gnu/package.json').version
+          const binding = require('./fastyaml-rs-linux-arm64-gnu')
+          const bindingPackageVersion = require('./fastyaml-rs-linux-arm64-gnu/package.json').version
           if (__napiStripBuildMetadata(bindingPackageVersion) !== '0.8.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
             throw new Error(`Native binding package version mismatch, expected 0.8.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
           }
@@ -377,8 +377,8 @@ function requireNative() {
           loadErrors.push(e)
         }
         try {
-          const binding = require('fastyaml-rs-linux-arm-musleabihf')
-          const bindingPackageVersion = require('fastyaml-rs-linux-arm-musleabihf/package.json').version
+          const binding = require('./fastyaml-rs-linux-arm-musleabihf')
+          const bindingPackageVersion = require('./fastyaml-rs-linux-arm-musleabihf/package.json').version
           if (__napiStripBuildMetadata(bindingPackageVersion) !== '0.8.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
             throw new Error(`Native binding package version mismatch, expected 0.8.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
           }
@@ -393,8 +393,8 @@ function requireNative() {
           loadErrors.push(e)
         }
         try {
-          const binding = require('fastyaml-rs-linux-arm-gnueabihf')
-          const bindingPackageVersion = require('fastyaml-rs-linux-arm-gnueabihf/package.json').version
+          const binding = require('./fastyaml-rs-linux-arm-gnueabihf')
+          const bindingPackageVersion = require('./fastyaml-rs-linux-arm-gnueabihf/package.json').version
           if (__napiStripBuildMetadata(bindingPackageVersion) !== '0.8.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
             throw new Error(`Native binding package version mismatch, expected 0.8.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
           }
@@ -411,8 +411,8 @@ function requireNative() {
           loadErrors.push(e)
         }
         try {
-          const binding = require('fastyaml-rs-linux-loong64-musl')
-          const bindingPackageVersion = require('fastyaml-rs-linux-loong64-musl/package.json').version
+          const binding = require('./fastyaml-rs-linux-loong64-musl')
+          const bindingPackageVersion = require('./fastyaml-rs-linux-loong64-musl/package.json').version
           if (__napiStripBuildMetadata(bindingPackageVersion) !== '0.8.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
             throw new Error(`Native binding package version mismatch, expected 0.8.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
           }
@@ -427,8 +427,8 @@ function requireNative() {
           loadErrors.push(e)
         }
         try {
-          const binding = require('fastyaml-rs-linux-loong64-gnu')
-          const bindingPackageVersion = require('fastyaml-rs-linux-loong64-gnu/package.json').version
+          const binding = require('./fastyaml-rs-linux-loong64-gnu')
+          const bindingPackageVersion = require('./fastyaml-rs-linux-loong64-gnu/package.json').version
           if (__napiStripBuildMetadata(bindingPackageVersion) !== '0.8.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
             throw new Error(`Native binding package version mismatch, expected 0.8.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
           }
@@ -445,8 +445,8 @@ function requireNative() {
           loadErrors.push(e)
         }
         try {
-          const binding = require('fastyaml-rs-linux-riscv64-musl')
-          const bindingPackageVersion = require('fastyaml-rs-linux-riscv64-musl/package.json').version
+          const binding = require('./fastyaml-rs-linux-riscv64-musl')
+          const bindingPackageVersion = require('./fastyaml-rs-linux-riscv64-musl/package.json').version
           if (__napiStripBuildMetadata(bindingPackageVersion) !== '0.8.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
             throw new Error(`Native binding package version mismatch, expected 0.8.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
           }
@@ -461,8 +461,8 @@ function requireNative() {
           loadErrors.push(e)
         }
         try {
-          const binding = require('fastyaml-rs-linux-riscv64-gnu')
-          const bindingPackageVersion = require('fastyaml-rs-linux-riscv64-gnu/package.json').version
+          const binding = require('./fastyaml-rs-linux-riscv64-gnu')
+          const bindingPackageVersion = require('./fastyaml-rs-linux-riscv64-gnu/package.json').version
           if (__napiStripBuildMetadata(bindingPackageVersion) !== '0.8.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
             throw new Error(`Native binding package version mismatch, expected 0.8.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
           }
@@ -478,8 +478,8 @@ function requireNative() {
         loadErrors.push(e)
       }
       try {
-        const binding = require('fastyaml-rs-linux-ppc64-gnu')
-        const bindingPackageVersion = require('fastyaml-rs-linux-ppc64-gnu/package.json').version
+        const binding = require('./fastyaml-rs-linux-ppc64-gnu')
+        const bindingPackageVersion = require('./fastyaml-rs-linux-ppc64-gnu/package.json').version
         if (__napiStripBuildMetadata(bindingPackageVersion) !== '0.8.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
           throw new Error(`Native binding package version mismatch, expected 0.8.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
         }
@@ -494,8 +494,8 @@ function requireNative() {
         loadErrors.push(e)
       }
       try {
-        const binding = require('fastyaml-rs-linux-s390x-gnu')
-        const bindingPackageVersion = require('fastyaml-rs-linux-s390x-gnu/package.json').version
+        const binding = require('./fastyaml-rs-linux-s390x-gnu')
+        const bindingPackageVersion = require('./fastyaml-rs-linux-s390x-gnu/package.json').version
         if (__napiStripBuildMetadata(bindingPackageVersion) !== '0.8.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
           throw new Error(`Native binding package version mismatch, expected 0.8.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
         }
@@ -514,8 +514,8 @@ function requireNative() {
         loadErrors.push(e)
       }
       try {
-        const binding = require('fastyaml-rs-openharmony-arm64')
-        const bindingPackageVersion = require('fastyaml-rs-openharmony-arm64/package.json').version
+        const binding = require('./fastyaml-rs-openharmony-arm64')
+        const bindingPackageVersion = require('./fastyaml-rs-openharmony-arm64/package.json').version
         if (__napiStripBuildMetadata(bindingPackageVersion) !== '0.8.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
           throw new Error(`Native binding package version mismatch, expected 0.8.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
         }
@@ -530,8 +530,8 @@ function requireNative() {
         loadErrors.push(e)
       }
       try {
-        const binding = require('fastyaml-rs-openharmony-x64')
-        const bindingPackageVersion = require('fastyaml-rs-openharmony-x64/package.json').version
+        const binding = require('./fastyaml-rs-openharmony-x64')
+        const bindingPackageVersion = require('./fastyaml-rs-openharmony-x64/package.json').version
         if (__napiStripBuildMetadata(bindingPackageVersion) !== '0.8.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
           throw new Error(`Native binding package version mismatch, expected 0.8.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
         }
@@ -546,8 +546,8 @@ function requireNative() {
         loadErrors.push(e)
       }
       try {
-        const binding = require('fastyaml-rs-openharmony-arm')
-        const bindingPackageVersion = require('fastyaml-rs-openharmony-arm/package.json').version
+        const binding = require('./fastyaml-rs-openharmony-arm')
+        const bindingPackageVersion = require('./fastyaml-rs-openharmony-arm/package.json').version
         if (__napiStripBuildMetadata(bindingPackageVersion) !== '0.8.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
           throw new Error(`Native binding package version mismatch, expected 0.8.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
         }
@@ -685,16 +685,16 @@ if (!nativeBinding || forceWasi) {
     let candidateError = null
     let candidateFailed = false
     try {
-      candidateError = __napiWasiResolveCandidate('fastyaml-rs-wasm32-wasi', true, undefined)
+      candidateError = __napiWasiResolveCandidate('./fastyaml-rs-wasm32-wasi', true, undefined)
       candidateFailed = candidateError !== null
       if (!candidateFailed) {
         if (process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
-          const bindingPackageVersion = require('fastyaml-rs-wasm32-wasi/package.json').version
+          const bindingPackageVersion = require('./fastyaml-rs-wasm32-wasi/package.json').version
           if (__napiStripBuildMetadata(bindingPackageVersion) !== '0.8.0') {
             throw new Error(`WASI binding package version mismatch, expected 0.8.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
           }
         }
-        wasiBinding = require('fastyaml-rs-wasm32-wasi')
+        wasiBinding = require('./fastyaml-rs-wasm32-wasi')
         nativeBinding = wasiBinding
         __napiLoadedBindingTarget = 'wasm32-wasi'
         wasiBindingLoaded = true
@@ -859,6 +859,4 @@ module.exports.safeLoad = nativeBinding.safeLoad
 module.exports.safeLoadAll = nativeBinding.safeLoadAll
 module.exports.Schema = nativeBinding.Schema
 module.exports.Severity = nativeBinding.Severity
-module.exports.testPanic = nativeBinding.testPanic
-module.exports.testPanicAsync = nativeBinding.testPanicAsync
 module.exports.version = nativeBinding.version

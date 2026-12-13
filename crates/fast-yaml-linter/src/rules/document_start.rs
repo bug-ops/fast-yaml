@@ -2,6 +2,7 @@
 
 use super::RuleId;
 use crate::config::RuleName;
+use crate::scan::ScanCompleteness;
 use serde::{Deserialize, Serialize};
 
 use crate::config::{MarkerPresence, RuleOptions};
@@ -56,7 +57,9 @@ impl super::LintRule for DocumentStartRule {
 
 impl super::SourceRule for DocumentStartRule {
     fn check(&self, context: &LintContext, config: &LintConfig) -> Vec<Finding> {
-        if context.documents().is_empty() && context.scan_is_complete() {
+        if context.documents().is_empty()
+            && context.scan_completeness() == ScanCompleteness::Complete
+        {
             return Vec::new();
         }
         let documents = context.document_markers();

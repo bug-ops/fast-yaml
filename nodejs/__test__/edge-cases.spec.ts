@@ -240,14 +240,12 @@ level1:
   });
 
   describe('malformed YAML', () => {
-    it('should return error for unclosed bracket', () => {
-      const result = safeLoad('array: [1, 2, 3');
-      expect(result).toBeInstanceOf(Error);
+    it('should throw for unclosed bracket', () => {
+      expect(() => safeLoad('array: [1, 2, 3')).toThrow(/expected ',' or '\]'/);
     });
 
-    it('should return error for unclosed brace', () => {
-      const result = safeLoad('object: {key: value');
-      expect(result).toBeInstanceOf(Error);
+    it('should throw for unclosed brace', () => {
+      expect(() => safeLoad('object: {key: value')).toThrow(/expected ',' or '\}'/);
     });
 
     it('should parse mixed indentation as valid YAML', () => {
@@ -256,9 +254,8 @@ level1:
       expect(result).not.toBeInstanceOf(Error);
     });
 
-    it('should return error for tab in indentation', () => {
-      const result = safeLoad('key:\n\tvalue');
-      expect(result).toBeInstanceOf(Error);
+    it('should throw for tab in indentation', () => {
+      expect(() => safeLoad('key:\n\tvalue')).toThrow(/tabs disallowed/);
     });
 
     it('should parse plain string without colon', () => {
@@ -267,14 +264,12 @@ level1:
       expect(result).toBe('key value');
     });
 
-    it('should return error for invalid array syntax', () => {
-      const result = safeLoad('items:\n  - item1\n - item2');
-      expect(result).toBeInstanceOf(Error);
+    it('should throw for invalid array syntax', () => {
+      expect(() => safeLoad('items:\n  - item1\n - item2')).toThrow(/did not find expected key/);
     });
 
-    it('should return error for invalid alias', () => {
-      const result = safeLoad('ref: *unknown_anchor');
-      expect(result).toBeInstanceOf(Error);
+    it('should throw for invalid alias', () => {
+      expect(() => safeLoad('ref: *unknown_anchor')).toThrow(/unknown anchor/);
     });
 
     it('should allow duplicate anchors (later overwrites)', () => {
@@ -506,7 +501,7 @@ describe('Edge Cases - Emitter', () => {
 
     it('should handle empty string', () => {
       const yaml = safeDump({ empty: '' });
-      expect(yaml).toContain("''");
+      expect(yaml).toContain('""');
     });
 
     it('should handle string with only spaces', () => {
@@ -562,14 +557,12 @@ describe('Edge Cases - Emitter', () => {
       expect(yaml).toBeTruthy();
     });
 
-    it('should handle functions (convert to null or skip)', () => {
-      const yaml = safeDump({ func: () => {} });
-      expect(yaml).toBeTruthy();
+    it('should reject functions', () => {
+      expect(() => safeDump({ func: () => {} })).toThrow(/type Function/);
     });
 
-    it('should handle symbols (convert to null or skip)', () => {
-      const yaml = safeDump({ sym: Symbol('test') });
-      expect(yaml).toBeTruthy();
+    it('should reject symbols', () => {
+      expect(() => safeDump({ sym: Symbol('test') })).toThrow(/type Symbol/);
     });
 
     it('should handle Date objects', () => {
@@ -577,16 +570,14 @@ describe('Edge Cases - Emitter', () => {
       expect(yaml).toBeTruthy();
     });
 
-    it('should handle RegExp objects', () => {
-      const yaml = safeDump({ regex: /test/gi });
-      expect(yaml).toBeTruthy();
+    it('should reject RegExp objects', () => {
+      expect(() => safeDump({ regex: /test/gi })).toThrow(/RegExp/);
     });
 
-    it('should handle circular references gracefully', () => {
+    it('should reject circular references', () => {
       const circular: Record<string, unknown> = { a: 1 };
       circular.self = circular;
-      const yaml = safeDump(circular);
-      expect(yaml).toBeTruthy();
+      expect(() => safeDump(circular)).toThrow(/nesting depth/);
     });
   });
 });

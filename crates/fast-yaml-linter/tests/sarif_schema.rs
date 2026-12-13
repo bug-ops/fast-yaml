@@ -22,7 +22,7 @@ fn validate(sarif: &str) {
 }
 
 fn lint(source: &str) -> Vec<Diagnostic> {
-    Linter::with_all_rules().lint(source).unwrap()
+    Linter::default().lint(source).unwrap()
 }
 
 fn file(name: &str) -> ReportSource {
@@ -59,7 +59,7 @@ fn lint_findings_are_valid() {
 #[test]
 fn syntax_and_input_errors_are_valid() {
     let source = "a: [";
-    let err = Linter::with_all_rules().lint(source).unwrap_err();
+    let err = Linter::default().lint(source).unwrap_err();
     let diagnostics = [
         syntax_diagnostic(&err, source),
         input_error_diagnostic("bad"),

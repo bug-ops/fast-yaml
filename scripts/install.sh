@@ -2,7 +2,7 @@
 # Installer for the fast-yaml CLI (fy).
 #
 # Usage:
-#   curl -fsSL https://raw.githubusercontent.com/bug-ops/fast-yaml/main/scripts/install.sh | sh
+#   curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/bug-ops/fast-yaml/main/scripts/install.sh | sh
 #
 # Environment variables:
 #   FASTYAML_VERSION      Pin to a specific release tag (e.g. "v0.7.0"). Defaults to latest.
@@ -81,7 +81,7 @@ resolve_version() {
         echo "$FASTYAML_VERSION"
         return
     fi
-    curl -fsSL "https://api.github.com/repos/${REPO}/releases/latest" \
+    curl --proto '=https' --tlsv1.2 -fsSL "https://api.github.com/repos/${REPO}/releases/latest" \
         | grep '"tag_name":' \
         | head -n1 \
         | sed -E 's/.*"tag_name": *"([^"]+)".*/\1/'
@@ -118,9 +118,9 @@ main() {
     trap 'rm -rf "$tmpdir"' EXIT INT TERM
 
     log "Downloading fy ${version} (${target})..."
-    curl -fsSL -o "${tmpdir}/${archive}" "${base_url}/${archive}" \
+    curl --proto '=https' --tlsv1.2 -fsSL -o "${tmpdir}/${archive}" "${base_url}/${archive}" \
         || fail "failed to download ${archive} from release ${version}"
-    curl -fsSL -o "${tmpdir}/${archive}.sha256" "${base_url}/${archive}.sha256" \
+    curl --proto '=https' --tlsv1.2 -fsSL -o "${tmpdir}/${archive}.sha256" "${base_url}/${archive}.sha256" \
         || fail "failed to download checksum for ${archive}"
 
     log "Verifying checksum..."

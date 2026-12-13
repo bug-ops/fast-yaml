@@ -17,7 +17,7 @@ use crate::{Finding, LintConfig, LintContext, Severity};
 /// ```
 /// use fast_yaml_linter::Linter;
 ///
-/// let diagnostics = Linter::with_all_rules().lint("!!set {a: 1, b}\n").unwrap();
+/// let diagnostics = Linter::default().lint("!!set {a: 1, b}\n").unwrap();
 /// assert!(diagnostics.iter().any(|d| d.code.as_str() == "set-values"));
 /// ```
 pub struct SetValuesRule;
@@ -187,7 +187,7 @@ mod tests {
     #[test]
     fn linter_keeps_other_diagnostics_in_the_same_file() {
         use crate::Linter;
-        let diagnostics = Linter::with_all_rules()
+        let diagnostics = Linter::default()
             .lint("s: !!set {a: 1}\nk: 1\nk: 2\n")
             .unwrap();
         let codes: Vec<_> = diagnostics.iter().map(|d| d.code.as_str()).collect();
@@ -206,7 +206,7 @@ mod tests {
     #[test]
     fn disable_line_directive_suppresses_the_member() {
         use crate::Linter;
-        let diagnostics = Linter::with_all_rules()
+        let diagnostics = Linter::default()
             .lint("!!set {a: 1} # fy: disable-line set-values\n")
             .unwrap();
         assert!(!diagnostics.iter().any(|d| d.code.as_str() == "set-values"));

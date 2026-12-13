@@ -149,7 +149,8 @@ fn yaml_key_to_string(yaml: &Value) -> NapiResult<String> {
 ///
 /// # Errors
 ///
-/// Returns an error if the JavaScript value contains non-serializable types, two `Set` members
+/// Returns an error if the JavaScript value contains non-serializable types (including binary
+/// data, `RegExp` and `Error` objects, which would otherwise be emitted lossily), two `Set` members
 /// or `Map` keys are the same YAML value, or converting it would exceed `budget`.
 pub fn js_to_yaml(env: Env, js_value: Unknown, budget: &mut DumpBudget) -> NapiResult<Value> {
     let mut stack: Vec<OpenContainer> = Vec::new();
@@ -263,9 +264,43 @@ enum KeyedKind {
     Map,
 }
 
-/// What the JS brand probe found: a built-in keyed collection or neither.
+/// A built-in object with no faithful YAML form.
+#[derive(Debug, Clone, Copy)]
+enum Unsupported {
+    Buffer,
+    TypedArray,
+    DataView,
+    ArrayBuffer,
+    SharedArrayBuffer,
+    RegExp,
+    Error,
+}
+
+impl Unsupported {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Buffer => "Buffer",
+            Self::TypedArray => "TypedArray",
+            Self::DataView => "DataView",
+            Self::ArrayBuffer => "ArrayBuffer",
+            Self::SharedArrayBuffer => "SharedArrayBuffer",
+            Self::RegExp => "RegExp",
+            Self::Error => "Error",
+        }
+    }
+
+    fn rejection(self) -> napi::Error {
+        napi::Error::from_reason(format!(
+            "cannot serialize to YAML: a JavaScript {} has no YAML representation",
+            self.name()
+        ))
+    }
+}
+
+/// What the JS brand probe found: a keyed collection, an unrepresentable built-in, or neither.
 enum Brand {
     Keyed(KeyedKind),
+    Unsupported(Unsupported),
     None,
 }
 
@@ -276,9 +311,15 @@ impl TryFrom<&str> for Brand {
         match name {
             "Set" => Ok(Self::Keyed(KeyedKind::Set)),
             "Map" => Ok(Self::Keyed(KeyedKind::Map)),
+            "Buffer" => Ok(Self::Unsupported(Unsupported::Buffer)),
+            "TypedArray" => Ok(Self::Unsupported(Unsupported::TypedArray)),
+            "DataView" => Ok(Self::Unsupported(Unsupported::DataView)),
+            "ArrayBuffer" => Ok(Self::Unsupported(Unsupported::ArrayBuffer)),
+            "SharedArrayBuffer" => Ok(Self::Unsupported(Unsupported::SharedArrayBuffer)),
+            "RegExp" => Ok(Self::Unsupported(Unsupported::RegExp)),
             "None" => Ok(Self::None),
             other => Err(napi::Error::from_reason(format!(
-                "internal error: unknown Set/Map brand {other:?}"
+                "internal error: unknown object brand {other:?}"
             ))),
         }
     }
@@ -301,20 +342,48 @@ impl KeyedKind {
     }
 }
 
-/// JavaScript run once per dump to capture the `Set` and `Map` intrinsics.
+/// JavaScript run once per dump to capture the `Set`, `Map` and binary-data intrinsics.
 ///
 /// `size` and `entries` brand-check their receiver through the built-in `size` getter, so an
 /// object that only claims the tag throws a `TypeError`, a real `Set` or `Map` from any realm
 /// works, and the user's own `size`, `length` and `Symbol.iterator` are never consulted. `entries`
 /// takes at most `size` steps of the built-in iterator. `brand` reports which built-in, if any,
-/// an object is an instance of (`'Set'`, `'Map'` or `'None'`), whatever its `Symbol.toStringTag` says.
+/// an object is an instance of (`'Set'`, `'Map'`, an unrepresentable built-in, or `'None'`),
+/// whatever its `Symbol.toStringTag` says.
 const KEYED_INTRINSICS: &str = r"(() => {
   const apply = Reflect.apply;
   const sizeOf = (proto) => Object.getOwnPropertyDescriptor(proto, 'size').get;
   const sizes = [sizeOf(Set.prototype), sizeOf(Map.prototype)];
   const openers = [Set.prototype.values, Map.prototype.entries];
   const nexts = [new Set().values().next, new Map().entries().next];
+  const isView = ArrayBuffer.isView;
+  const isBuffer = Buffer.isBuffer;
+  const getterOf = (proto, name) => Object.getOwnPropertyDescriptor(proto, name).get;
+  const probes = [
+    ['ArrayBuffer', getterOf(ArrayBuffer.prototype, 'byteLength')],
+    ['SharedArrayBuffer', getterOf(SharedArrayBuffer.prototype, 'byteLength')],
+  ];
+  const regExpSource = getterOf(RegExp.prototype, 'source');
+  const typedArrayName = getterOf(Object.getPrototypeOf(Uint8Array.prototype), Symbol.toStringTag);
+  // The probes below throw for every other object, which is slow, so ask first where possible.
+  const types = process.getBuiltinModule?.('node:util').types;
+  const predicates = types && [types.isAnyArrayBuffer, types.isRegExp, types.isSet, types.isMap];
   const brandOf = (object) => {
+    if (isView(object)) {
+      if (isBuffer(object)) return 'Buffer';
+      return apply(typedArrayName, object, []) === undefined ? 'DataView' : 'TypedArray';
+    }
+    if (predicates && !predicates.some((is) => is(object))) return 'None';
+    for (let i = 0; i < 2; i++) {
+      try {
+        apply(probes[i][1], object, []);
+        return probes[i][0];
+      } catch {}
+    }
+    try {
+      apply(regExpSource, object, []);
+      return 'RegExp';
+    } catch {}
     const names = ['Set', 'Map'];
     for (let i = 0; i < 2; i++) {
       try {
@@ -382,6 +451,9 @@ impl<'a> KeyedCollections<'a> {
     }
 
     fn kind(&mut self, object: Object<'a>) -> NapiResult<Option<KeyedKind>> {
+        if object.is_error()? {
+            return Err(Unsupported::Error.rejection());
+        }
         let env = self.env;
         let handles = self.handles()?;
         let prototype = object.get_prototype()?;
@@ -389,8 +461,10 @@ impl<'a> KeyedCollections<'a> {
             || env.strict_equals(prototype, handles.object_prototype)?;
         if !plain {
             let brand = Brand::try_from(handles.brand.call(FnArgs::from((object,)))?.as_str())?;
-            if let Brand::Keyed(kind) = brand {
-                return Ok(Some(kind));
+            match brand {
+                Brand::Keyed(kind) => return Ok(Some(kind)),
+                Brand::Unsupported(unsupported) => return Err(unsupported.rejection()),
+                Brand::None => {}
             }
         }
         self.kind_by_tag(object)
@@ -619,6 +693,10 @@ mod tests {
             Ok(Brand::Keyed(KeyedKind::Map))
         ));
         assert!(matches!(Brand::try_from("None"), Ok(Brand::None)));
+        assert!(matches!(
+            Brand::try_from("Buffer"),
+            Ok(Brand::Unsupported(Unsupported::Buffer))
+        ));
         assert!(Brand::try_from("WeakSet").is_err());
     }
 

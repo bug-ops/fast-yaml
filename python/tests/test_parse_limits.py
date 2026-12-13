@@ -19,9 +19,9 @@ NESTED_300 = "- " * 300 + "x"
 
 LOADERS = [
     pytest.param(fast_yaml.safe_load, id="safe_load"),
-    pytest.param(lambda s, **kw: list(fast_yaml.safe_load_all(s, **kw))[0], id="safe_load_all"),
+    pytest.param(lambda s, **kw: next(iter(fast_yaml.safe_load_all(s, **kw))), id="safe_load_all"),
     pytest.param(fast_yaml.load, id="load"),
-    pytest.param(lambda s, **kw: list(fast_yaml.load_all(s, **kw))[0], id="load_all"),
+    pytest.param(lambda s, **kw: next(iter(fast_yaml.load_all(s, **kw))), id="load_all"),
 ]
 
 
@@ -90,7 +90,7 @@ def test_error_message_exact():
 
 def test_limits_are_keyword_only():
     with pytest.raises(TypeError):
-        fast_yaml.safe_load("a: 1", 512)  # type: ignore[misc]
+        fast_yaml.safe_load("a: 1", 512)  # type: ignore[call-arg]  # deliberately invalid input
 
 
 class TestParallelConfig:

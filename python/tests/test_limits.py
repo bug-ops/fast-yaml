@@ -39,9 +39,10 @@ TAGPREFIX = (
 
 
 def _nested(depth):
-    data = current = []
+    data: list[object] = []
+    current = data
     for _ in range(depth - 1):
-        nxt = []
+        nxt: list[object] = []
         current.append(nxt)
         current = nxt
     return data
@@ -79,13 +80,13 @@ def _with_big_stack(func):
 
 
 def _self_list():
-    a = []
+    a: list[object] = []
     a.append(a)
     return a
 
 
 def _self_dict():
-    d = {}
+    d: dict[str, object] = {}
     d["x"] = d
     return d
 
@@ -131,9 +132,10 @@ def test_dump_rejects_cycles(make, dump):
 
 
 def test_deep_list_round_trips():
-    data = current = []
+    data: list[object] = []
+    current = data
     for _ in range(199):
-        nxt = []
+        nxt: list[object] = []
         current.append(nxt)
         current = nxt
     current.append("leaf")
@@ -171,7 +173,7 @@ LIMIT = 100 * 1024 * 1024
 
 
 def _dag(levels):
-    data = ["x"]
+    data: list[object] = ["x"]
     for _ in range(levels):
         data = [data, data]
     return data

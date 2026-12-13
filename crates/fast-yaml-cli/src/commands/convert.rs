@@ -1,7 +1,8 @@
 use anyhow::{Context, Result};
+use fast_yaml_cli::convert::json_to_yaml;
 use fast_yaml_core::limits::ParseLimits;
 use fast_yaml_core::value::quote_key;
-use fast_yaml_core::{BigInt, Emitter, Float, KeyDomain, LoadOptions, Mapping, Parser, Value};
+use fast_yaml_core::{KeyDomain, LoadOptions, Parser, Value};
 use serde_json;
 
 use crate::cli::{ConvertFormat, JsonOutput};
@@ -69,20 +70,7 @@ impl ConvertCommand {
 
     /// Convert JSON to YAML
     fn json_to_yaml(input: &InputSource, output: &OutputWriter) -> Result<()> {
-        // Parse JSON
-        let json_value: serde_json::Value =
-            serde_json::from_str(fast_yaml_core::strip_bom(input.as_str()))
-                .context("Failed to parse JSON")?;
-
-        // Convert to YAML Value
-        let yaml_value = json_to_value(&json_value)?;
-
-        // Emit YAML
-        let yaml_string = Emitter::emit_str(&yaml_value).context("Failed to emit YAML")?;
-
-        // Write output
-        output.write(&yaml_string)?;
-
+        output.write(&json_to_yaml(input.as_str())?)?;
         Ok(())
     }
 }
@@ -169,90 +157,13 @@ fn value_to_json(value: &Value) -> Result<serde_json::Value> {
     })
 }
 
-/// Convert `serde_json::Value` to `fast_yaml_core::Value`
-fn json_to_value(json: &serde_json::Value) -> Result<Value> {
-    use serde_json::Value as JValue;
-
-    Ok(match json {
-        JValue::Null => Value::Null,
-        JValue::Bool(b) => Value::Bool(*b),
-        JValue::Number(n) => {
-            // With the `arbitrary_precision` serde_json feature, `as_str()` returns the
-            // original JSON token (e.g. "1.0", "1.23e10", "42"). Use it to distinguish
-            // floats (contain '.' or 'e'/'E') from integers so that `1.0` is preserved
-            // as a floating-point YAML scalar rather than being coerced to integer `1`.
-            let raw = n.as_str();
-            let is_float = raw.contains('.') || raw.contains('e') || raw.contains('E');
-            if is_float {
-                // Validate the value is representable, then keep the original JSON token
-                // so the YAML output preserves the float notation.
-                let _ = n.as_f64().ok_or_else(|| {
-                    anyhow::anyhow!("Float value out of representable range: {n}")
-                })?;
-                Value::Float(
-                    Float::parse(raw)
-                        .ok_or_else(|| anyhow::anyhow!("Unsupported JSON number: {raw}"))?,
-                )
-            } else if let Some(i) = n.as_i64() {
-                Value::Int(i)
-            } else {
-                Value::BigInt(
-                    BigInt::parse(raw)
-                        .ok_or_else(|| anyhow::anyhow!("Unsupported JSON number: {raw}"))?,
-                )
-            }
-        }
-        JValue::String(s) => Value::String(s.clone()),
-        JValue::Array(arr) => {
-            let yaml_arr: Result<Vec<_>> = arr.iter().map(json_to_value).collect();
-            Value::Sequence(yaml_arr?)
-        }
-        JValue::Object(map) => {
-            let mut yaml_map = Mapping::with_capacity(map.len());
-            for (k, v) in map {
-                yaml_map.insert(Value::String(k.clone()), json_to_value(v)?);
-            }
-            Value::Mapping(yaml_map)
-        }
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fast_yaml_core::BigInt;
+
     use crate::io::OutputTarget;
     use crate::io::input::InputOrigin;
-
-    fn parse_json_number(raw: &str) -> Value {
-        json_to_value(&serde_json::from_str(raw).unwrap()).unwrap()
-    }
-
-    #[test]
-    fn json_integers_beyond_i64_keep_exact_digits() {
-        for raw in [
-            "9223372036854775808",
-            "18446744073709551615",
-            "-9223372036854775809",
-            "123456789012345678901234567890",
-        ] {
-            assert_eq!(
-                parse_json_number(raw),
-                Value::BigInt(BigInt::parse(raw).unwrap())
-            );
-        }
-    }
-
-    #[test]
-    fn json_integers_within_i64_stay_integers() {
-        assert_eq!(
-            parse_json_number("9223372036854775807"),
-            Value::Int(i64::MAX)
-        );
-        assert_eq!(
-            parse_json_number("-9223372036854775808"),
-            Value::Int(i64::MIN)
-        );
-    }
 
     #[test]
     fn big_int_becomes_json_number() {
@@ -269,14 +180,6 @@ mod tests {
             let json = value_to_json(&value).unwrap();
             assert_eq!(serde_json::to_string(&json).unwrap(), expected);
         }
-    }
-
-    #[test]
-    fn json_float_keeps_its_spelling_in_yaml() {
-        assert_eq!(
-            Emitter::emit_str(&parse_json_number(r#"{"a": 1.0e+5, "b": 2.50, "c": 7}"#)).unwrap(),
-            "a: 1.0e+5\nb: 2.50\nc: 7\n"
-        );
     }
 
     #[test]
@@ -404,20 +307,6 @@ mod tests {
         let json = value_to_json(&value).unwrap();
 
         assert_eq!(json["name"], "test");
-    }
-
-    #[test]
-    fn test_json_to_value_simple() {
-        let json_str = r#"{"name": "test"}"#;
-        let json: serde_json::Value = serde_json::from_str(json_str).unwrap();
-        let yaml = json_to_value(&json).unwrap();
-
-        match yaml {
-            Value::Mapping(map) => {
-                assert_eq!(map.len(), 1);
-            }
-            _ => panic!("Expected Mapping"),
-        }
     }
 
     #[test]

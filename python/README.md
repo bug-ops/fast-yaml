@@ -62,8 +62,12 @@ Depth 512 needs about 1 MiB of thread stack (up to 983 KiB measured in release b
 The dumper keeps a fixed depth of 256, so data parsed deeper may fail to dump.
 The alias budget is per stream, so parallel and batch runs can use up to workers x budget.
 `max_input_bytes` bounds work on oversized input; an in-memory source is already allocated when checked, so it is not a memory bound there.
-`safe_load` and `safe_load_all` reject sources over 100 MiB.
+`safe_load`, `safe_load_all`, `load` and `load_all` reject sources over 100 MiB; a file-like stream is read in chunks and no further than that.
 `max_documents` caps the documents in one stream and applies even when no config is passed (`safe_load` and `load` also read the whole stream, so a source over the limit raises `ValueError`); `dump_parallel` enforces it on the input list (`cannot serialize to YAML: document count exceeds N`). `safe_dump`, `safe_dump_all` and `dump_all` take no `max_documents`; they are bounded by the fixed dump limits (depth 256, output size).
+
+## Dumping
+
+`safe_dump` and `dump` raise `TypeError` for `bytes`, `bytearray` and `memoryview` instead of writing a list of integers, and `ValueError` when two mapping keys are the same YAML key (such as two `.nan` keys) instead of keeping one.
 
 ## Sets
 
@@ -160,6 +164,20 @@ for result in results:
 # In-place: format and write back
 result = batch.format_files_in_place(["config.yaml"])
 print(f"Changed {result.changed} files")
+```
+
+`format_files_in_place` does not overwrite what it could damage. These files are reported as errors and left unchanged unless a keyword argument allows them:
+
+| Argument | Default | Other value | Applies to |
+|----------|---------|-------------|------------|
+| `comments` | `"reject"` | `"strip"` | Files with comments, which formatting drops |
+| `follow_symlinks` | `False` | `True` | Paths that are symlinks; symlinked parent directories are followed |
+| `hard_links` | `"refuse"` | `"write"` | Files with several hard links (detected on Unix only) |
+
+Read-only files are always refused.
+
+```python
+result = batch.format_files_in_place(["config.yaml"], comments="strip")
 ```
 
 ### BatchConfig Options

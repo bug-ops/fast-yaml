@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import json
 import subprocess
-from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 from _fy_support import fy_binary
 
 from fast_yaml._core import lint
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+    from pathlib import Path
 
 
 def codes(diagnostics: list[lint.Diagnostic]) -> list[str]:
@@ -54,7 +58,7 @@ class TestRuleOptions:
 
     def test_with_rule_config_options_must_be_mapping(self):
         with pytest.raises(ValueError, match="options must be a mapping"):
-            lint.LintConfig().with_rule_config("line-length", options=[1])
+            lint.LintConfig().with_rule_config("line-length", options=[1])  # type: ignore[arg-type]  # deliberately invalid input
 
     def test_severity_patch_keeps_kwarg_max(self):
         config = lint.LintConfig(max_line_length=120, rules={"line-length": "error"})
@@ -67,7 +71,7 @@ class TestSeverityStrings:
         lint.LintConfig(rules={"duplicate-key": value})
 
     def test_invalid_severity_names_rule(self):
-        with pytest.raises(ValueError, match="rule 'duplicate-key'.*critical"):
+        with pytest.raises(ValueError, match=r"rule 'duplicate-key'.*critical"):
             lint.LintConfig(rules={"duplicate-key": "critical"})
 
 
@@ -82,11 +86,11 @@ class TestConfigErrors:
         assert "yamllint" not in str(info.value)
 
     def test_quote_type_typo_names_rule_and_key(self):
-        with pytest.raises(ValueError, match="rule 'quoted-strings', option 'quote-type'.*singel"):
+        with pytest.raises(ValueError, match=r"rule 'quoted-strings', option 'quote-type'.*singel"):
             lint.LintConfig(rules={"quoted-strings": {"quote-type": "singel"}})
 
     def test_unknown_option_key(self):
-        with pytest.raises(ValueError, match="rule 'line-length'.*maxx"):
+        with pytest.raises(ValueError, match=r"rule 'line-length'.*maxx"):
             lint.LintConfig(rules={"line-length": {"maxx": 10}})
 
     def test_wrong_type(self):
@@ -99,7 +103,7 @@ class TestConfigErrors:
 
     def test_rules_must_be_mapping(self):
         with pytest.raises(ValueError, match="mapping"):
-            lint.LintConfig(rules="error")
+            lint.LintConfig(rules="error")  # type: ignore[arg-type]  # deliberately invalid input
 
     def test_check_multi_line_strings_is_supported(self):
         lint.LintConfig(rules={"indentation": {"check-multi-line-strings": True}})
@@ -139,7 +143,7 @@ class TestConfigErrors:
             lint.LintConfig(rules={"quoted-strings": {"extra-required": ["ok", "(?=x)"]}})
 
     def test_extra_allowed_with_always_is_rejected(self):
-        with pytest.raises(ValueError, match="extra-allowed.*only-when-needed"):
+        with pytest.raises(ValueError, match=r"extra-allowed.*only-when-needed"):
             lint.LintConfig(
                 rules={"quoted-strings": {"required": "always", "extra-allowed": ["a"]}}
             )
@@ -162,7 +166,7 @@ class TestConfigErrors:
             lint.LintConfig().with_rule_config("line-length", options={key: False})
 
     def test_unquoted_bool_in_truthy_allowed_values(self):
-        with pytest.raises(ValueError, match="unquoted boolean.*quote the spelling"):
+        with pytest.raises(ValueError, match=r"unquoted boolean.*quote the spelling"):
             lint.LintConfig(rules={"truthy": {"allowed-values": [True]}})
 
 
@@ -259,10 +263,10 @@ class TestKwargSemantics:
         )
 
 
-def _cli_diagnostics(config_yaml: str, source: str, tmp_path: Path) -> list[tuple]:
+def _cli_diagnostics(config_yaml: str, source: str, tmp_path: Path) -> list[tuple[object, ...]]:
     config_path = tmp_path / "config.yaml"
     config_path.write_text(config_yaml)
-    result = subprocess.run(
+    result = subprocess.run(  # noqa: S603  # runs the built fy binary with test arguments
         [fy_binary(), "lint", "--format", "json", "--config", str(config_path)],
         input=source.encode(),
         capture_output=True,
@@ -275,7 +279,9 @@ def _cli_diagnostics(config_yaml: str, source: str, tmp_path: Path) -> list[tupl
     ]
 
 
-def _py_diagnostics(rules: dict, source: str) -> list[tuple]:
+def _py_diagnostics(
+    rules: dict[str, str | Mapping[str, object]], source: str
+) -> list[tuple[object, ...]]:
     config = lint.LintConfig(rules=rules)
     return [
         (d.code, str(d.severity), d.span.start.line, d.message) for d in lint.lint(source, config)
@@ -318,7 +324,7 @@ class TestCliParity:
     def test_same_error_text(self, tmp_path):
         config_path = tmp_path / "config.yaml"
         config_path.write_text("rules:\n  quoted-strings: {quote-type: singel}\n")
-        result = subprocess.run(
+        result = subprocess.run(  # noqa: S603  # runs the built fy binary with test arguments
             [fy_binary(), "lint", "--config", str(config_path)],
             input="a: 1\n",
             capture_output=True,

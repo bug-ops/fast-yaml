@@ -18,7 +18,7 @@ use crate::{LintError, SourceContext};
 /// use fast_yaml_linter::{Formatter, LintSource, Linter, TextFormatter};
 ///
 /// let source = LintSource::new("\u{feff}a:   1\n").unwrap();
-/// let diagnostics = Linter::with_all_rules().lint_source(&source);
+/// let diagnostics = Linter::default().lint_source(&source);
 /// let context = source.context();
 /// let text = TextFormatter::new().format(Findings::FromSource {
 ///     diagnostics: &diagnostics.unwrap(),

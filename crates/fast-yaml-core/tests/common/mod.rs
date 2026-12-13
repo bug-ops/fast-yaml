@@ -1,4 +1,7 @@
 //! Helpers shared by the integration tests.
+//!
+//! The `allow` below is the one accepted exception to `expect`: each test binary uses a different
+//! subset, so an expectation would be unfulfilled in the binaries that use every helper.
 
 #![allow(dead_code, reason = "each test binary uses a subset")]
 

@@ -32,6 +32,7 @@
 #![warn(dead_code)]
 
 use anyhow::Result;
+use fast_yaml_cli::color::ColorChoice;
 #[cfg(feature = "linter")]
 use fast_yaml_cli::file_filter;
 use fast_yaml_cli::{discovery, error};
@@ -83,13 +84,16 @@ fn main() {
 
 fn run_reporting_errors() -> i32 {
     let cli = Cli::parse_validated();
-    let output_config = config::OutputConfig::from_cli(cli.verbosity, cli.no_color);
+    let output_config = config::OutputConfig::from_cli(
+        cli.verbosity,
+        ColorChoice::from_no_color_flag(cli.no_color),
+    );
     let exit_code = match run(cli) {
         Ok(code) => code,
         Err(err) => {
             error::stderr_line(format_args!(
                 "{}",
-                format_error(&err, output_config.use_color())
+                format_error(&err, output_config.color())
             ));
             ExitCode::Failure
         }

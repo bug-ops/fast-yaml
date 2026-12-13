@@ -340,11 +340,11 @@ fn ignore_holds_for_a_path_given_through_a_symlink() {
         )
         .assert()
         .success();
+        // A symlinked directory argument is refused rather than walked (#803)
         fy(dir.path(), &[via_link.to_str().unwrap()])
             .assert()
-            .code(2)
-            .stdout(predicate::str::contains("b.yaml"))
-            .stdout(predicate::str::contains("a.yaml").not());
+            .failure()
+            .stderr(predicate::str::contains("is a symbolic link"));
     }
 }
 

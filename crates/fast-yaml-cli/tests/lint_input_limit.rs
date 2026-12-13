@@ -197,3 +197,44 @@ fn parse_stats_count_keys_of_a_set() {
         .success()
         .stdout(predicate::str::contains("Keys: 3"));
 }
+
+#[test]
+fn discovered_config_cannot_raise_the_memory_limits() {
+    let dir = TempDir::new().unwrap();
+    fs::write(
+        dir.path().join(".fast-yaml.yaml"),
+        "max-input-bytes: 1073741824\nmax-scan-ahead: 1073741824\n",
+    )
+    .unwrap();
+    let flow = format!("[{}0]\n", "0, ".repeat(2 << 20));
+    fs::write(dir.path().join("flow.yaml"), flow).unwrap();
+
+    let output = fy()
+        .current_dir(dir.path())
+        .args(["lint", "flow.yaml"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy_owned(output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("ignoring 'max-input-bytes'"), "{stderr}");
+    assert!(stderr.contains("ignoring 'max-scan-ahead'"), "{stderr}");
+    assert!(stderr.contains("--max-scan-ahead"), "{stderr}");
+
+    fy().current_dir(dir.path())
+        .args(["lint", "--config", ".fast-yaml.yaml", "flow.yaml"])
+        .assert()
+        .stderr(predicate::str::contains("ignoring").not());
+}
+
+#[test]
+fn discovered_config_can_lower_the_input_limit() {
+    let dir = TempDir::new().unwrap();
+    fs::write(dir.path().join(".fast-yaml.yaml"), "max-input-bytes: 10\n").unwrap();
+    fs::write(dir.path().join("big.yaml"), TWENTY_BYTES).unwrap();
+
+    fy().current_dir(dir.path())
+        .args(["lint", "big.yaml"])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("raise with --max-input-bytes"));
+}

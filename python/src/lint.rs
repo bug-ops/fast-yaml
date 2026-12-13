@@ -839,7 +839,7 @@ impl PyLinter {
     #[staticmethod]
     fn with_all_rules() -> Self {
         Self {
-            inner: RustLinter::with_all_rules(),
+            inner: RustLinter::default(),
         }
     }
 
@@ -977,12 +977,10 @@ impl PyTextFormatter {
     ///
     /// Args:
     ///     diagnostics: List of diagnostics to format
-    ///     source: Original YAML source code
     ///
     /// Returns:
     ///     Formatted string
-    fn format(&self, diagnostics: &Bound<'_, PyList>, source: &str) -> PyResult<String> {
-        let _ = source;
+    fn format(&self, diagnostics: &Bound<'_, PyList>) -> PyResult<String> {
         let findings = given_findings(diagnostics)?;
         Ok(self.inner.format(Findings::Given(&findings)))
     }
@@ -1010,8 +1008,7 @@ impl PyJsonFormatter {
         }
     }
 
-    fn format(&self, diagnostics: &Bound<'_, PyList>, source: &str) -> PyResult<String> {
-        let _ = source;
+    fn format(&self, diagnostics: &Bound<'_, PyList>) -> PyResult<String> {
         let findings = given_findings(diagnostics)?;
         Ok(self.inner.format(Findings::Given(&findings)))
     }
@@ -1048,7 +1045,7 @@ fn lint(
 ) -> PyResult<Vec<PyDiagnostic>> {
     let linter = match config {
         Some(cfg) => RustLinter::with_config(cfg.inner),
-        None => RustLinter::with_all_rules(),
+        None => RustLinter::default(),
     };
     let path = matching_path(linter.config(), path)?;
     // Release GIL during CPU-intensive linting
@@ -1063,32 +1060,30 @@ fn lint(
 ///
 /// Args:
 ///     diagnostics: List of diagnostics
-///     source: Original YAML source
 ///     format: Output format ("text" or "json")
 ///     `use_colors`: Use ANSI colors for text output
 ///
 /// Returns:
 ///     Formatted string
 #[pyfunction]
-#[pyo3(signature = (diagnostics, source, format="text", use_colors=true))]
+#[pyo3(signature = (diagnostics, format="text", *, use_colors=true))]
 fn format_diagnostics(
     diagnostics: &Bound<'_, PyList>,
-    source: &str,
     format: &str,
     use_colors: bool,
 ) -> PyResult<String> {
     match format {
         "text" => {
             let formatter = PyTextFormatter::new(use_colors);
-            formatter.format(diagnostics, source)
+            formatter.format(diagnostics)
         }
         #[cfg(feature = "json-output")]
         "json" => {
             let formatter = PyJsonFormatter::new(false); // default: compact JSON
-            formatter.format(diagnostics, source)
+            formatter.format(diagnostics)
         }
         _ => Err(PyValueError::new_err(format!(
-            "Unknown format '{format}', use 'text' or 'json'"
+            "Unknown format '{format:.16}', use 'text' or 'json'"
         ))),
     }
 }

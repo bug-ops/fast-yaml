@@ -80,7 +80,7 @@ impl super::SourceRule for HyphensRule {
         scanner::scan(
             context.source(),
             context.nodes(),
-            context.scan_is_complete(),
+            context.scan_completeness(),
             |token| {
                 if let Some(hyphen) = entry.take()
                     && hyphen.end.line == token.start.line

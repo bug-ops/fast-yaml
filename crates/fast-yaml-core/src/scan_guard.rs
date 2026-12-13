@@ -49,9 +49,12 @@ pub struct GuardedInput<'a> {
 
 impl GuardedInput<'_> {
     #[inline]
-    #[allow(
-        clippy::missing_const_for_fn,
-        reason = "tests also store the exact count"
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::missing_const_for_fn,
+            reason = "tests also store the exact count"
+        )
     )]
     fn count(&mut self, chars: usize) {
         self.consumed += chars;
@@ -307,7 +310,7 @@ pub struct GuardedParser<'a> {
 }
 
 impl<'a> GuardedParser<'a> {
-    #[allow(
+    #[expect(
         clippy::disallowed_methods,
         reason = "the guard is the one place that builds a parser"
     )]
@@ -395,7 +398,7 @@ impl<'a> GuardedParser<'a> {
 
     // saphyr counts bytes for non-ASCII directive names, so the end is clamped to the (published)
     // count of characters read; a stale count only makes `covered` smaller.
-    #[allow(
+    #[expect(
         clippy::disallowed_methods,
         reason = "char index compared with char consumption"
     )]
@@ -503,7 +506,7 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::disallowed_methods, reason = "the raw parser is the reference")]
+    #[expect(clippy::disallowed_methods, reason = "the raw parser is the reference")]
     fn guarded_events_equal_raw_saphyr_events() {
         for text in corpus() {
             let Ok(input) = crate::NormalizedInput::new(&text) else {

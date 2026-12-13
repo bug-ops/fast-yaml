@@ -2,6 +2,7 @@
 
 use super::RuleId;
 use crate::config::RuleName;
+use crate::scan::ScanCompleteness;
 use serde::{Deserialize, Serialize};
 
 use crate::config::{MarkerPresence, RuleOptions};
@@ -68,7 +69,7 @@ impl super::SourceRule for DocumentEndRule {
 /// Flags each document that is not closed by `...`: the ones followed by another document at that
 /// document's `---` line, and the last one at the end of the file.
 fn check_required(context: &LintContext) -> Vec<Finding> {
-    if context.documents().is_empty() && context.scan_is_complete() {
+    if context.documents().is_empty() && context.scan_completeness() == ScanCompleteness::Complete {
         return Vec::new();
     }
     let source = context.source();

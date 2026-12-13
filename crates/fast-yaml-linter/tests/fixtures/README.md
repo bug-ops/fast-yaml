@@ -62,7 +62,7 @@ Fixtures are loaded using `include_str!` macro in integration tests:
 #[test]
 fn test_fixture_duplicate_keys() {
     let yaml = include_str!("fixtures/invalid/duplicate_keys.yaml");
-    let linter = Linter::with_all_rules();
+    let linter = Linter::default();
     let diagnostics = linter.lint(yaml).unwrap();
 
     let dup_key_errors: Vec<_> = diagnostics

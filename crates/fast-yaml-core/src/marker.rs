@@ -59,7 +59,7 @@ impl Walk {
 ///
 /// saphyr 0.3 reports a node's span from its first property; positions in this crate refer to the
 /// content, as they did before.
-#[allow(
+#[expect(
     clippy::disallowed_methods,
     reason = "advances the parser's own char-based marker"
 )]
@@ -166,7 +166,7 @@ mod tests {
         )
     }
 
-    #[allow(
+    #[expect(
         clippy::disallowed_methods,
         reason = "reads the char-based marker back"
     )]

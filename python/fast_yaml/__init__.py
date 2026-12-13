@@ -20,8 +20,8 @@ For drop-in replacement of PyYAML:
 
 from __future__ import annotations
 
-from collections.abc import Iterator
-from typing import IO, Any
+import inspect
+from typing import IO, TYPE_CHECKING, Any, overload
 
 from . import lint, parallel
 
@@ -29,6 +29,9 @@ from . import lint, parallel
 # Dumper classes
 # Exception hierarchy
 # Mark class for error locations
+from ._core import (
+    MAX_INPUT_BYTES as _MAX_INPUT_BYTES,
+)
 from ._core import (
     ComposerError,
     ConstructorError,
@@ -53,40 +56,96 @@ from ._core import safe_load as _safe_load
 from ._core import safe_load_all as _safe_load_all
 from ._core import version as _version
 
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterable, Iterator
+
+    _LoaderArg = type[SafeLoader | FullLoader | Loader] | SafeLoader | FullLoader | Loader | None
+    _DumperArg = type[SafeDumper | Dumper] | SafeDumper | Dumper | None
+
 __version__ = _version()
 __all__ = [
-    # Core functions
-    "safe_load",
-    "safe_load_all",
+    "ComposerError",
+    "ConstructorError",
+    "Dumper",
+    "EmitterError",
+    "FullLoader",
+    "Loader",
+    # Mark
+    "Mark",
+    "MarkedYAMLError",
+    "ParserError",
+    # Dumper classes
+    "SafeDumper",
+    # Loader classes
+    "SafeLoader",
+    "ScannerError",
+    # Exceptions
+    "YAMLError",
+    "__version__",
+    "dump",
+    "dump_all",
+    # Submodules
+    "lint",
+    "load",
+    "load_all",
+    "parallel",
     "safe_dump",
     "safe_dump_all",
     "safe_dump_to",
-    "load",
-    "load_all",
-    "dump",
-    "dump_all",
-    "__version__",
-    # Submodules
-    "lint",
-    "parallel",
-    # Loader classes
-    "SafeLoader",
-    "FullLoader",
-    "Loader",
-    # Dumper classes
-    "SafeDumper",
-    "Dumper",
-    # Exceptions
-    "YAMLError",
-    "MarkedYAMLError",
-    "ScannerError",
-    "ParserError",
-    "ComposerError",
-    "ConstructorError",
-    "EmitterError",
-    # Mark
-    "Mark",
+    # Core functions
+    "safe_load",
+    "safe_load_all",
 ]
+
+
+_READ_CHUNK = 1 << 20
+
+
+def _read_source(stream: str | bytes | IO[str] | IO[bytes]) -> str:
+    """
+    Return the YAML text of ``stream``, reading a file-like object no further than the input cap.
+
+    A ``read`` that takes no size is called once, so only its result is checked against the cap.
+
+    Raises:
+        ValueError: If a file-like object holds more than the cap, counted in UTF-8 bytes.
+        TypeError: If ``stream`` is neither text, bytes nor readable, or ``read`` returns
+            something else, such as the ``None`` of a non-blocking stream with no data yet.
+    """
+    if isinstance(stream, str):
+        return stream
+    if isinstance(stream, bytes):
+        return stream.decode("utf-8")
+    read = getattr(stream, "read", None)
+    if read is None:
+        msg = f"expected str, bytes or a file-like object, not {type(stream).__name__}"
+        raise TypeError(msg)
+
+    sized = _takes_size(read)
+    data = bytearray()
+    while len(data) <= _MAX_INPUT_BYTES:
+        chunk = read(min(_READ_CHUNK, _MAX_INPUT_BYTES + 1 - len(data))) if sized else read()
+        if not isinstance(chunk, str | bytes | bytearray | memoryview):
+            msg = f"read() returned {type(chunk).__name__}, expected str or bytes"
+            raise TypeError(msg)
+        data += chunk.encode("utf-8") if isinstance(chunk, str) else chunk
+        if not sized or not chunk:
+            break
+    if len(data) > _MAX_INPUT_BYTES:
+        msg = f"input size exceeds maximum allowed {_MAX_INPUT_BYTES} bytes"
+        raise ValueError(msg)
+    return data.decode("utf-8")
+
+
+def _takes_size(read: Callable[..., object]) -> bool:
+    """Whether ``read`` accepts a size; callables without a signature are taken to."""
+    try:
+        inspect.signature(read).bind(1)
+    except TypeError:
+        return False
+    except ValueError:
+        return True
+    return True
 
 
 def safe_load(
@@ -96,7 +155,7 @@ def safe_load(
     max_alias_bytes: int | None = None,
     max_scan_ahead: int | None = None,
     max_documents: int | None = None,
-) -> Any:
+) -> Any:  # noqa: ANN401  # parsed YAML is dynamically typed
     """
     Parse a YAML document and return a Python object.
 
@@ -131,15 +190,7 @@ def safe_load(
         >>> fast_yaml.safe_load("items:\\n  - one\\n  - two")
         {'items': ['one', 'two']}
     """
-    if hasattr(stream, "read"):
-        # File-like object
-        content = stream.read()
-        if isinstance(content, bytes):
-            content = content.decode("utf-8")
-    elif isinstance(stream, bytes):
-        content = stream.decode("utf-8")
-    else:
-        content = stream
+    content = _read_source(stream)
 
     return _safe_load(
         content,
@@ -190,14 +241,7 @@ def safe_load_all(
         >>> list(fast_yaml.safe_load_all("---\\nfoo: 1\\n---\\nbar: 2"))
         [{'foo': 1}, {'bar': 2}]
     """
-    if hasattr(stream, "read"):
-        content = stream.read()
-        if isinstance(content, bytes):
-            content = content.decode("utf-8")
-    elif isinstance(stream, bytes):
-        content = stream.decode("utf-8")
-    else:
-        content = stream
+    content = _read_source(stream)
 
     # _safe_load_all returns a list, convert to iterator
     return iter(
@@ -211,8 +255,28 @@ def safe_load_all(
     )
 
 
+@overload
 def safe_dump(
-    data: Any,
+    data: object,
+    stream: None = None,
+    *,
+    sort_keys: bool = False,
+    indent: int | None = None,
+    explicit_start: bool = False,
+    default_flow_style: bool | None = None,
+) -> str: ...
+@overload
+def safe_dump(
+    data: object,
+    stream: IO[str],
+    *,
+    sort_keys: bool = False,
+    indent: int | None = None,
+    explicit_start: bool = False,
+    default_flow_style: bool | None = None,
+) -> None: ...
+def safe_dump(
+    data: object,
     stream: IO[str] | None = None,
     *,
     sort_keys: bool = False,
@@ -263,8 +327,28 @@ def safe_dump(
     return result
 
 
+@overload
 def safe_dump_all(
-    documents: Iterator[Any],
+    documents: Iterable[object],
+    stream: None = None,
+    *,
+    sort_keys: bool = False,
+    indent: int | None = None,
+    explicit_start: bool = False,
+    default_flow_style: bool | None = None,
+) -> str: ...
+@overload
+def safe_dump_all(
+    documents: Iterable[object],
+    stream: IO[str],
+    *,
+    sort_keys: bool = False,
+    indent: int | None = None,
+    explicit_start: bool = False,
+    default_flow_style: bool | None = None,
+) -> None: ...
+def safe_dump_all(
+    documents: Iterable[object],
     stream: IO[str] | None = None,
     *,
     sort_keys: bool = False,
@@ -300,7 +384,7 @@ def safe_dump_all(
         '---\\na: 1\\n'
     """
     result = _safe_dump_all(
-        list(documents),
+        documents,
         sort_keys=sort_keys,
         indent=indent if indent is not None else 2,
         explicit_start=explicit_start,
@@ -315,7 +399,7 @@ def safe_dump_all(
 
 
 def safe_dump_to(
-    data: Any,
+    data: object,
     stream: IO[str],
     *,
     sort_keys: bool = False,
@@ -373,13 +457,13 @@ def safe_dump_to(
 # PyYAML-compatible load function with optional Loader
 def load(
     stream: str | bytes | IO[str] | IO[bytes],
-    Loader: type | None = None,  # noqa: N803 - PyYAML API compatibility
+    Loader: _LoaderArg = None,  # noqa: N803 - PyYAML API compatibility
     *,
     max_depth: int | None = None,
     max_alias_bytes: int | None = None,
     max_scan_ahead: int | None = None,
     max_documents: int | None = None,
-) -> Any:
+) -> Any:  # noqa: ANN401  # parsed YAML is dynamically typed
     """
     Parse a YAML document with an optional Loader.
 
@@ -417,14 +501,7 @@ def load(
         >>> fast_yaml.load("key: value", Loader=fast_yaml.SafeLoader)
         {'key': 'value'}
     """
-    if hasattr(stream, "read"):
-        content = stream.read()
-        if isinstance(content, bytes):
-            content = content.decode("utf-8")
-    elif isinstance(stream, bytes):
-        content = stream.decode("utf-8")
-    else:
-        content = stream
+    content = _read_source(stream)
 
     # Handle Loader parameter - can be None, a class, or an instance
     if Loader is None:
@@ -447,7 +524,7 @@ def load(
 
 def load_all(
     stream: str | bytes | IO[str] | IO[bytes],
-    Loader: type | None = None,  # noqa: N803 - PyYAML API compatibility
+    Loader: _LoaderArg = None,  # noqa: N803 - PyYAML API compatibility
     *,
     max_depth: int | None = None,
     max_alias_bytes: int | None = None,
@@ -488,14 +565,7 @@ def load_all(
         >>> list(fast_yaml.load_all("---\\nfoo: 1\\n---\\nbar: 2"))
         [{'foo': 1}, {'bar': 2}]
     """
-    if hasattr(stream, "read"):
-        content = stream.read()
-        if isinstance(content, bytes):
-            content = content.decode("utf-8")
-    elif isinstance(stream, bytes):
-        content = stream.decode("utf-8")
-    else:
-        content = stream
+    content = _read_source(stream)
 
     # Handle Loader parameter - can be None, a class, or an instance
     if Loader is None:
@@ -519,10 +589,30 @@ def load_all(
 
 
 # PyYAML-compatible dump function with optional Dumper
+@overload
 def dump(
-    data: Any,
+    data: object,
+    stream: None = None,
+    Dumper: _DumperArg = None,  # noqa: N803 - PyYAML API compatibility
+    *,
+    sort_keys: bool = False,
+    indent: int | None = None,
+    explicit_start: bool = False,
+) -> str: ...
+@overload
+def dump(
+    data: object,
+    stream: IO[str],
+    Dumper: _DumperArg = None,  # noqa: N803 - PyYAML API compatibility
+    *,
+    sort_keys: bool = False,
+    indent: int | None = None,
+    explicit_start: bool = False,
+) -> None: ...
+def dump(
+    data: object,
     stream: IO[str] | None = None,
-    Dumper: type | None = None,  # noqa: N803 - PyYAML API compatibility
+    Dumper: _DumperArg = None,  # noqa: N803 - PyYAML API compatibility
     *,
     sort_keys: bool = False,
     indent: int | None = None,
@@ -572,10 +662,30 @@ def dump(
     return result
 
 
+@overload
 def dump_all(
-    documents: Iterator[Any],
+    documents: Iterable[object],
+    stream: None = None,
+    Dumper: _DumperArg = None,  # noqa: N803 - PyYAML API compatibility
+    *,
+    sort_keys: bool = False,
+    indent: int | None = None,
+    explicit_start: bool = False,
+) -> str: ...
+@overload
+def dump_all(
+    documents: Iterable[object],
+    stream: IO[str],
+    Dumper: _DumperArg = None,  # noqa: N803 - PyYAML API compatibility
+    *,
+    sort_keys: bool = False,
+    indent: int | None = None,
+    explicit_start: bool = False,
+) -> None: ...
+def dump_all(
+    documents: Iterable[object],
     stream: IO[str] | None = None,
-    Dumper: type | None = None,  # noqa: N803 - PyYAML API compatibility
+    Dumper: _DumperArg = None,  # noqa: N803 - PyYAML API compatibility
     *,
     sort_keys: bool = False,
     indent: int | None = None,
@@ -609,7 +719,7 @@ def dump_all(
         '---\\na: 1\\n---\\nb: 2\\n'
     """
     result: str = _safe_dump_all(
-        list(documents),
+        documents,
         sort_keys=sort_keys,
         indent=indent if indent is not None else 2,
         explicit_start=explicit_start,

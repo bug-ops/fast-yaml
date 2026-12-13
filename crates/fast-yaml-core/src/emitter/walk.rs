@@ -8,7 +8,7 @@ use std::borrow::Cow;
 
 use saphyr_parser::{Event, Tag};
 
-use super::scalar::{Position, present};
+use super::scalar::{MultilineStrings, Position, present};
 use crate::error::{EmitError, EmitResult};
 use crate::limits::MaxDepth;
 use crate::value::{Iter, SetIter, Value};
@@ -60,7 +60,7 @@ pub struct WalkOptions {
     /// Collection style.
     pub layout: Layout,
     /// Whether multiline strings become literal blocks.
-    pub multiline: bool,
+    pub multiline: MultilineStrings,
     /// Deepest nesting of collections.
     pub max_depth: MaxDepth,
 }

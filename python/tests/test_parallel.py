@@ -61,9 +61,9 @@ class TestParallelConfig:
     def test_removed_options_are_rejected(self):
         """max_chunk_size and auto_tune no longer exist."""
         with pytest.raises(TypeError):
-            parallel.ParallelConfig(max_chunk_size=1024)
+            parallel.ParallelConfig(max_chunk_size=1024)  # type: ignore[call-arg]  # removed option
         with pytest.raises(TypeError):
-            parallel.ParallelConfig(auto_tune=True)
+            parallel.ParallelConfig(auto_tune=True)  # type: ignore[call-arg]  # removed option
         assert not hasattr(parallel.ParallelConfig, "with_max_chunk_size")
         assert not hasattr(parallel.ParallelConfig, "with_auto_tune")
 

@@ -1,3 +1,5 @@
+use std::io;
+
 use anyhow::{Context, Result};
 use fast_yaml_core::Parser;
 use fast_yaml_core::limits::ParseLimits;
@@ -36,78 +38,58 @@ impl ParseCommand {
         let mut reporter = Reporter::new(self.config.output.clone());
         reporter.start_timing();
 
-        let maybe_value = Parser::parse_str_with_limits(input.as_str(), &self.limits)
+        let documents = Parser::parse_all_with_limits(input.as_str(), &self.limits)
             .context("Failed to parse YAML")?;
 
-        reporter
-            .report(ReportEvent::Success {
-                message: "YAML is valid",
-            })
-            .ok();
+        reporter.report(ReportEvent::Success {
+            message: "YAML is valid",
+        })?;
 
-        if self.stats == Stats::Show
-            && let Some(ref value) = maybe_value
-        {
-            print_statistics(value, &reporter);
+        if self.stats == Stats::Show && !documents.is_empty() {
+            print_statistics(&documents, &reporter)?;
         }
 
         if let Some(duration) = reporter.elapsed() {
-            reporter
-                .report(ReportEvent::Timing {
-                    operation: "parse",
-                    duration,
-                })
-                .ok();
+            reporter.report(ReportEvent::Timing {
+                operation: "parse",
+                duration,
+            })?;
         }
 
         Ok(())
     }
 }
 
-/// Reports the key count and nesting depth of `value`.
-fn print_statistics(value: &fast_yaml_core::Value, reporter: &Reporter) {
-    let (keys, max_depth) = count_keys_and_depth(value, 0);
-    reporter
-        .report(ReportEvent::Statistics { keys, max_depth })
-        .ok();
+/// Reports the key count and nesting depth over every document of the stream.
+fn print_statistics(documents: &[fast_yaml_core::Value], reporter: &Reporter) -> io::Result<()> {
+    let (keys, max_depth) = documents
+        .iter()
+        .map(|document| count_keys_and_depth(document, 0))
+        .fold((0, 0), combine);
+    reporter.report(ReportEvent::Statistics { keys, max_depth })
 }
 
-/// Recursively count keys and max depth
+/// Adds the key counts and keeps the larger depth.
+fn combine((keys, depth): (usize, usize), (more, deeper): (usize, usize)) -> (usize, usize) {
+    (keys + more, depth.max(deeper))
+}
+
+/// Recursively count keys and max depth, in mapping keys and set members as well as values.
 fn count_keys_and_depth(value: &fast_yaml_core::Value, current_depth: usize) -> (usize, usize) {
     use fast_yaml_core::Value;
 
+    let child_depth = current_depth + 1;
+    let child = |node| count_keys_and_depth(node, child_depth);
     match value {
-        Value::Mapping(map) => {
-            let mut total_keys = map.len();
-            let mut max_depth = current_depth + 1;
-
-            for (_, v) in map {
-                let (child_keys, child_depth) = count_keys_and_depth(v, current_depth + 1);
-                total_keys += child_keys;
-                max_depth = max_depth.max(child_depth);
-            }
-
-            (total_keys, max_depth)
-        }
-        Value::Sequence(arr) => {
-            let mut max_depth = current_depth + 1;
-            let mut total_keys = 0;
-
-            for v in arr {
-                let (child_keys, child_depth) = count_keys_and_depth(v, current_depth + 1);
-                total_keys += child_keys;
-                max_depth = max_depth.max(child_depth);
-            }
-
-            (total_keys, max_depth)
-        }
-        Value::Set(set) => {
-            let mut max_depth = current_depth + 1;
-            for member in set {
-                max_depth = max_depth.max(count_keys_and_depth(member, current_depth + 1).1);
-            }
-            (set.len(), max_depth)
-        }
+        Value::Mapping(map) => map
+            .iter()
+            .flat_map(|(key, value)| [child(key), child(value)])
+            .fold((map.len(), child_depth), combine),
+        Value::Sequence(items) => items.iter().map(child).fold((0, child_depth), combine),
+        Value::Set(set) => set
+            .iter()
+            .map(child)
+            .fold((set.len(), child_depth), combine),
         _ => (0, current_depth),
     }
 }
@@ -205,5 +187,15 @@ mod tests {
         let (keys, depth) = count_keys_and_depth(&value, 0);
         assert_eq!(keys, 3); // parent, child1, child2
         assert!(depth >= 2);
+    }
+
+    #[test]
+    fn test_count_keys_and_depth_of_complex_keys() {
+        let block = Parser::parse_str("? {a: {b: 1}}\n: value\n")
+            .unwrap()
+            .unwrap();
+        assert_eq!(count_keys_and_depth(&block, 0), (3, 3));
+        let set = Parser::parse_str("!!set {? {a: 1}}\n").unwrap().unwrap();
+        assert_eq!(count_keys_and_depth(&set, 0), (2, 2));
     }
 }

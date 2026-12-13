@@ -1,7 +1,12 @@
 /* hand-written; napi injects it into index.d.ts (package.json napi.dtsHeaderFile) */
 /* eslint-disable */
+/** Every upper- and lower-case spelling of `S`, for names the linter matches ignoring case. */
+export type AnyCase<S extends string> = S extends `${infer Head}${infer Tail}`
+  ? `${Uppercase<Head> | Lowercase<Head>}${AnyCase<Tail>}`
+  : S
+
 /** Diagnostic severity as accepted in rule configuration (case-insensitive). */
-export type RuleSeverity = 'error' | 'warning' | 'info' | 'hint' | 'Error' | 'Warning' | 'Info' | 'Hint'
+export type RuleSeverity = AnyCase<'error' | 'warning' | 'info' | 'hint'>
 
 /** Keys common to every rule entry. */
 export interface RuleEntryBase {
@@ -19,7 +24,7 @@ export interface RuleEntryBase {
 
 /** Spacing options shared by `braces` and `brackets`. */
 export interface FlowRuleOptions {
-  forbid?: boolean | 'non-empty' | 'all'
+  forbid?: boolean | 'no' | 'non-empty' | 'all'
   'min-spaces-inside'?: number
   'max-spaces-inside'?: number
   'min-spaces-inside-empty'?: number
@@ -70,7 +75,7 @@ export interface RuleOptionsByRule {
   'set-values': {}
   'octal-values': { 'forbid-implicit-octal'?: boolean; 'forbid-explicit-octal'?: boolean }
   'quoted-strings': {
-    'quote-type'?: 'any' | 'single' | 'double'
+    'quote-type'?: 'any' | 'single' | 'double' | 'consistent'
     required?: boolean | 'always' | 'not-required' | 'only-when-needed' | 'never'
     'extra-required'?: string[]
     'extra-allowed'?: string[]
@@ -79,6 +84,7 @@ export interface RuleOptionsByRule {
   }
   'trailing-whitespace': {}
   truthy: { 'allowed-values'?: string[]; 'check-keys'?: boolean }
+  'lint-directive': {}
   'duplicate-key': { 'forbid-duplicated-merge-keys'?: boolean }
   'invalid-anchor': {
     'forbid-undeclared-aliases'?: true
@@ -93,8 +99,7 @@ export type LintRuleName = keyof RuleOptionsByRule
 /** One rule entry: a severity, `'enable'`, `'disable'` or an object with options. */
 export type RuleEntry<R extends LintRuleName> =
   | RuleSeverity
-  | 'enable'
-  | 'disable'
+  | AnyCase<'enable' | 'disable'>
   | null
   | (RuleEntryBase & RuleOptionsByRule[R])
 
@@ -205,15 +210,15 @@ export interface BatchConfig {
   /** Maximum input size in bytes per file (integer, 1..=1073741824, default: 104857600) */
   maxInputBytes?: number
   /** Removed: renamed to `maxInputBytes`; passing it throws. */
-  maxInputSize?: number
+  maxInputSize?: never
   /** Removed: batch processing decides by file count and size; passing it throws. */
-  sequentialThreshold?: number
+  sequentialThreshold?: never
   /** Indentation width in spaces (integer, 1..=9, default: 2) */
   indent?: number
   /** Removed: batch formatting never wrapped lines; passing it throws. */
-  width?: number
+  width?: never
   /** Removed: batch formatting never reorders keys; passing it throws. */
-  sortKeys?: boolean
+  sortKeys?: never
   /**
    * Maximum collection nesting depth (integer, 1..=512, default: 256); flow collections stop at 255 levels;
    * applies to `processFiles` and `formatFiles`.
@@ -304,9 +309,9 @@ export interface DumpOptions {
   /** If true, sort object keys alphabetically (default: false) */
   sortKeys?: boolean
   /** Removed: the emitter never wrapped lines; passing it throws. */
-  width?: number
+  width?: never
   /** Removed: output is always unicode; passing it throws. */
-  allowUnicode?: boolean
+  allowUnicode?: never
   /**
    * Indentation width in spaces (default: 2).
    * Must be an integer in 1-9; other values throw.
@@ -331,7 +336,7 @@ export interface FileError {
 }
 
 /** Class of a failure, the same for every file-level error. */
-export declare const enum FileErrorKind {
+export declare enum FileErrorKind {
   /** Reading the file failed, including a path that is not a regular file */
   Io = 'io',
   /** The file is not UTF-8 text */
@@ -388,10 +393,12 @@ export declare function formatFiles(paths: Array<string>, config?: BatchConfig |
  *
  * * `paths` - Array of file paths to format
  * * `config` - Optional batch processing configuration
+ * * `options` - What may be overwritten: files with hard links, symlinks and files with
+ *   comments are refused unless allowed here
  *
  * # Returns
  *
- * `BatchResult` with changed/unchanged counts
+ * `BatchResult` with changed/unchanged counts; refused files are listed in its errors
  *
  * # Example
  *
@@ -401,7 +408,7 @@ export declare function formatFiles(paths: Array<string>, config?: BatchConfig |
  * console.log(`Changed ${result.changed} files`);
  * ```
  */
-export declare function formatFilesInPlace(paths: Array<string>, config?: BatchConfig | undefined | null): BatchResult
+export declare function formatFilesInPlace(paths: Array<string>, config?: BatchConfig | undefined | null, options?: InPlaceOptions | undefined | null): BatchResult
 
 /**
  * Formatted file result: `{ status: 'formatted', path, content }` or
@@ -414,6 +421,25 @@ export type FormatResult =
   | { status: 'failed'; /** Path to the file */
     path: string; /** What went wrong */
   error: FileError }
+
+/** What `formatFilesInPlace` may overwrite. Every omitted field refuses. */
+export interface InPlaceOptions {
+  /**
+   * `'refuse'` (default) fails a file that has several hard links, `'write'` writes through
+   * them; hard links are detected on Unix only.
+   */
+  hardLinks?: 'refuse' | 'write'
+  /**
+   * If false (default), a path that is itself a symlink fails instead of rewriting its
+   * target; symlinked parent directories are still followed.
+   */
+  followSymlinks?: boolean
+  /**
+   * `'reject'` (default) fails a file that has comments, since formatting drops them,
+   * `'strip'` drops them.
+   */
+  comments?: 'reject' | 'strip'
+}
 
 /**
  * Lint YAML source with optional configuration.
@@ -620,7 +646,7 @@ export interface ParallelConfig {
   /** Maximum total input size in bytes (integer, 1..=1073741824, default: 104857600). */
   maxInputBytes?: number
   /** Removed: renamed to `maxInputBytes`; passing it throws. */
-  maxInputSize?: number
+  maxInputSize?: never
   /** Maximum number of documents allowed (integer, 1..=10000000, default: 100000). */
   maxDocuments?: number
   /**
@@ -704,7 +730,7 @@ export declare function parseParallel(yamlStr: string, config?: ParallelConfig |
  * console.log(docs); // [{ foo: 1 }, { bar: 2 }]
  * ```
  */
-export declare function parseParallelAsync(yamlStr: string, config?: ParallelConfig | undefined | null): Promise<unknown>
+export declare function parseParallelAsync(yamlStr: string, config?: ParallelConfig | undefined | null): Promise<Array<unknown>>
 
 /**
  * Process files and return batch result.
@@ -880,7 +906,7 @@ export declare function safeLoadAll(yamlStr: string, options?: LoadOptions | und
  * All schemas currently behave as `SAFE_SCHEMA` (safe by default).
  * The schema parameter is accepted for API compatibility with js-yaml.
  */
-export declare const enum Schema {
+export declare enum Schema {
   /**
    * Safe schema - only safe data types (default).
    * Equivalent to `PyYAML`'s `SafeLoader`.
@@ -895,7 +921,7 @@ export declare const enum Schema {
 }
 
 /** Diagnostic severity levels. */
-export declare const enum Severity {
+export declare enum Severity {
   /** Critical error that prevents YAML parsing or violates spec. */
   Error = 'Error',
   /** Potential issue that should be addressed. */
@@ -923,16 +949,6 @@ export interface Suggestion {
   /** Replacement text (None = deletion). */
   replacement?: string
 }
-
-/**
- * Panics on purpose so tests can verify panics surface as catchable JS errors.
- *
- * Only compiled with the `test-panic` feature; never part of release builds.
- */
-export declare function testPanic(): string
-
-/** Async counterpart of [`test_panic`] that panics on the libuv worker thread. */
-export declare function testPanicAsync(): Promise<unknown>
 
 /**
  * Get the library version.

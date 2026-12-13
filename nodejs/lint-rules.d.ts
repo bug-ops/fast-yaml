@@ -1,7 +1,12 @@
 /* hand-written; napi injects it into index.d.ts (package.json napi.dtsHeaderFile) */
 /* eslint-disable */
+/** Every upper- and lower-case spelling of `S`, for names the linter matches ignoring case. */
+export type AnyCase<S extends string> = S extends `${infer Head}${infer Tail}`
+  ? `${Uppercase<Head> | Lowercase<Head>}${AnyCase<Tail>}`
+  : S
+
 /** Diagnostic severity as accepted in rule configuration (case-insensitive). */
-export type RuleSeverity = 'error' | 'warning' | 'info' | 'hint' | 'Error' | 'Warning' | 'Info' | 'Hint'
+export type RuleSeverity = AnyCase<'error' | 'warning' | 'info' | 'hint'>
 
 /** Keys common to every rule entry. */
 export interface RuleEntryBase {
@@ -19,7 +24,7 @@ export interface RuleEntryBase {
 
 /** Spacing options shared by `braces` and `brackets`. */
 export interface FlowRuleOptions {
-  forbid?: boolean | 'non-empty' | 'all'
+  forbid?: boolean | 'no' | 'non-empty' | 'all'
   'min-spaces-inside'?: number
   'max-spaces-inside'?: number
   'min-spaces-inside-empty'?: number
@@ -70,7 +75,7 @@ export interface RuleOptionsByRule {
   'set-values': {}
   'octal-values': { 'forbid-implicit-octal'?: boolean; 'forbid-explicit-octal'?: boolean }
   'quoted-strings': {
-    'quote-type'?: 'any' | 'single' | 'double'
+    'quote-type'?: 'any' | 'single' | 'double' | 'consistent'
     required?: boolean | 'always' | 'not-required' | 'only-when-needed' | 'never'
     'extra-required'?: string[]
     'extra-allowed'?: string[]
@@ -79,6 +84,7 @@ export interface RuleOptionsByRule {
   }
   'trailing-whitespace': {}
   truthy: { 'allowed-values'?: string[]; 'check-keys'?: boolean }
+  'lint-directive': {}
   'duplicate-key': { 'forbid-duplicated-merge-keys'?: boolean }
   'invalid-anchor': {
     'forbid-undeclared-aliases'?: true
@@ -93,8 +99,7 @@ export type LintRuleName = keyof RuleOptionsByRule
 /** One rule entry: a severity, `'enable'`, `'disable'` or an object with options. */
 export type RuleEntry<R extends LintRuleName> =
   | RuleSeverity
-  | 'enable'
-  | 'disable'
+  | AnyCase<'enable' | 'disable'>
   | null
   | (RuleEntryBase & RuleOptionsByRule[R])
 

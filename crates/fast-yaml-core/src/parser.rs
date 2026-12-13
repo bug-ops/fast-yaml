@@ -3207,7 +3207,7 @@ m:
         }
 
         #[test]
-        #[allow(clippy::disallowed_methods, reason = "pins the raw scanner message")]
+        #[expect(clippy::disallowed_methods, reason = "pins the raw scanner message")]
         fn scanner_flow_nesting_text_is_pinned() {
             let err = saphyr_parser::Parser::new_from_str(&"[".repeat(256))
                 .find_map(Result::err)

@@ -2,8 +2,13 @@
 //!
 //! Provides multi-threaded parsing for large multi-document YAML files.
 
+#![expect(
+    clippy::needless_pass_by_value,
+    reason = "napi hands arguments over by value, and it copies item attributes onto its glue, where a per-function expectation stays unfulfilled"
+)]
+
 use crate::conversion::yaml_to_js;
-use crate::limits::{max_input_bytes, parse_limits, reject_legacy_max_input_size, workers};
+use crate::limits::{Removal, max_input_bytes, parse_limits, reject_removed_option, workers};
 use crate::options::{U32_MAX, checked_opt_uint};
 use fast_yaml_core::{KeyDomain, LimitKind, ParseError};
 use fast_yaml_parallel::{Config as RustParallelConfig, parse_parallel_with_config};
@@ -42,6 +47,7 @@ pub struct ParallelConfig {
     pub max_input_bytes: Option<f64>,
 
     /// Removed: renamed to `maxInputBytes`; passing it throws.
+    #[napi(ts_type = "never")]
     pub max_input_size: Option<f64>,
 
     /// Maximum number of documents allowed (integer, 1..=10000000, default: 100000).
@@ -86,7 +92,11 @@ impl ParallelConfig {
         let mut config = RustParallelConfig::new()
             .with_key_domain(KeyDomain::StringKeys)
             .with_workers(workers);
-        reject_legacy_max_input_size(self.max_input_size)?;
+        reject_removed_option(
+            "maxInputSize",
+            self.max_input_size.is_some(),
+            Removal::RenamedTo("maxInputBytes"),
+        )?;
         config = config.with_max_input_bytes(max_input_bytes(self.max_input_bytes)?);
         // The parallel API has no chunk-size bounds; minChunkSize maps to the sequential threshold.
         if let Some(size) = min_chunk_size {
@@ -110,6 +120,10 @@ impl ParallelConfig {
 /// napi-rs converts it before that call's handle scope closes, so the handle never outlives the
 /// env.
 #[inline]
+#[expect(
+    clippy::allow_attributes,
+    reason = "the attribute below is pinned verbatim by the allowlist in scripts/"
+)]
 #[allow(unsafe_code, reason = "lifetime-only transmute, see contract")]
 unsafe fn to_static(v: Unknown<'_>) -> Unknown<'static> {
     // SAFETY: lifetime-only change; the caller upholds the contract above.
@@ -150,10 +164,6 @@ unsafe fn to_static(v: Unknown<'_>) -> Unknown<'static> {
 /// console.log(docs.length); // 3
 /// ```
 #[napi(catch_unwind)]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "the binding layer hands arguments over by value"
-)]
 pub fn parse_parallel(
     env: &Env,
     yaml_str: String,
@@ -217,6 +227,10 @@ impl Task for ParseParallelTask {
         })
     }
 
+    #[expect(
+        clippy::allow_attributes,
+        reason = "the attribute below is pinned verbatim by the allowlist in scripts/"
+    )]
     #[allow(unsafe_code, reason = "calls to_static; SAFETY comment at the call")]
     fn resolve(&mut self, env: Env, output: Self::Output) -> napi::Result<Self::JsValue> {
         contain_panic(|| {
@@ -281,11 +295,7 @@ pub fn contain_panic<T>(f: impl FnOnce() -> napi::Result<T>) -> napi::Result<T> 
 /// const docs = await parseParallelAsync(yaml);
 /// console.log(docs); // [{ foo: 1 }, { bar: 2 }]
 /// ```
-#[napi(catch_unwind)]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "the binding layer hands arguments over by value"
-)]
+#[napi(catch_unwind, ts_return_type = "Promise<Array<unknown>>")]
 pub fn parse_parallel_async(
     yaml_str: String,
     config: Option<ParallelConfig>,

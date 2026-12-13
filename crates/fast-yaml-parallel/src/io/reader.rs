@@ -5,10 +5,12 @@ use std::io::ErrorKind;
 use std::path::Path;
 
 use fast_yaml_core::decode_input_owned;
+#[cfg(unix)]
+use fast_yaml_core::fs::read_bounded;
 use fast_yaml_core::fs::{ReadFileError, read_regular_file_with_handle};
 use fast_yaml_core::limits::MaxInputBytes;
 
-use crate::atomic::FileId;
+use crate::atomic::{FileId, SymlinkRefused};
 use crate::error::{Error, Result};
 
 /// Reads a YAML file into an owned string, decoding it and enforcing `max`.
@@ -83,6 +85,65 @@ pub fn read_file_identified(path: &Path, max: MaxInputBytes) -> Result<(String, 
     Ok((content, id))
 }
 
+/// [`read_file_identified`] that refuses a `path` which is itself a symlink, with
+/// [`SymlinkRefused`] as the payload of [`Error::Io`].
+///
+/// On Unix the file is opened with `O_NOFOLLOW`, so a link swapped in after the check is not
+/// followed either; elsewhere the check before and after the read is best effort.
+pub fn read_file_no_follow(path: &Path, max: MaxInputBytes) -> Result<(String, Option<FileId>)> {
+    let io_error = |source| Error::Io {
+        path: path.to_path_buf(),
+        source,
+    };
+    SymlinkRefused::check(path).map_err(io_error)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(crate::atomic::NO_FOLLOW_OPEN.bits().cast_signed())
+            .open(path)
+            .map_err(io_error)?;
+        let metadata = file.metadata().map_err(io_error)?;
+        if !metadata.is_file() {
+            return Err(io_error(std::io::Error::new(
+                ErrorKind::InvalidInput,
+                "not a regular file",
+            )));
+        }
+        let too_large = |error| match error {
+            ReadFileError::TooLarge(too_large) => Error::InputTooLarge(too_large),
+            ReadFileError::Io(source) => io_error(source),
+            other => io_error(std::io::Error::other(other)),
+        };
+        max.check_file_len(metadata.len())
+            .map_err(|error| too_large(error.into()))?;
+        let bytes = read_bounded(
+            &file,
+            max,
+            usize::try_from(metadata.len()).unwrap_or_default(),
+        )
+        .map_err(too_large)?;
+        let content = decode(path, bytes)?;
+        let id = FileId::of(&file).map_err(io_error)?;
+        Ok((content, id))
+    }
+    #[cfg(not(unix))]
+    {
+        let read = read_file_identified(path, max)?;
+        SymlinkRefused::check(path).map_err(io_error)?;
+        Ok(read)
+    }
+}
+
+fn decode(path: &Path, bytes: Vec<u8>) -> Result<String> {
+    decode_input_owned(bytes).map_err(|source| Error::Decode {
+        path: path.to_path_buf(),
+        source,
+    })
+}
+
 fn read_decoded(path: &Path, max: MaxInputBytes) -> Result<(String, File)> {
     let io_error = |source| Error::Io {
         path: path.to_path_buf(),
@@ -97,11 +158,7 @@ fn read_decoded(path: &Path, max: MaxInputBytes) -> Result<(String, File)> {
         ReadFileError::TooLarge(too_large) => Error::InputTooLarge(too_large),
         other => io_error(std::io::Error::other(other)),
     })?;
-    let content = decode_input_owned(bytes).map_err(|source| Error::Decode {
-        path: path.to_path_buf(),
-        source,
-    })?;
-    Ok((content, file))
+    Ok((decode(path, bytes)?, file))
 }
 
 #[cfg(test)]

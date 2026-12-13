@@ -7,8 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Breaking Changes
+
+- Linter: `Linter::new`, `with_all_rules` and `with_all_rules_and_config` are removed, `Linter::default()` loads the built-in rules and `Linter::empty` is added (#782) (#829)
+- Linter: `TextFormatter::with_context` takes `Excerpts`, and the field `show_context` is renamed to `excerpts` (#794) (#829)
+- CLI (library): `error::format_error` takes `ColorMode` instead of `bool` (#794) (#829)
+- CLI: a symlinked directory argument or glob base is refused (#803) (#829)
+- CLI: `fy convert yaml` accepts at most 4 Mi JSON values and keys and rejects nesting that would emit more than 256 MiB of indentation, keeping peak memory under 1 GB (#807) (#829)
+- CLI/Parallel/Bindings: in-place and `-o` writes refuse read-only files (#772) (#829)
+- Python/Node.js: `format_files_in_place` / `formatFilesInPlace` refuse hard links, symlinks and commented files by default (#812) (#829)
+- Node.js: enums are declared as regular `enum` (#778) (#829)
+- Node.js: removed options are typed `never` (#781) (#829)
+- Node.js: `safeDump` throws for binary data, `RegExp` and `Error` values (#798) (#829)
+- Python: `safe_dump` raises `TypeError` for bytes-like values (#810) and `ValueError` for colliding mapping keys (#811) (#829)
+- Parallel: `AtomicWriteError::ReadOnlyNotRestored` is removed and `ReadOnly` added (#772) (#829)
+- Python: diagnostic formatters and `format_diagnostics` no longer take `source` (#787), and `use_colors` is keyword-only (#794) (#829)
+
+### Added
+
+- Linter: `Linter::empty` for a linter with no rules (#782) (#829)
+- Parallel: `SymlinkPolicy`, `SymlinkRefused` and `InPlaceTarget::with_symlinks` (#812) (#829)
+- CLI: library modules `color` (#794) and `convert` with `JsonToYamlError` (#818) (#829)
+
 ### Changed
 
+- Workspace: `#[allow]` is replaced by `#[expect]` and `clippy::allow_attributes` is enforced (#783) (#829)
+- Python: `safe_dump*` / `dump*` stubs return `str` without a stream; strict mypy and extended ruff rules block CI (#788) (#829)
+- CI: mise tool pins are updated (#773) (#829)
+- CI: Node.js installs use the committed pnpm lockfile (#791), and root tool configuration changes run the Rust jobs (#790) (#829)
+- CI: README examples and types are checked against the packed npm package (#820) (#829)
 - Node.js: update development dependencies and migrate benchmarks to Vitest 5
 - Workspace: update Rust dependencies, including NAPI, Windows bindings, and JSON Schema validation
 
@@ -19,6 +46,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Linter: `octal-values` checks parsed plain scalars, ignoring block and quoted text and covering flow and explicit keys (#775) (#829)
+- CLI: `fy parse` fails when its report cannot be written (#784), and `--stats` covers all documents (#759) and complex keys (#760) (#829)
+- CLI: builds with `--no-default-features` again (#776) (#829)
+- Node.js: test-only panic hooks are no longer published (#780) (#829)
+- Node.js: `parseParallelAsync` returns `Promise<Array<unknown>>` (#779), and lint declarations include `lint-directive` (#777) and accept every supported option value (#796) (#829)
+- Node.js: the README no longer promises a `dump` alias (#795), and the npm package ships the license texts (#799) (#829)
+- Node.js: edge-case tests run again (#819) (#829)
+- CI: the fuzz lockfile is synchronized and checked (#758) (#829)
 - CI: update the pinned Rust toolchain action to match its v1 tag
 
 - Node.js: ship native bindings in the npm package and verify the release tarball in a clean installation (#756)
@@ -26,6 +61,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- CLI: a discovered config can only lower input limits (#806) (#829)
+- Node.js: the loader resolves only bundled native binaries (#802), and the package publishes only release binaries, with local publishes rejecting test builds (#814) (#829)
+- Node.js: `safeDumpAll` checks the document count before converting (#813) (#829)
+- Python: stream loaders stop reading at the input cap (#808), and `safe_dump` enforces the node budget while iterating (#809) (#829)
+- CI: add a `ring` ban, secret and advisory scans and new fuzz targets (#818), and harden release jobs and the installer (#817) (#829)
 - Dependencies: update `serde_json` to 1.0.157 (RUSTSEC-2026-0649) (#754)
 
 ## [0.8.0] - 2026-11-15

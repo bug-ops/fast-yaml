@@ -36,11 +36,7 @@ fn peak_of<T>(run: impl FnOnce() -> T) -> usize {
 /// Asserts that linting `input` peaks at no more than `numerator / denominator` times loading it.
 fn assert_lint_within(input: &str, config: &LintConfig, (numerator, denominator): (usize, usize)) {
     let load = peak_of(|| Parser::parse_all_with_limits(input, &ParseLimits::default()).unwrap());
-    let lint = peak_of(|| {
-        Linter::with_all_rules_and_config(config.clone())
-            .lint(input)
-            .unwrap()
-    });
+    let lint = peak_of(|| Linter::with_config(config.clone()).lint(input).unwrap());
     assert!(
         lint * denominator <= load * numerator,
         "lint peak {lint} exceeds {numerator}/{denominator} x load peak {load}"

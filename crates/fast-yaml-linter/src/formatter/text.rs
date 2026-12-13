@@ -32,6 +32,16 @@ impl From<bool> for Coloring {
     }
 }
 
+/// Whether a text report shows the source excerpt under each diagnostic.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum Excerpts {
+    /// Print the excerpt.
+    #[default]
+    Shown,
+    /// Print the location only.
+    Hidden,
+}
+
 /// Human-readable text formatter (rustc-style).
 ///
 /// Formats diagnostics in a style similar to the Rust compiler,
@@ -48,8 +58,8 @@ impl From<bool> for Coloring {
 /// assert!(output.is_empty());
 /// ```
 pub struct TextFormatter {
-    /// Show source context.
-    pub show_context: bool,
+    /// Whether source excerpts are printed.
+    pub excerpts: Excerpts,
     use_color: Coloring,
     /// Maximum context lines to show.
     pub context_lines: usize,
@@ -61,15 +71,15 @@ impl TextFormatter {
     /// # Examples
     ///
     /// ```
-    /// use fast_yaml_linter::TextFormatter;
+    /// use fast_yaml_linter::{Excerpts, TextFormatter};
     ///
     /// let formatter = TextFormatter::new();
-    /// assert!(formatter.show_context);
+    /// assert_eq!(formatter.excerpts, Excerpts::Shown);
     /// ```
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            show_context: true,
+            excerpts: Excerpts::Shown,
             use_color: Coloring::Plain,
             context_lines: 2,
         }
@@ -89,7 +99,7 @@ impl TextFormatter {
     #[must_use]
     pub fn with_color_auto() -> Self {
         Self {
-            show_context: true,
+            excerpts: Excerpts::Shown,
             use_color: Coloring::from(std::io::IsTerminal::is_terminal(&std::io::stdout())),
             context_lines: 2,
         }
@@ -122,14 +132,14 @@ impl TextFormatter {
     /// # Examples
     ///
     /// ```
-    /// use fast_yaml_linter::TextFormatter;
+    /// use fast_yaml_linter::{Excerpts, TextFormatter};
     ///
-    /// let formatter = TextFormatter::new().with_context(false);
-    /// assert!(!formatter.show_context);
+    /// let formatter = TextFormatter::new().with_context(Excerpts::Hidden);
+    /// assert_eq!(formatter.excerpts, Excerpts::Hidden);
     /// ```
     #[must_use]
-    pub const fn with_context(mut self, show_context: bool) -> Self {
-        self.show_context = show_context;
+    pub const fn with_context(mut self, excerpts: Excerpts) -> Self {
+        self.excerpts = excerpts;
         self
     }
 
@@ -177,7 +187,7 @@ impl Formatter for TextFormatter {
                 diagnostic.span.start.column()
             )?;
 
-            if self.show_context
+            if self.excerpts == Excerpts::Shown
                 && let Some(context) = finding.context()
             {
                 writeln!(out, "   |")?;
@@ -345,7 +355,7 @@ mod tests {
     #[test]
     fn test_formatter_new() {
         let formatter = TextFormatter::new();
-        assert!(formatter.show_context);
+        assert_eq!(formatter.excerpts, Excerpts::Shown);
         assert_eq!(formatter.coloring(), Coloring::Plain);
     }
 
@@ -416,7 +426,7 @@ mod streaming_tests {
     #[test]
     fn write_produces_what_format_returns() {
         let source = LintSource::new("a:   1\nb: [1,2 ,3]\n").unwrap();
-        let diagnostics = Linter::with_all_rules().lint_source(&source).unwrap();
+        let diagnostics = Linter::default().lint_source(&source).unwrap();
         assert_ne!(diagnostics.len(), 0);
         let context = source.context();
         let findings = Findings::FromSource {
@@ -435,7 +445,7 @@ mod streaming_tests {
     #[test]
     fn given_excerpts_print_like_excerpts_cut_from_the_source() {
         let source = LintSource::new("a:   1\n").unwrap();
-        let diagnostics = Linter::with_all_rules().lint_source(&source).unwrap();
+        let diagnostics = Linter::default().lint_source(&source).unwrap();
         let context = source.context();
         let lazy = TextFormatter::new().format(Findings::FromSource {
             diagnostics: &diagnostics,

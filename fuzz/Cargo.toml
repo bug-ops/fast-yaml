@@ -11,8 +11,11 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4.13"
+fast-yaml-cli = { path = "../crates/fast-yaml-cli", default-features = false }
 fast-yaml-core = { path = "../crates/fast-yaml-core" }
 fast-yaml-linter = { path = "../crates/fast-yaml-linter" }
+fast-yaml-parallel = { path = "../crates/fast-yaml-parallel" }
+tempfile = "3.27"
 
 [[bin]]
 name = "parse"
@@ -38,6 +41,34 @@ bench = false
 [[bin]]
 name = "validate_differential"
 path = "fuzz_targets/validate_differential.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "parse_parallel"
+path = "fuzz_targets/parse_parallel.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "lint_config"
+path = "fuzz_targets/lint_config.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "format_options"
+path = "fuzz_targets/format_options.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "convert_json"
+path = "fuzz_targets/convert_json.rs"
 test = false
 doc = false
 bench = false

@@ -150,7 +150,8 @@ impl ScanNeeds {
                 | RuleName::EmptyValues
                 | RuleName::KeyOrdering
                 | RuleName::Indentation
-                | RuleName::Hyphens => Self::NODES,
+                | RuleName::Hyphens
+                | RuleName::OctalValues => Self::NODES,
                 RuleName::SetValues => Self::SETS,
                 RuleName::Braces
                 | RuleName::Brackets
@@ -165,7 +166,6 @@ impl ScanNeeds {
                 | RuleName::Comments
                 | RuleName::EmptyLines
                 | RuleName::NewLines
-                | RuleName::OctalValues
                 | RuleName::InvalidAnchor
                 | RuleName::LintDirective => Self::NONE,
             })
@@ -187,6 +187,17 @@ impl ScanNeeds {
     }
 }
 
+/// Whether the parser pass reached the end of its source.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum ScanCompleteness {
+    /// The whole source was parsed.
+    Complete,
+    /// The parser stopped early: the products cover only the events before the error, and the
+    /// comments are missing.
+    #[default]
+    Partial,
+}
+
 /// Everything the rules need from the parser events of one source.
 #[derive(Debug, Default)]
 pub struct SourceScan<'a> {
@@ -199,9 +210,7 @@ pub struct SourceScan<'a> {
     pub(crate) set_members: Vec<SetMember>,
     /// The optional products this scan collected.
     pub(crate) gathered: ScanNeeds,
-    /// Whether the parser pass completed; when not, the products cover only the events before
-    /// the error and the comments are missing.
-    pub(crate) complete: bool,
+    pub(crate) completeness: ScanCompleteness,
 }
 
 /// What a mapping key stands for when two keys of one mapping are compared.
@@ -251,7 +260,7 @@ impl<'a> SourceScan<'a> {
     /// A repeated `<<` is treated like `Linter::lint` does. A BOM-prefixed `source` is parsed in
     /// its normalized form and the positions are mapped back, so the scan agrees with the other
     /// rules on the text of `context`. When the pass fails the scan is incomplete (see
-    /// [`SourceScan::complete`]), holds only the key repeats found before the error, and the
+    /// [`ScanCompleteness::Partial`]), holds only the key repeats found before the error, and the
     /// error is returned. Only the products named by `needs` are collected.
     pub fn scan(
         source: &'a str,
@@ -605,7 +614,7 @@ impl<'a, 'c, 'n> ScanCollector<'a, 'c, 'n> {
             nodes: self.nodes,
             set_members: self.sets.map_or_default(SetMembers::into_members),
             gathered: self.needs,
-            complete: true,
+            completeness: ScanCompleteness::Complete,
         }
     }
 }
@@ -699,7 +708,7 @@ mod tests {
     fn invalid_source_has_no_comments_and_is_incomplete() {
         let context = LintContext::new("a: [\n# c\n");
         assert_eq!(context.comments(), []);
-        assert!(!context.scan_is_complete());
+        assert_eq!(context.scan_completeness(), ScanCompleteness::Partial);
     }
 
     #[test]
@@ -781,7 +790,7 @@ mod tests {
         assert_eq!(none.nodes.nodes().count(), 0);
         assert_eq!(none.scalars.block.len(), 0);
         assert_eq!(none.set_members.len(), 0);
-        assert!(none.complete);
+        assert_eq!(none.completeness, ScanCompleteness::Complete);
 
         let (nodes, _) = scan_with(source, ScanNeeds::NODES);
         assert!(nodes.nodes.nodes().count() > 0);
@@ -815,14 +824,14 @@ mod tests {
             text
         });
         let default = LintContext::new(&deep);
-        assert!(!default.scan_is_complete());
+        assert_eq!(default.scan_completeness(), ScanCompleteness::Partial);
 
         let raised = ParseLimits {
             max_depth: MaxDepth::new(400).unwrap(),
             ..ParseLimits::default()
         };
         let context = LintContext::new(&deep).with_parse_limits(raised);
-        assert!(context.scan_is_complete());
+        assert_eq!(context.scan_completeness(), ScanCompleteness::Complete);
         assert!(context.nodes().nodes().count() > 300);
     }
 
@@ -831,7 +840,7 @@ mod tests {
         let source = "a: yes\nb: [1, 2\nc: 'x\n";
         let (scan, error) = scan_with(source, ScanNeeds::ALL);
         assert!(error.is_some());
-        assert!(!scan.complete);
+        assert_eq!(scan.completeness, ScanCompleteness::Partial);
         assert!(scan.nodes.nodes().count() >= 3);
         assert_eq!(scan.comments.len(), 0);
     }

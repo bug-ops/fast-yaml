@@ -27,14 +27,15 @@
 
 use fast_yaml_core::events::Tag;
 use fast_yaml_core::{
-    BigInt, DumpBudget, Float, LimitKind, Mapping, MaxDepth, MaxInputBytes, MaxOutputBytes,
-    ResolvedScalar, ScalarStyle, Value, resolve_scalar,
+    BigInt, DumpBudget, Float, LimitKind, Mapping, MaxDepth, MaxDocuments, MaxInputBytes,
+    MaxOutputBytes, ResolvedScalar, ScalarStyle, Value, resolve_scalar,
 };
 use pyo3::create_exception;
 use pyo3::exceptions::{PyException, PyOverflowError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{
-    PyBool, PyDict, PyFloat, PyFrozenSet, PyInt, PyList, PyMapping, PySet, PyString,
+    PyBool, PyByteArray, PyBytes, PyDict, PyFloat, PyFrozenSet, PyInt, PyList, PyMapping,
+    PyMemoryView, PySet, PyString,
 };
 
 mod batch;
@@ -368,7 +369,7 @@ pub(crate) fn python_to_yaml(obj: &Bound<'_, PyAny>, budget: &mut DumpBudget) ->
                 Classified::Container(open) => stack.push(open),
             }
         } else if let Some(finished) = stack.pop() {
-            let value = finished.finish();
+            let value = finished.finish()?;
             match stack.last_mut() {
                 Some(parent) => parent.done.push(value),
                 None => return Ok(value),
@@ -399,20 +400,24 @@ struct OpenContainer<'py> {
 }
 
 impl OpenContainer<'_> {
-    fn finish(self) -> Value {
-        match self.shape {
+    fn finish(self) -> PyResult<Value> {
+        Ok(match self.shape {
             Shape::Root => self.done.into_iter().next().unwrap_or(Value::Null),
             Shape::Sequence => Value::Sequence(self.done),
             Shape::Mapping => {
                 let mut map = Mapping::with_capacity(self.done.len() / 2);
                 let mut pairs = self.done.into_iter();
                 while let (Some(key), Some(value)) = (pairs.next(), pairs.next()) {
-                    map.insert(key, value);
+                    if map.insert(key, value).is_some() {
+                        return Err(PyValueError::new_err(
+                            "cannot serialize to YAML: two mapping keys are the same YAML key",
+                        ));
+                    }
                 }
                 Value::Mapping(map)
             }
             Shape::Set => Value::Set(self.done.into_iter().collect()),
-        }
+        })
     }
 }
 
@@ -507,10 +512,53 @@ fn python_scalar_to_yaml(obj: &Bound<'_, PyAny>) -> PyResult<Option<Value>> {
     Ok(Some(scalar))
 }
 
+/// Collects `items`, charging `nodes_per_item` before each element is stored, so an unbounded
+/// iterable fails at the node budget instead of exhausting memory.
+fn collect_charged<'py>(
+    items: impl Iterator<Item = PyResult<Bound<'py, PyAny>>>,
+    nodes_per_item: usize,
+    budget: &mut DumpBudget,
+) -> PyResult<Vec<Bound<'py, PyAny>>> {
+    let mut collected = Vec::new();
+    for item in items {
+        budget.charge_nodes(nodes_per_item).map_err(limit_error)?;
+        collected.push(item?);
+    }
+    Ok(collected)
+}
+
+/// Converts a stream of documents, charging each one before it is converted, so an endless
+/// iterable fails at the node budget, or at `max_documents` when the caller has that limit.
+///
+/// The first document is the free root, as in `safe_dump`, so one document of the largest
+/// allowed size still dumps.
+fn convert_documents(
+    documents: &Bound<'_, PyAny>,
+    max_documents: Option<MaxDocuments>,
+) -> PyResult<Vec<Value>> {
+    let mut budget = DumpBudget::default();
+    let mut values = Vec::new();
+    for item in documents.try_iter()? {
+        if let Some(max) = max_documents.filter(|max| values.len() >= max.get()) {
+            return Err(limit_error(LimitKind::Documents(max)));
+        }
+        budget
+            .charge_nodes(usize::from(!values.is_empty()))
+            .map_err(limit_error)?;
+        values.push(python_to_yaml(&item?, &mut budget)?);
+    }
+    Ok(values)
+}
+
 /// Flatten an `items()` iterable of `(key, value)` pairs into `[k, v, k, v, ...]`.
-fn collect_pairs<'py>(items: &Bound<'py, PyAny>) -> PyResult<Vec<Bound<'py, PyAny>>> {
+fn collect_pairs<'py>(
+    items: &Bound<'py, PyAny>,
+    budget: &mut DumpBudget,
+) -> PyResult<Vec<Bound<'py, PyAny>>> {
     let mut children = Vec::new();
     for item in items.try_iter()? {
+        // Each member costs a key node and a value node.
+        budget.charge_nodes(2).map_err(limit_error)?;
         let pair = item?
             .cast_into::<pyo3::types::PyTuple>()
             .ok()
@@ -523,11 +571,20 @@ fn collect_pairs<'py>(items: &Bound<'py, PyAny>) -> PyResult<Vec<Bound<'py, PyAn
 }
 
 /// Collect the children of a list, dict, `collections.abc.Mapping`, other iterable, or `items()` provider.
+///
+/// Bytes-like objects are refused: iterating them would silently turn binary data into a list
+/// of integers.
 fn container_children<'py>(
     obj: &Bound<'py, PyAny>,
     depth: usize,
     budget: &mut DumpBudget,
 ) -> PyResult<(Shape, Vec<Bound<'py, PyAny>>)> {
+    if obj.is_instance_of::<PyBytes>()
+        || obj.is_instance_of::<PyByteArray>()
+        || obj.is_instance_of::<PyMemoryView>()
+    {
+        return Err(unserializable(obj)?);
+    }
     if let Ok(list) = obj.cast::<PyList>() {
         enter_container(depth)?;
         budget.charge_nodes(list.len()).map_err(limit_error)?;
@@ -548,32 +605,26 @@ fn container_children<'py>(
     }
     if let Ok(mapping) = obj.cast::<PyMapping>() {
         enter_container(depth)?;
-        budget
-            .charge_nodes(mapping.len()?.saturating_mul(2))
-            .map_err(limit_error)?;
-        return Ok((Shape::Mapping, collect_pairs(mapping.items()?.as_any())?));
+        let children = collect_pairs(mapping.items()?.as_any(), budget)?;
+        return Ok((Shape::Mapping, children));
     }
     if obj.is_instance_of::<PySet>() || obj.is_instance_of::<PyFrozenSet>() {
         enter_container(depth)?;
-        let children = obj.try_iter()?.collect::<PyResult<Vec<_>>>()?;
-        budget
-            .charge_nodes(children.len().saturating_mul(2))
-            .map_err(limit_error)?;
-        return Ok((Shape::Set, children));
+        return Ok((Shape::Set, collect_charged(obj.try_iter()?, 2, budget)?));
     }
     if let Ok(iter) = obj.try_iter() {
         enter_container(depth)?;
-        let children = iter.collect::<PyResult<Vec<_>>>()?;
-        budget.charge_nodes(children.len()).map_err(limit_error)?;
-        return Ok((Shape::Sequence, children));
+        return Ok((Shape::Sequence, collect_charged(iter, 1, budget)?));
     }
     if let Ok(items) = obj.call_method0("items") {
         enter_container(depth)?;
-        let children = collect_pairs(&items)?;
-        budget.charge_nodes(children.len()).map_err(limit_error)?;
-        return Ok((Shape::Mapping, children));
+        return Ok((Shape::Mapping, collect_pairs(&items, budget)?));
     }
-    Err(PyTypeError::new_err(format!(
+    Err(unserializable(obj)?)
+}
+
+fn unserializable(obj: &Bound<'_, PyAny>) -> PyResult<PyErr> {
+    Ok(PyTypeError::new_err(format!(
         "Cannot serialize object of type '{}' to YAML",
         obj.get_type().name()?
     )))
@@ -708,10 +759,6 @@ fn safe_load_all(
     default_flow_style=None,
     explicit_start=false
 ))]
-#[allow(
-    clippy::too_many_arguments,
-    reason = "PyYAML API compatibility requires these parameters"
-)]
 fn safe_dump(
     py: Python<'_>,
     data: &Bound<'_, PyAny>,
@@ -935,10 +982,6 @@ fn safe_dump_to(
     default_flow_style=None,
     explicit_start=false
 ))]
-#[allow(
-    clippy::too_many_arguments,
-    reason = "PyYAML API compatibility requires these parameters"
-)]
 fn safe_dump_all(
     py: Python<'_>,
     documents: &Bound<'_, PyAny>,
@@ -947,17 +990,9 @@ fn safe_dump_all(
     default_flow_style: Option<bool>,
     explicit_start: bool,
 ) -> PyResult<String> {
-    let iter = documents.try_iter()?;
-
-    let mut budget = DumpBudget::default();
-    let mut yamls = Vec::new();
-    for item in iter {
-        let item = item?;
-        let mut yaml = python_to_yaml(&item, &mut budget)?;
-        if sort_keys {
-            yaml.sort_keys();
-        }
-        yamls.push(yaml);
+    let mut yamls = convert_documents(documents, None)?;
+    if sort_keys {
+        yamls.iter_mut().for_each(Value::sort_keys);
     }
 
     // Create emitter configuration
@@ -1140,6 +1175,8 @@ fn core_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
 
     // Mark class for error location
     m.add_class::<Mark>()?;
+
+    m.add("MAX_INPUT_BYTES", MaxInputBytes::DEFAULT.get())?;
 
     // Version
     m.add_function(wrap_pyfunction!(version, m)?)?;

@@ -103,6 +103,10 @@ pub struct Mark {
     pub column: u32,
 }
 
+#[expect(
+    clippy::inherent_to_string,
+    reason = "exposed to JavaScript as toString()"
+)]
 #[napi]
 impl Mark {
     /// Create a new Mark instance.
@@ -129,10 +133,6 @@ impl Mark {
     ///
     /// Returns format: "name:line:column"
     #[napi(catch_unwind)]
-    #[allow(
-        clippy::inherent_to_string,
-        reason = "exposed to JavaScript as toString()"
-    )]
     pub fn to_string(&self) -> String {
         format!("{}:{}:{}", self.name, self.line, self.column)
     }
