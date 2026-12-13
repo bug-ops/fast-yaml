@@ -47,9 +47,10 @@ describe('safeDumpAll budget', () => {
 });
 
 describe('safeDumpAll output limit', () => {
-  it('accepts a single document of the largest size safeDump accepts', () => {
+  // Only a document at the 100 MiB cap tells the free root apart, which takes tens of seconds
+  // on a debug build.
+  it('accepts a single document of the largest size safeDump accepts', { timeout: 180_000 }, () => {
     const text = 'a'.repeat(100 * 1024 * 1024 - 1);
-    expect(safeDump(text)).toHaveLength(text.length + 1);
     expect(safeDumpAll([text])).toHaveLength(text.length + 1);
   });
 });

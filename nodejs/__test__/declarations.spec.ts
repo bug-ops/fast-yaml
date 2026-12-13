@@ -13,7 +13,9 @@ import { lint } from '../index';
 
 const require = createRequire(import.meta.url);
 const root = join(__dirname, '..');
-const read = (path: string): string => readFileSync(join(root, path), 'utf8');
+// Windows checkouts may use CRLF, which the patterns below do not expect.
+const read = (path: string): string =>
+  readFileSync(join(root, path), 'utf8').replaceAll('\r\n', '\n');
 
 function typeCheck(files: string[]): string {
   const tsc = join(require.resolve('typescript/package.json'), '..', 'bin', 'tsc');
