@@ -5,7 +5,7 @@
 //! merge key validation, so a binding builds its own value tree without depending on the
 //! underlying parser crate and cannot skip a safety check.
 
-use crate::DocumentIndex;
+use crate::{DocumentCount, DocumentIndex, LineCount};
 use std::borrow::Cow;
 use std::fmt;
 use std::num::NonZeroUsize;
@@ -14,7 +14,7 @@ use saphyr_parser::{ScanError, Span};
 
 use crate::error::{ParseError, ParseResult};
 use crate::input::NormalizedInput;
-use crate::limits::{LimitGuard, ParseLimits};
+use crate::limits::{DocumentCursor, LimitGuard, ParseLimits, StreamBudget};
 use crate::merge::NodeRole;
 use crate::merge_check::MergeKeyValidator;
 use crate::position::SourcePosition;
@@ -93,6 +93,10 @@ impl Tag<'static> {
 }
 
 impl Tag<'_> {
+    fn into_owned(self) -> Tag<'static> {
+        Tag(Cow::Owned(self.0.into_owned()))
+    }
+
     /// Returns the tag handle: the resolved prefix, or empty for a verbatim `!<...>` tag.
     #[must_use]
     pub fn handle(&self) -> &str {
@@ -196,6 +200,40 @@ pub struct EventItem<'a> {
     pub role: Option<NodeRole>,
 }
 
+impl Event<'_> {
+    /// Detaches the event from the input text.
+    fn into_owned(self) -> Event<'static> {
+        match self {
+            Self::Scalar {
+                value,
+                style,
+                anchor,
+                tag,
+            } => Event::Scalar {
+                value: Cow::Owned(value.into_owned()),
+                style,
+                anchor,
+                tag: tag.map(Tag::into_owned),
+            },
+            Self::SequenceStart { anchor, tag } => Event::SequenceStart {
+                anchor,
+                tag: tag.map(Tag::into_owned),
+            },
+            Self::MappingStart { anchor, tag } => Event::MappingStart {
+                anchor,
+                tag: tag.map(Tag::into_owned),
+            },
+            Self::StreamStart => Event::StreamStart,
+            Self::StreamEnd => Event::StreamEnd,
+            Self::DocumentStart { explicit } => Event::DocumentStart { explicit },
+            Self::DocumentEnd => Event::DocumentEnd,
+            Self::Alias(id) => Event::Alias(id),
+            Self::SequenceEnd => Event::SequenceEnd,
+            Self::MappingEnd => Event::MappingEnd,
+        }
+    }
+}
+
 /// Parser events of one input with limits and merge key validation applied.
 ///
 /// Each item carries the event, the position of its start and, for an event that starts a node,
@@ -222,6 +260,8 @@ pub struct EventStream<'a> {
     parser: GuardedParser<'a>,
     guard: LimitGuard,
     merge_keys: MergeKeyValidator,
+    /// Whether the original input was not empty, so a stream without documents is one null.
+    has_text: bool,
     done: bool,
 }
 
@@ -229,10 +269,16 @@ impl<'a> EventStream<'a> {
     /// Creates a stream over `input` enforcing `limits`.
     #[must_use]
     pub fn new(input: &'a NormalizedInput, limits: ParseLimits) -> Self {
+        Self::with_budget(input, StreamBudget::new(limits), limits)
+    }
+
+    /// Creates a stream that draws on a budget shared with the other chunks of one input.
+    fn with_budget(input: &'a NormalizedInput, budget: StreamBudget, limits: ParseLimits) -> Self {
         Self {
             parser: input.scanner(limits.max_scan_ahead),
-            guard: LimitGuard::new(limits),
+            guard: LimitGuard::with_budget(budget),
             merge_keys: MergeKeyValidator::default(),
+            has_text: input.original_len() > 0,
             done: false,
         }
     }
@@ -243,6 +289,24 @@ impl<'a> EventStream<'a> {
     pub fn sharing_anchors(mut self) -> Self {
         self.guard = self.guard.sharing_anchors();
         self
+    }
+
+    /// Declares that the consumer shares anchored nodes and builds cycles from aliases to nodes
+    /// still being defined. Implies [`sharing_anchors`](Self::sharing_anchors).
+    ///
+    /// Such an alias stays an error where its node's content is needed: as a `<<` value or item.
+    /// It is not a null `!!set` value either, and as a key it is a collection the consumer
+    /// rejects.
+    #[must_use]
+    pub fn linking_recursive_aliases(mut self) -> Self {
+        self.guard = self.guard.linking_recursive_aliases();
+        self.merge_keys = self.merge_keys.linking_recursive_aliases();
+        self
+    }
+
+    /// Whether the input of the stream was not empty.
+    pub(crate) const fn has_text(&self) -> bool {
+        self.has_text
     }
 
     /// Zero-based index of the document the next event belongs to.
@@ -353,6 +417,158 @@ impl<'a> Iterator for EventStream<'a> {
     }
 }
 
+/// The recorded events of one chunk of a stream, detached from the input so they can cross
+/// threads and be loaded on the thread that owns the host values.
+///
+/// Recording links recursive aliases (see
+/// [`EventStream::linking_recursive_aliases`]), and a failure is kept in its place, so replaying
+/// the tapes of a stream in order raises errors in document order. Replay them with a
+/// [`TapeReader`].
+#[derive(Debug)]
+pub struct EventTape {
+    items: Vec<EventItem<'static>>,
+    error: Option<ParseError>,
+}
+
+impl EventTape {
+    /// Records `input`, a chunk that starts `lines` line breaks into its stream, drawing on the
+    /// stream's shared `budget` with the limits it was created with.
+    ///
+    /// A non-empty chunk without a document records one null document, like
+    /// [`Parser::parse_all`](crate::Parser::parse_all).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use fast_yaml_core::{LineCount, NormalizedInput, ParseLimits, StreamBudget};
+    /// use fast_yaml_core::events::{EventTape, TapeReader};
+    ///
+    /// let budget = StreamBudget::new(ParseLimits::default());
+    /// let input = NormalizedInput::new("a: 1")?;
+    /// let tape = EventTape::record(&input, &budget, LineCount::ZERO);
+    /// assert!(!tape.is_failed());
+    /// assert_eq!(TapeReader::new(vec![tape]).count(), 6);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
+    pub fn record(input: &NormalizedInput, budget: &StreamBudget, lines: LineCount) -> Self {
+        let mut stream = EventStream::with_budget(input, budget.clone(), *budget.limits())
+            .linking_recursive_aliases();
+        let mut items = Vec::new();
+        let mut error = None;
+        for item in &mut stream {
+            match item {
+                Ok(item) if matches!(item.event, Event::StreamStart | Event::StreamEnd) => {}
+                Ok(item) => items.push(EventItem {
+                    event: item.event.into_owned(),
+                    at: item.at.below(lines),
+                    end: item.end.below(lines),
+                    role: item.role,
+                }),
+                Err(failure) => error = Some(failure.relocated(lines, DocumentCount::ZERO)),
+            }
+        }
+        if error.is_none() && stream.document() == DocumentIndex::FIRST && stream.has_text() {
+            return Self::implicit_null();
+        }
+        Self { items, error }
+    }
+
+    /// The tape of one null document, which a stream with text but no content stands for.
+    #[must_use]
+    pub fn implicit_null() -> Self {
+        let item = |event, role| EventItem {
+            event,
+            at: SourcePosition::START,
+            end: SourcePosition::START,
+            role,
+        };
+        let null = Event::Scalar {
+            value: Cow::Borrowed(""),
+            style: ScalarStyle::Plain,
+            anchor: None,
+            tag: None,
+        };
+        Self {
+            items: vec![
+                item(Event::DocumentStart { explicit: false }, None),
+                item(null, Some(NodeRole::Root)),
+                item(Event::DocumentEnd, None),
+            ],
+            error: None,
+        }
+    }
+
+    /// Whether recording stopped at an error, so the rest of the stream need not be recorded.
+    #[must_use]
+    pub const fn is_failed(&self) -> bool {
+        self.error.is_some()
+    }
+}
+
+/// The tapes of one stream read back in order, as one event sequence without the stream markers.
+///
+/// Each tape is dropped once read. The reader stops after the first recorded error, whose
+/// document index counts the documents of the tapes before it.
+#[derive(Debug)]
+pub struct TapeReader {
+    tapes: std::vec::IntoIter<EventTape>,
+    items: std::vec::IntoIter<EventItem<'static>>,
+    error: Option<ParseError>,
+    cursor: DocumentCursor,
+    /// Documents of the tapes before the current one.
+    preceding: usize,
+}
+
+impl TapeReader {
+    /// Reads `tapes` in the order of the chunks they recorded.
+    #[must_use]
+    pub fn new(tapes: Vec<EventTape>) -> Self {
+        Self {
+            tapes: tapes.into_iter(),
+            items: Vec::new().into_iter(),
+            error: None,
+            cursor: DocumentCursor::default(),
+            preceding: 0,
+        }
+    }
+
+    /// Zero-based index of the document the next event belongs to, like
+    /// [`EventStream::document`].
+    #[must_use]
+    pub const fn document(&self) -> DocumentIndex {
+        DocumentIndex::new(self.cursor.index())
+    }
+}
+
+impl Iterator for TapeReader {
+    type Item = ParseResult<EventItem<'static>>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            if let Some(item) = self.items.next() {
+                match item.event {
+                    Event::DocumentStart { explicit } => self
+                        .cursor
+                        .observe(&saphyr_parser::Event::DocumentStart(explicit)),
+                    Event::DocumentEnd => self.cursor.observe(&saphyr_parser::Event::DocumentEnd),
+                    _ => {}
+                }
+                return Some(Ok(item));
+            }
+            if let Some(error) = self.error.take() {
+                let preceding = DocumentCount::new(self.preceding);
+                self.tapes = Vec::new().into_iter();
+                return Some(Err(error.relocated(LineCount::ZERO, preceding)));
+            }
+            let tape = self.tapes.next()?;
+            self.preceding = self.cursor.index();
+            self.items = tape.items.into_iter();
+            self.error = tape.error;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -375,38 +591,8 @@ mod tests {
 
     fn default_events(text: &str) -> ParseResult<Vec<Event<'static>>> {
         let input = NormalizedInput::new(text).unwrap();
-        events(&input, ParseLimits::default()).map(|all| all.into_iter().map(into_static).collect())
-    }
-
-    fn into_static(event: Event<'_>) -> Event<'static> {
-        match event {
-            Event::Scalar {
-                value,
-                style,
-                anchor,
-                tag,
-            } => Event::Scalar {
-                value: Cow::Owned(value.into_owned()),
-                style,
-                anchor,
-                tag: tag.map(|tag| Tag(Cow::Owned(tag.0.into_owned()))),
-            },
-            Event::SequenceStart { anchor, tag } => Event::SequenceStart {
-                anchor,
-                tag: tag.map(|tag| Tag(Cow::Owned(tag.0.into_owned()))),
-            },
-            Event::MappingStart { anchor, tag } => Event::MappingStart {
-                anchor,
-                tag: tag.map(|tag| Tag(Cow::Owned(tag.0.into_owned()))),
-            },
-            Event::StreamStart => Event::StreamStart,
-            Event::StreamEnd => Event::StreamEnd,
-            Event::DocumentStart { explicit } => Event::DocumentStart { explicit },
-            Event::DocumentEnd => Event::DocumentEnd,
-            Event::Alias(id) => Event::Alias(id),
-            Event::SequenceEnd => Event::SequenceEnd,
-            Event::MappingEnd => Event::MappingEnd,
-        }
+        events(&input, ParseLimits::default())
+            .map(|all| all.into_iter().map(Event::into_owned).collect())
     }
 
     #[test]

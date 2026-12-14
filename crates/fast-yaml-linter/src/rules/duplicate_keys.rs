@@ -98,6 +98,7 @@ impl super::SourceRule for DuplicateKeysRule {
                         RepeatedKey::Alias => "alias key".to_owned(),
                         RepeatedKey::Ordinary => format!("key '{}'", echo(key, KEY_LIMIT)),
                     };
+                    let first_line = context.file_line(*first_line);
                     Finding::new(
                         format!("duplicate {what} (first defined at line {first_line})"),
                         *span,

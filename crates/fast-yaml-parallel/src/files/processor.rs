@@ -493,28 +493,22 @@ impl FileProcessor {
         lane: &ScanAheadLane,
     ) -> Result<FormatOutput> {
         let (content, _) = read_under(path, SymlinkPolicy::Follow, self.config.max_input_bytes())?;
-        Self::format_text(path, &content, emitter_config, comments, lane)
+        let kind = SourceKind::of(&self.config, path);
+        Self::format_text(path, &content, kind, emitter_config, comments, lane)
     }
 
-    /// Formats `content`, the text of `path`, under the comment policy.
     fn format_text(
         path: &Path,
         content: &str,
+        kind: SourceKind,
         emitter_config: &EmitterConfig,
         comments: CommentPolicy,
         lane: &ScanAheadLane,
     ) -> Result<FormatOutput> {
-        let normalized = NormalizedInput::new(content).map_err(|source| Error::Format {
-            path: path.to_path_buf(),
-            source: source.into(),
-        })?;
         let format_at = |limit: MaxScanAhead| {
             let mut limited = emitter_config.clone().with_comments(comments);
             limited.parse_limits.max_scan_ahead = limit;
-            Emitter::format_normalized(&normalized, &limited).map_err(|source| Error::Format {
-                path: path.to_path_buf(),
-                source,
-            })
+            format_stream(path, content, kind, &limited)
         };
         let formatted = lane.run(format_at, exceeds_scan_ahead)?;
 
@@ -524,7 +518,6 @@ impl FileProcessor {
         })
     }
 
-    /// Format a single file in place
     fn format_single_file(
         &self,
         target: &InPlaceTarget,
@@ -535,8 +528,9 @@ impl FileProcessor {
         let start = std::time::Instant::now();
         let path = target.path();
 
+        let kind = SourceKind::of(&self.config, path);
         let rewrite = target.rewrite(self.config.max_input_bytes(), |content| {
-            Self::format_text(path, content, emitter_config, comments, lane)
+            Self::format_text(path, content, kind, emitter_config, comments, lane)
                 .map(|output| output.changed.then_some(output.formatted))
         });
         let duration = start.elapsed();
@@ -702,6 +696,7 @@ const SEQUENTIAL_MAX_BYTES: u64 = 1_000_000;
 const SEQUENTIAL_MAX_FILES: usize = 10;
 
 /// How a batch of in-place targets runs.
+#[derive(Debug)]
 enum Schedule {
     /// One after another on the calling thread, without a pool.
     Sequential,
@@ -769,17 +764,78 @@ fn run_grouped<T: Sync, R: Send>(
     indexed.into_iter().map(|(_, result)| result).collect()
 }
 
+/// How the formatter reads a file.
+#[derive(Debug, Clone, Copy)]
+enum SourceKind {
+    /// One YAML stream.
+    Yaml,
+    /// Markdown whose YAML blocks are formatted one by one.
+    #[cfg(feature = "markdown")]
+    Markdown,
+}
+
+impl SourceKind {
+    #[cfg(feature = "markdown")]
+    fn of(config: &Config, path: &Path) -> Self {
+        if config.markdown.embeds(path) {
+            Self::Markdown
+        } else {
+            Self::Yaml
+        }
+    }
+
+    #[cfg(not(feature = "markdown"))]
+    const fn of(_config: &Config, _path: &Path) -> Self {
+        Self::Yaml
+    }
+}
+
+/// Formats the `content` of the file at `path` as `kind` says.
+fn format_stream(
+    path: &Path,
+    content: &str,
+    kind: SourceKind,
+    config: &EmitterConfig,
+) -> Result<String> {
+    let format = |text: &str| {
+        let normalized = NormalizedInput::new(text)?;
+        Emitter::format_normalized(&normalized, config)
+    };
+    match kind {
+        SourceKind::Yaml => format(content).map_err(|source| Error::Format {
+            path: path.to_path_buf(),
+            source,
+        }),
+        #[cfg(feature = "markdown")]
+        SourceKind::Markdown => {
+            crate::markdown::format_embedded(content, format).map_err(|source| Error::Markdown {
+                path: path.to_path_buf(),
+                source,
+            })
+        }
+    }
+}
+
 /// Whether `error` is the scanner look-ahead limit, the only failure a larger limit can cure.
 const fn exceeds_scan_ahead(error: &Error) -> bool {
+    match error {
+        Error::Format { source, .. } => is_scan_ahead(source),
+        #[cfg(feature = "markdown")]
+        Error::Markdown {
+            source: crate::markdown::MarkdownError::Block { cause, .. },
+            ..
+        } => is_scan_ahead(cause),
+        _ => false,
+    }
+}
+
+const fn is_scan_ahead(error: &EmitError) -> bool {
     matches!(
         error,
-        Error::Format {
-            source: EmitError::Parse(ParseError::LimitExceeded {
-                kind: LimitKind::ScanAhead(_),
-                ..
-            }),
+        EmitError::Parse(ParseError::LimitExceeded {
+            kind: LimitKind::ScanAhead(_),
             ..
-        }
+        })
     )
 }
 
@@ -1688,18 +1744,9 @@ mod tests {
                 .collect()
         };
         let processor = FileProcessor::new();
-        assert!(matches!(
-            processor.schedule(&targets(3)),
-            Schedule::Sequential
-        ));
-        assert!(matches!(
-            processor.schedule(&targets(9)),
-            Schedule::Sequential
-        ));
-        assert!(matches!(
-            processor.schedule(&targets(10)),
-            Schedule::Unprobed
-        ));
+        assert_matches!(processor.schedule(&targets(3)), Schedule::Sequential);
+        assert_matches!(processor.schedule(&targets(9)), Schedule::Sequential);
+        assert_matches!(processor.schedule(&targets(10)), Schedule::Unprobed);
     }
 
     #[test]

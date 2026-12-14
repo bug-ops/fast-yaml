@@ -27,6 +27,8 @@ use options::checked_u32;
 mod batch;
 mod conversion;
 mod emitter;
+mod graph_loader;
+mod js_object;
 mod limits;
 mod lint;
 mod options;

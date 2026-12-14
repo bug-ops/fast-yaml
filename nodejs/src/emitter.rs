@@ -3,7 +3,7 @@
 //! This module provides safe YAML serialization functions that convert
 //! JavaScript objects to YAML strings.
 
-use crate::conversion::js_to_yaml;
+use crate::conversion::{JsDumper, js_to_yaml};
 use crate::limits::{Removal, reject_removed_option};
 use crate::options::emitter_indent;
 use fast_yaml_core::{DumpBudget, DumpDocument, DumpError, Layout, MaxOutputBytes};
@@ -192,11 +192,12 @@ fn dump_many(env: Env, documents: Array, opts: &DumpOptions) -> napi::Result<Str
         .charge_nodes(count.saturating_sub(1) as usize)
         .map_err(|kind| napi::Error::from_reason(DumpError::Limit(kind).to_string()))?;
     let mut converted: Vec<DumpDocument> = Vec::with_capacity(count as usize);
+    let mut dumper = JsDumper::new(env);
     for index in 0..count {
         let doc: Unknown = documents.get(index)?.ok_or_else(|| {
             napi::Error::from_reason("internal error: document index out of range")
         })?;
-        let mut document = js_to_yaml(env, doc, &mut budget)?;
+        let mut document = dumper.convert(doc, &mut budget)?;
         if opts.sort_keys.unwrap_or(false) {
             document.sort_keys();
         }

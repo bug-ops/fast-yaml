@@ -213,9 +213,16 @@ assert_eq!(fixed.text, "a: 1\n");
 # Ok::<(), fast_yaml_linter::LintError>(())
 ```
 
+| Preset | Difference from `default` |
+|--------|---------------------------|
+| `compose` | `document-start` off |
+| `kubernetes` | `document-start` off, any sequence indentation, `.nan` and `.inf` are reported |
+| `gitlab-ci` | `document-start` and `line-length` off |
+| `github-actions` | as `gitlab-ci`, plus one space allowed inside `[ ]`, any sequence indentation, and `on:` keys are not reported by `truthy` |
+
 ## JSON Schema
 
-With the `schema` feature, `SchemaFile::load` compiles a local JSON Schema and `LintConfig::with_schema` enables the `schema` rule. A `$ref` may only name files in the directory of the schema.
+With the `schema` feature, `SchemaFile::load` compiles a local JSON Schema and `LintConfig::with_schema` enables the `schema` rule. A `$ref` may only name files in the directory of the schema. A schema named by a discovered config file is restricted further: a file gets one `schema` error instead of its violations when it needs more than 50,000,000 schema applications, or does not match the schema and needs more than 2,000,000 or could retain more than 1 GiB of errors (a pessimistic estimate; an explicitly loaded schema has no budget).
 
 ```rust,no_run
 use std::sync::Arc;
@@ -357,7 +364,7 @@ Errors name the rule, the option and the pattern index.
 #### Config file (yamllint compatibility)
 
 ```yaml
-extends: relaxed                 # default | relaxed
+extends: relaxed                 # or default, kubernetes, github-actions, compose, gitlab-ci, a path
 ignore: |                        # block string or list, gitignore syntax
   vendor/
   !vendor/keep.yaml
@@ -369,7 +376,9 @@ rules:
 
 - `extends` starts from the yamllint `default` or `relaxed` preset, with yamllint's option
   defaults and `error` severity (`warning` where the preset says so). Without `extends` the
-  fast-yaml defaults apply. Any other `extends` value is the path of a config file, resolved
+  fast-yaml defaults apply. `kubernetes`, `github-actions`, `compose` and `gitlab-ci` are
+  `default` with a few overrides (see below), and a preset name wins over a file of the same
+  name. Any other `extends` value is the path of a config file, resolved
   against the directory of the file that names it (yamllint: against the working directory).
   That file is loaded first and may extend another one, up to 8 files deep; a cycle is an
   error. The extending file's rules apply over it like over a preset, and `max-input-bytes`,

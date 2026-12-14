@@ -7,14 +7,14 @@
 //! - `ValueError`: Used for input validation errors (limits exceeded, invalid config)
 //! - `TypeError`: Used for type conversion errors (handled in conversion module)
 
-use crate::conversion::value_to_python;
+use crate::event_loader;
 use crate::limits;
 use crate::{check_output_len, check_output_size};
 use fast_yaml_core::limits::{AliasBytes, Depth, Documents, InputBytes, ScanAhead};
-use fast_yaml_core::{DumpDocument, Emitter, EmitterConfig, KeyDomain, Layout, MaxDocuments};
+use fast_yaml_core::{DumpDocument, Emitter, EmitterConfig, Layout, MaxDocuments};
 use fast_yaml_parallel::{
-    Config as RustParallelConfig, Error as ParallelError, MIN_PARALLEL_ITEMS, WorkerCount, Workers,
-    parse_parallel_with_config, shared_pool,
+    Config as RustParallelConfig, Error as ParallelError, MIN_PARALLEL_ITEMS, ParallelPlan,
+    WorkerCount, Workers, parse_parallel_tapes, plan_parallel_load, shared_pool,
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -63,7 +63,7 @@ impl PyParallelConfig {
             limits::parse_limits(max_depth, max_alias_bytes, max_scan_ahead, max_documents)?;
         let workers = limits::workers("thread_count", thread_count)?;
 
-        let config = python_config()
+        let config = RustParallelConfig::new()
             .with_workers(workers)
             .with_sequential_threshold(resolve_min_chunk_size(min_chunk_size)?)
             .with_max_input_bytes(limits::bounded::<InputBytes>(
@@ -233,10 +233,9 @@ fn auto_tune_threads(doc_count: usize, avg_doc_size: usize) -> WorkerCount {
     WorkerCount::new(optimal).unwrap_or(WorkerCount::MAX)
 }
 
-/// Configuration whose keys follow Python dict equality, so `1` and `true` collide with a position.
-fn python_config() -> RustParallelConfig {
-    RustParallelConfig::new().with_key_domain(KeyDomain::Python)
-}
+/// Largest input [`parse_parallel`] may load directly: a direct load parses while holding the
+/// GIL, which at this size is shorter than the interpreter's switch interval.
+const MAX_DIRECT_LOAD_BYTES: usize = 64 * 1024;
 
 /// Parse multi-document YAML in parallel.
 ///
@@ -272,21 +271,26 @@ fn parse_parallel(
     source: &str,
     config: Option<PyParallelConfig>,
 ) -> PyResult<Py<PyAny>> {
-    let result = py.detach(|| match config {
-        Some(cfg) => parse_parallel_with_config(source, &cfg.inner),
-        None => parse_parallel_with_config(source, &python_config()),
-    });
+    let config = config.map_or_else(RustParallelConfig::new, |cfg| cfg.inner);
+    let plan = py
+        .detach(|| {
+            if source.len() <= MAX_DIRECT_LOAD_BYTES {
+                plan_parallel_load(source, &config)
+            } else {
+                parse_parallel_tapes(source, &config).map(ParallelPlan::Tapes)
+            }
+        })
+        .map_err(|error| match error {
+            // Worded like the sequential loaders.
+            ParallelError::Parse { source, .. } => event_loader::limit_err(&source),
+            other => PyValueError::new_err(other.to_string()),
+        })?;
 
-    let values = result.map_err(|e: ParallelError| PyValueError::new_err(e.to_string()))?;
-
-    // Convert Vec<Value> to Python list with pre-allocated capacity
-    let mut py_values = Vec::with_capacity(values.len());
-    for value in &values {
-        py_values.push(value_to_python(py, value)?);
-    }
-
-    let list = PyList::new(py, &py_values)?;
-    Ok(list.into_any().unbind())
+    let documents = match plan {
+        ParallelPlan::Direct => event_loader::load_all(py, source, config.parse_limits())?,
+        ParallelPlan::Tapes(tapes) => event_loader::load_tapes(py, tapes)?,
+    };
+    Ok(PyList::new(py, &documents)?.into_any().unbind())
 }
 
 /// Serialize multiple Python objects to YAML in parallel.

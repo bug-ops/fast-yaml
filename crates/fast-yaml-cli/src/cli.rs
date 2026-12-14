@@ -8,6 +8,7 @@ use fast_yaml_core::limits::{
 #[cfg(feature = "linter")]
 use fast_yaml_linter::config::{IndentSize, MaxDiagnostics, MaxLintNodes};
 use fast_yaml_parallel::Workers;
+use fast_yaml_parallel::markdown::MarkdownFiles;
 #[cfg(feature = "linter")]
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
@@ -151,6 +152,27 @@ impl ConfigArgs {
             (Some(path), _) => ConfigSource::Explicit(path),
             (None, true) => ConfigSource::Disabled,
             (None, false) => ConfigSource::Discover,
+        }
+    }
+}
+
+/// `--markdown`.
+#[derive(Args, Debug, Clone, Copy, Default)]
+pub struct MarkdownArgs {
+    /// Treat `.md` and `.markdown` files, and stdin, as Markdown: process the YAML front matter
+    /// and the fenced `yaml`/`yml` blocks, and leave the rest of the file alone
+    #[arg(long)]
+    markdown: bool,
+}
+
+impl MarkdownArgs {
+    /// How Markdown files are read.
+    #[must_use]
+    pub const fn files(self) -> MarkdownFiles {
+        if self.markdown {
+            MarkdownFiles::Embedded
+        } else {
+            MarkdownFiles::AsYaml
         }
     }
 }
@@ -477,6 +499,9 @@ pub struct FormatArgs {
     #[arg(long)]
     pub strip_comments: bool,
 
+    #[command(flatten)]
+    pub markdown: MarkdownArgs,
+
     #[cfg(feature = "linter")]
     #[command(flatten)]
     pub config: ConfigArgs,
@@ -534,13 +559,16 @@ pub struct LintFlags {
 
     /// Rewrite the files with the safe fixes (layout only: the data stays the same), then
     /// report what is left
-    #[arg(long, conflicts_with = "diff")]
+    #[arg(long, conflicts_with_all = ["diff", "markdown"])]
     pub fix: bool,
 
     /// Print what --fix would change as a unified diff, write nothing and exit 1 if anything
     /// would change
-    #[arg(long)]
+    #[arg(long, conflicts_with = "markdown")]
     pub diff: bool,
+
+    #[command(flatten)]
+    pub markdown: MarkdownArgs,
 
     #[command(flatten)]
     pub batch: BatchArgs,

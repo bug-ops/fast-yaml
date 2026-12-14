@@ -8,13 +8,16 @@ use fast_yaml_linter::formatter::{
 };
 use fast_yaml_linter::{
     Coloring, ConfigFile, Diagnostic, Formatter, JsonFormatter, JsonLayout, LintConfig, LintError,
-    Linter, SchemaFile, Severity, TextFormatter,
+    LintSource, Linter, SchemaFile, Severity, SourceContext, TextFormatter,
 };
 use fast_yaml_parallel::ScanAheadPolicy;
+use fast_yaml_parallel::markdown::MarkdownFiles;
 use std::io::{BufWriter, Write as _};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+
+use fast_yaml_cli::markdown::{block_config, lint_blocks};
 
 use crate::cli::{DuplicateKeys, LintFormat, LintOutput, ParseLimitArgs};
 use crate::config::{CommonConfig, ConfigSource, load_config_file};
@@ -65,6 +68,7 @@ pub struct LintCommand {
     /// Where reports go (exposed for batch reuse).
     pub output: OutputWriter,
     format: LintFormat,
+    markdown: MarkdownFiles,
 }
 
 /// The lowest severity `fy lint` reports: errors only under `--quiet`.
@@ -228,7 +232,15 @@ impl LintCommand {
             schema_file,
             output: OutputWriter::new(args.output),
             format: args.format,
+            markdown: MarkdownFiles::AsYaml,
         })
+    }
+
+    /// Sets how Markdown files, and stdin, are read.
+    #[must_use]
+    pub const fn with_markdown(mut self, markdown: MarkdownFiles) -> Self {
+        self.markdown = markdown;
+        self
     }
 
     /// Returns whether the config file's `ignore` drops the file at `path`.
@@ -300,10 +312,22 @@ impl LintCommand {
             self.output.ensure_not_input(path)?;
         }
 
-        let linter = Linter::with_config(self.lint_config.clone());
-        let source = match linter.source(input.as_str()) {
-            Ok(source) => source,
-            Err(err) => return self.report_lint_failure(input, err),
+        let embedded = input.file_path().map_or_else(
+            || self.markdown == MarkdownFiles::Embedded,
+            |path| self.markdown.embeds(path),
+        );
+        let linter = Linter::with_config(if embedded {
+            block_config(&self.lint_config)
+        } else {
+            self.lint_config.clone()
+        });
+        let source = if embedded {
+            None
+        } else {
+            match linter.source(input.as_str()) {
+                Ok(source) => Some(source),
+                Err(err) => return self.report_lint_failure(input, err),
+            }
         };
         let canonical = match input.file_path().map(|path| {
             CanonicalPath::new(path)
@@ -313,9 +337,15 @@ impl LintCommand {
             Some(Err(err)) => return Err(self.report_unreadable(input.file_path(), err)),
             None => None,
         };
-        let linted = canonical.as_ref().map_or_else(
-            || linter.lint_source(&source),
-            |path| linter.lint_source_file(&source, path),
+        let lint = |source: &LintSource<'_>| {
+            canonical.as_ref().map_or_else(
+                || linter.lint_source(source),
+                |path| linter.lint_source_file(source, path),
+            )
+        };
+        let linted = source.as_ref().map_or_else(
+            || lint_blocks(input.as_str(), self.lint_config.max_diagnostics, lint),
+            lint,
         );
         let diagnostics = match linted {
             Ok(diagnostics) => diagnostics,
@@ -324,7 +354,9 @@ impl LintCommand {
 
         let has_errors = Verdict::of(&diagnostics) == Verdict::Fail;
 
-        let source_context = source.context();
+        let source_context = source
+            .as_ref()
+            .map_or_else(|| SourceContext::new(input.as_str()), LintSource::context);
         let findings = Findings::FromSource {
             diagnostics: &diagnostics,
             source: &source_context,

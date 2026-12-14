@@ -667,7 +667,9 @@ impl Linter {
         let normalized = input.normalized();
         let source = normalized.as_str();
         let mut units = UnitBudget::new(source, self.config.max_nodes)?;
-        let context = LintContext::new(source).with_parse_limits(self.config.parse_limits);
+        let context = LintContext::new(source)
+            .with_parse_limits(self.config.parse_limits)
+            .with_first_line(input.first_line());
         let active: Vec<&Rule> = self
             .registry
             .rules()

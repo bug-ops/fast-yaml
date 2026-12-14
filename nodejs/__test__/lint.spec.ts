@@ -108,7 +108,7 @@ describe('Diagnostic shape', () => {
 
 describe('context windowing', () => {
   it('bounds context line content on long lines', () => {
-    const result = lint('k: [' + '1 ,'.repeat(2000) + ']\n');
+    const result = lint(`k: [${'1 ,'.repeat(2000)}]\n`);
     expect(result.length).toBeGreaterThan(0);
     for (const d of result) {
       for (const line of d.context?.lines ?? []) {

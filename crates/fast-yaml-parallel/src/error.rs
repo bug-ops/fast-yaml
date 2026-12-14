@@ -59,6 +59,18 @@ pub enum Error {
         source: fast_yaml_core::EmitError,
     },
 
+    /// Failed to format a YAML block of a Markdown file.
+    #[cfg(feature = "markdown")]
+    #[error("failed to format '{}': {source}", DisplayPath::new(.path))]
+    Markdown {
+        /// Path to the Markdown file.
+        path: PathBuf,
+
+        /// Which block failed and why.
+        #[source]
+        source: crate::markdown::MarkdownError<fast_yaml_core::EmitError>,
+    },
+
     /// A file contains no YAML document.
     #[error("empty document in '{}'", DisplayPath::new(.path))]
     EmptyDocument {
@@ -133,6 +145,8 @@ impl Error {
             Self::Io { .. } => ErrorKind::Io,
             Self::Decode { .. } => ErrorKind::Decode,
             Self::Format { source, .. } => emit_kind(source),
+            #[cfg(feature = "markdown")]
+            Self::Markdown { source, .. } => markdown_kind(source),
             Self::EmptyDocument { .. } => ErrorKind::EmptyDocument,
             Self::Write { .. } => ErrorKind::Write,
             Self::InputTooLarge(_) => ErrorKind::Limit,
@@ -150,6 +164,17 @@ const fn emit_kind(error: &fast_yaml_core::EmitError) -> ErrorKind {
         | EmitError::TagLimitExceeded { .. } => ErrorKind::Limit,
         EmitError::UnsupportedComment { .. } => ErrorKind::Comments,
         _ => ErrorKind::Format,
+    }
+}
+
+#[cfg(feature = "markdown")]
+const fn markdown_kind(
+    error: &crate::markdown::MarkdownError<fast_yaml_core::EmitError>,
+) -> ErrorKind {
+    use crate::markdown::MarkdownError;
+    match error {
+        MarkdownError::Block { cause, .. } => emit_kind(cause),
+        MarkdownError::Unstable { .. } => ErrorKind::Format,
     }
 }
 

@@ -478,3 +478,31 @@ describe('maxDocuments', () => {
     expect(() => safeLoadAll('---\n'.repeat(100_001))).toThrow(/document count exceeds 100000/);
   });
 });
+
+describe('iterator node limit', () => {
+  const LIMIT = 16 * 1024 * 1024;
+  function* ones(count: number): Generator<number> {
+    for (let i = 0; i < count; i++) yield 1;
+  }
+
+  // The wrapping array takes one node, so the iterator's budget is not a multiple of its chunk.
+  it('accepts exactly the remaining budget and refuses one item more', () => {
+    expect(safeDump([ones(LIMIT - 1)]).startsWith('- - 1\n')).toBe(true);
+    expect(() => safeDump([ones(LIMIT)])).toThrow(/dump node count exceeds 16777216/);
+  }, 120_000);
+
+  it('raises the error of an iterator that throws mid-chunk', () => {
+    const boom = new RangeError('boom');
+    function* broken(): Generator<number> {
+      yield* ones(5000);
+      throw boom;
+    }
+    let caught: unknown;
+    try {
+      safeDump(broken());
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBe(boom);
+  });
+});

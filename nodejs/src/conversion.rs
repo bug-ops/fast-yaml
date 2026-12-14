@@ -3,133 +3,11 @@
 //! This module provides bidirectional conversion utilities for translating
 //! between `fast_yaml_core::Value` and NAPI-RS JavaScript values.
 
-use fast_yaml_core::value::quote_key;
 use fast_yaml_core::{
     BigInt, DumpBudget, DumpDocument, DumpError, Failure, Float, HostShape, HostTracker,
     HostWalker, Step, Value, walk_host,
 };
 use napi::{Result as NapiResult, bindgen_prelude::*};
-use std::collections::HashSet;
-
-/// Sets `key` on `object`; `__proto__` is defined as an own property so it cannot replace the prototype.
-fn set_own(env: Env, object: &mut Object, key: &str, value: Unknown) -> NapiResult<()> {
-    if key == "__proto__" {
-        return object
-            .define_properties(&[Property::new().with_name(&env, key)?.with_value(&value)]);
-    }
-    object.set(key, value)
-}
-
-/// Convert a YAML value to a JavaScript value.
-///
-/// Handles all YAML 1.2.2 Core Schema types including special float values.
-///
-/// # Type Mapping
-///
-/// - `Value::Null` → `null`
-/// - `Value::Bool` → `boolean`
-/// - `Value::Int` → `number`
-/// - `Value::BigInt` (beyond `i64`) → decimal `string`
-/// - `Value::Float` → `number`
-/// - `Value::String` → `string`
-/// - `Value::Sequence` → `Array`
-/// - `Value::Mapping` → `Object`
-///
-/// # Errors
-///
-/// Returns an error if conversion fails or encounters invalid YAML values.
-pub fn yaml_to_js<'env>(env: &'env Env, yaml: &Value) -> NapiResult<Unknown<'env>> {
-    match yaml {
-        Value::Null => Null.into_unknown(env),
-        Value::Bool(b) => (*b).into_unknown(env),
-        Value::Int(i) => (*i).into_unknown(env),
-        Value::BigInt(big) => big.canonical().into_unknown(env),
-        Value::Float(f) => f.get().into_unknown(env),
-        Value::String(s) => s.as_str().into_unknown(env),
-
-        Value::Sequence(arr) => {
-            let arr_len = u32::try_from(arr.len()).map_err(|_| {
-                napi::Error::from_reason("array too large for JavaScript (max 2^32 elements)")
-            })?;
-
-            // Pre-allocate JavaScript array with known capacity to avoid reallocation.
-            // NAPI-RS env.create_array(len) hints to V8 the final array size, enabling
-            // efficient memory allocation and reducing overhead for large arrays.
-            let mut js_array = env.create_array(arr_len)?;
-            for (i, item) in arr.iter().enumerate() {
-                let js_value = yaml_to_js(env, item)?;
-                let idx = u32::try_from(i)
-                    .map_err(|_| napi::Error::from_reason("array index too large"))?;
-                js_array.set(idx, js_value)?;
-            }
-            js_array.into_unknown(env)
-        }
-
-        Value::Set(set) => {
-            let mut js_obj = Object::new(env)?;
-            let mut seen = collision_table(set.iter(), set.len());
-            for member in set {
-                let key_str = yaml_key_to_string(member)?;
-                record_property(seen.as_mut(), &key_str)?;
-                set_own(*env, &mut js_obj, &key_str, Null.into_unknown(env)?)?;
-            }
-            js_obj.into_unknown(env)
-        }
-
-        Value::Mapping(map) => {
-            let mut js_obj = Object::new(env)?;
-            let mut seen = collision_table(map.keys(), map.len());
-            for (k, v) in map {
-                let key_str = yaml_key_to_string(k)?;
-                record_property(seen.as_mut(), &key_str)?;
-                let js_value = yaml_to_js(env, v)?;
-                set_own(*env, &mut js_obj, &key_str, js_value)?;
-            }
-            js_obj.into_unknown(env)
-        }
-    }
-}
-
-/// Allocates a table of property names only when a key is not a string.
-///
-/// The loader already rejects keys that share a property name; this guards values built some
-/// other way, and string-only keys cannot collide.
-fn collision_table<'a>(
-    mut keys: impl Iterator<Item = &'a Value>,
-    capacity: usize,
-) -> Option<HashSet<String>> {
-    keys.any(|key| !matches!(key, Value::String(_)))
-        .then(|| HashSet::with_capacity(capacity))
-}
-
-/// Records a property name, failing when an earlier distinct YAML key produced it as well.
-///
-/// With no table every key is a string, so a name can only repeat as the same key, which the
-/// mapping has already collapsed.
-fn record_property(seen: Option<&mut HashSet<String>>, name: &str) -> NapiResult<()> {
-    if let Some(seen) = seen
-        && !seen.insert(name.to_owned())
-    {
-        return Err(napi::Error::from_reason(format!(
-            "distinct YAML keys convert to the same JavaScript property {}",
-            quote_key(name)
-        )));
-    }
-    Ok(())
-}
-
-/// Convert a YAML key to a string for use as JavaScript object property.
-///
-/// YAML keys can be any type, but JavaScript object keys must be strings.
-fn yaml_key_to_string(yaml: &Value) -> NapiResult<String> {
-    yaml.key_text()
-        .map(std::borrow::Cow::into_owned)
-        .ok_or_else(|| {
-            napi::Error::from_reason(
-                "YAML complex keys (sequences or mappings as keys) are not supported as JavaScript object keys",
-            )
-        })
-}
 
 /// Converts a JavaScript value into a document ready to emit, charging `budget`.
 ///
@@ -144,6 +22,8 @@ fn yaml_key_to_string(yaml: &Value) -> NapiResult<String> {
 /// - `Object` → `Value::Mapping`
 /// - `Set` → `Value::Set` (a `!!set`)
 /// - `Map` → `Value::Mapping`
+/// - iterable (generator, `map.values()`, an object with `Symbol.iterator`) → `Value::Sequence`
+/// - boxed `String`, `Number`, `Boolean`, `BigInt` → the primitive value
 ///
 /// A `Set` or `Map` is recognised by its `Symbol.toStringTag`, so one from another realm works
 /// too. An object that claims the tag without being one is an error. A cycle through a value
@@ -152,7 +32,8 @@ fn yaml_key_to_string(yaml: &Value) -> NapiResult<String> {
 /// # Errors
 ///
 /// Returns an error if the JavaScript value contains non-serializable types (including binary
-/// data, `RegExp` and `Error` objects, which would otherwise be emitted lossily), two `Set` members
+/// data, `RegExp`, `Error`, `WeakMap`, `WeakSet`, `Promise`, boxed `Symbol` and async iterator
+/// objects, which would otherwise be emitted lossily), two `Set` members
 /// or `Map` keys are the same YAML value, a cycle runs through one, or converting it would
 /// exceed `budget`.
 pub fn js_to_yaml(
@@ -160,11 +41,33 @@ pub fn js_to_yaml(
     js_value: Unknown,
     budget: &mut DumpBudget,
 ) -> NapiResult<DumpDocument> {
-    let mut host = JsHost {
-        env,
-        keyed: KeyedCollections::new(env),
-    };
-    walk_host(&mut host, JsItem::Value(js_value), budget)
+    JsDumper::new(env).convert(js_value, budget)
+}
+
+/// Converts the documents of one stream, so an iterator shared by two of them is refused too.
+pub struct JsDumper<'a>(JsHost<'a>);
+
+impl<'a> JsDumper<'a> {
+    /// A converter that has read no iterator yet.
+    pub const fn new(env: Env) -> Self {
+        Self(JsHost {
+            env,
+            keyed: KeyedCollections::new(env),
+        })
+    }
+
+    /// Converts one document, like [`js_to_yaml`].
+    ///
+    /// # Errors
+    ///
+    /// Like [`js_to_yaml`].
+    pub fn convert(
+        &mut self,
+        js_value: Unknown<'a>,
+        budget: &mut DumpBudget,
+    ) -> NapiResult<DumpDocument> {
+        walk_host(&mut self.0, JsItem::Value(js_value), budget)
+    }
 }
 
 type Walk<T> = std::result::Result<T, Failure<napi::Error>>;
@@ -184,13 +87,17 @@ struct JsHost<'a> {
 /// A container object and how its children are read.
 struct JsContainer<'a> {
     object: Object<'a>,
-    source: Source,
+    source: Source<'a>,
 }
 
+/// An object's `Symbol.iterator` method.
+type IteratorMethod<'a> = Function<'a, (), Unknown<'a>>;
+
 #[derive(Clone, Copy)]
-enum Source {
+enum Source<'a> {
     Array,
     Keyed(KeyedKind),
+    Iterable(IteratorMethod<'a>),
     Object,
 }
 
@@ -258,9 +165,17 @@ impl<'a> HostWalker for JsHost<'a> {
             (HostShape::Sequence, Source::Array)
         } else {
             match self.keyed.kind(object).map_err(Failure::Host)? {
-                Some(kind @ KeyedKind::Set) => (HostShape::Set, Source::Keyed(kind)),
-                Some(kind @ KeyedKind::Map) => (HostShape::Mapping, Source::Keyed(kind)),
-                None => (HostShape::Mapping, Source::Object),
+                ObjectKind::Keyed(kind @ KeyedKind::Set) => (HostShape::Set, Source::Keyed(kind)),
+                ObjectKind::Keyed(kind @ KeyedKind::Map) => {
+                    (HostShape::Mapping, Source::Keyed(kind))
+                }
+                ObjectKind::Iterable(method) => (HostShape::Sequence, Source::Iterable(method)),
+                ObjectKind::Boxed => {
+                    let primitive = self.keyed.unbox(object).map_err(Failure::Host)?;
+                    let js_type = primitive.get_type().map_err(Failure::Host)?;
+                    return Ok(Step::Scalar(scalar(primitive, js_type, budget)?));
+                }
+                ObjectKind::Plain => (HostShape::Mapping, Source::Object),
             }
         };
         Ok(Step::Container(shape, JsContainer { object, source }))
@@ -284,6 +199,12 @@ impl<'a> HostWalker for JsHost<'a> {
             Source::Keyed(kind) => Ok(self
                 .keyed
                 .entries(object, kind, budget)?
+                .into_iter()
+                .map(JsItem::Value)
+                .collect()),
+            Source::Iterable(method) => Ok(self
+                .keyed
+                .drain(object, method, budget)?
                 .into_iter()
                 .map(JsItem::Value)
                 .collect()),
@@ -358,7 +279,7 @@ fn scalar(value: Unknown, js_type: ValueType, budget: &mut DumpBudget) -> Walk<V
 }
 
 /// Which keyed built-in a `Symbol.toStringTag` names.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 enum KeyedKind {
     Set,
     Map,
@@ -374,6 +295,11 @@ enum Unsupported {
     SharedArrayBuffer,
     RegExp,
     Error,
+    WeakMap,
+    WeakSet,
+    Promise,
+    Symbol,
+    AsyncIterator,
 }
 
 impl Unsupported {
@@ -386,6 +312,11 @@ impl Unsupported {
             Self::SharedArrayBuffer => "SharedArrayBuffer",
             Self::RegExp => "RegExp",
             Self::Error => "Error",
+            Self::WeakMap => "WeakMap",
+            Self::WeakSet => "WeakSet",
+            Self::Promise => "Promise",
+            Self::Symbol => "Symbol",
+            Self::AsyncIterator => "AsyncIterator",
         }
     }
 
@@ -397,9 +328,19 @@ impl Unsupported {
     }
 }
 
-/// What the JS brand probe found: a keyed collection, an unrepresentable built-in, or neither.
+/// How a non-array object is dumped.
+enum ObjectKind<'a> {
+    Keyed(KeyedKind),
+    Iterable(IteratorMethod<'a>),
+    Boxed,
+    Plain,
+}
+
+/// What the JS brand probe found.
+#[derive(Debug)]
 enum Brand {
     Keyed(KeyedKind),
+    Boxed,
     Unsupported(Unsupported),
     None,
 }
@@ -417,6 +358,12 @@ impl TryFrom<&str> for Brand {
             "ArrayBuffer" => Ok(Self::Unsupported(Unsupported::ArrayBuffer)),
             "SharedArrayBuffer" => Ok(Self::Unsupported(Unsupported::SharedArrayBuffer)),
             "RegExp" => Ok(Self::Unsupported(Unsupported::RegExp)),
+            "WeakMap" => Ok(Self::Unsupported(Unsupported::WeakMap)),
+            "WeakSet" => Ok(Self::Unsupported(Unsupported::WeakSet)),
+            "Promise" => Ok(Self::Unsupported(Unsupported::Promise)),
+            "Symbol" => Ok(Self::Unsupported(Unsupported::Symbol)),
+            "AsyncIterator" => Ok(Self::Unsupported(Unsupported::AsyncIterator)),
+            "Boxed" => Ok(Self::Boxed),
             "None" => Ok(Self::None),
             other => Err(napi::Error::from_reason(format!(
                 "internal error: unknown object brand {other:?}"
@@ -442,14 +389,15 @@ impl KeyedKind {
     }
 }
 
-/// JavaScript run once per dump to capture the `Set`, `Map` and binary-data intrinsics.
+/// JavaScript run once per dump to capture the intrinsics that brand-check objects.
 ///
 /// `size` and `entries` brand-check their receiver through the built-in `size` getter, so an
 /// object that only claims the tag throws a `TypeError`, a real `Set` or `Map` from any realm
 /// works, and the user's own `size`, `length` and `Symbol.iterator` are never consulted. `entries`
 /// takes at most `size` steps of the built-in iterator. `brand` reports which built-in, if any,
-/// an object is an instance of (`'Set'`, `'Map'`, an unrepresentable built-in, or `'None'`),
-/// whatever its `Symbol.toStringTag` says.
+/// an object is an instance of (`'Set'`, `'Map'`, `'Boxed'`, an unrepresentable
+/// built-in, or `'None'`), whatever its `Symbol.toStringTag` says. `unbox` returns the primitive
+/// of a boxed object. `drain` takes at most `max` items of an iterator, fewer once their strings are large, and `close` calls its `return`. Without `node:util` (Node 22.0-22.2), only same-realm objects are recognised.
 const KEYED_INTRINSICS: &str = r"(() => {
   const apply = Reflect.apply;
   const sizeOf = (proto) => Object.getOwnPropertyDescriptor(proto, 'size').get;
@@ -468,10 +416,38 @@ const KEYED_INTRINSICS: &str = r"(() => {
   // The probes below throw for every other object, which is slow, so ask first where possible.
   const types = process.getBuiltinModule?.('node:util').types;
   const predicates = types && [types.isAnyArrayBuffer, types.isRegExp, types.isSet, types.isMap];
+  const protoOf = Object.getPrototypeOf;
+  const inherits = (proto, object) => apply(Object.prototype.isPrototypeOf, proto, [object]);
+  const asyncIteratorPrototype = protoOf(protoOf((async function* () {}).prototype));
+  const boxes = [String, Number, Boolean, BigInt, Symbol].map((box) => box.prototype);
+  const valueOfs = boxes.map((proto) => proto.valueOf);
+  const unbox = (object) => {
+    for (let i = 0; i < boxes.length; i++) {
+      if (!types && !inherits(boxes[i], object)) continue;
+      try {
+        return { value: apply(valueOfs[i], object, []) };
+      } catch {}
+    }
+  };
+  const opaque = [
+    ['WeakMap', types?.isWeakMap, WeakMap.prototype],
+    ['WeakSet', types?.isWeakSet, WeakSet.prototype],
+    ['Promise', types?.isPromise, Promise.prototype],
+  ];
   const brandOf = (object) => {
     if (isView(object)) {
       if (isBuffer(object)) return 'Buffer';
       return apply(typedArrayName, object, []) === undefined ? 'DataView' : 'TypedArray';
+    }
+    if (inherits(asyncIteratorPrototype, object)
+      || object[Symbol.toStringTag] === 'AsyncGenerator') return 'AsyncIterator';
+    if (!types || types.isBoxedPrimitive(object)) {
+      const boxed = unbox(object);
+      if (boxed) return typeof boxed.value === 'symbol' ? 'Symbol' : 'Boxed';
+    }
+    for (let i = 0; i < opaque.length; i++) {
+      const [name, is, proto] = opaque[i];
+      if (is ? is(object) : inherits(proto, object)) return name;
     }
     if (predicates && !predicates.some((is) => is(object))) return 'None';
     for (let i = 0; i < 2; i++) {
@@ -493,9 +469,42 @@ const KEYED_INTRINSICS: &str = r"(() => {
     }
     return 'None';
   };
+  const read = new WeakSet();
+  const { has, add } = WeakSet.prototype;
   return {
+    claim: (iterator) => {
+      if (apply(has, read, [iterator])) return false;
+      apply(add, read, [iterator]);
+      return true;
+    },
     objectPrototype: Object.prototype,
     brand: brandOf,
+    unbox: (object) => unbox(object).value,
+    close: (iterator) => {
+      try {
+        const close = iterator.return;
+        if (typeof close === 'function') apply(close, iterator, []);
+      } catch {}
+    },
+    drain: (iterator, next, max) => {
+      const items = [];
+      let units = 0;
+      let done = false;
+      while (items.length < max && units < 4194304) {
+        const step = apply(next, iterator, []);
+        if (step === null || (typeof step !== 'object' && typeof step !== 'function')) {
+          throw new TypeError('cannot serialize to YAML: an iterator returned a non-object result');
+        }
+        if (step.done) {
+          done = true;
+          break;
+        }
+        const value = step.value;
+        if (typeof value === 'string') units += value.length;
+        items.push(value);
+      }
+      return { items, units, done };
+    },
     size: (isMap, object) => apply(sizes[+isMap], object, []),
     entries: (isMap, object, size) => {
       const iterator = apply(openers[+isMap], object, []);
@@ -511,17 +520,29 @@ const KEYED_INTRINSICS: &str = r"(() => {
   };
 })()";
 
-/// Handles needed to recognise and read a `Set` or `Map`, fetched on the first plain object.
+/// Handles needed to recognise and read special objects, fetched on the first plain object.
 struct KeyedHandles<'a> {
     to_string_tag: Unknown<'a>,
+    iterator_symbol: Unknown<'a>,
     object_prototype: Unknown<'a>,
     brand: Function<'a, FnArgs<(Object<'a>,)>, String>,
+    unbox: Function<'a, FnArgs<(Object<'a>,)>, Unknown<'a>>,
     size: Function<'a, FnArgs<(bool, Object<'a>)>, f64>,
     entries: Function<'a, FnArgs<(bool, Object<'a>, f64)>, Object<'a>>,
+    drain: Drain<'a>,
+    claim: Function<'a, FnArgs<(Object<'a>,)>, bool>,
+    close: Function<'a, FnArgs<(Object<'a>,)>, ()>,
 }
 
-/// Recognises `Set` and `Map` objects across realms: by built-in brand when the prototype is not
-/// the plain `Object.prototype` (a subclass may override `Symbol.toStringTag`), else by the tag.
+/// The iterator, its `next` and the most items to take.
+type Drain<'a> = Function<'a, FnArgs<(Object<'a>, Unknown<'a>, u32)>, Object<'a>>;
+
+/// Chunked because a napi call per item is slow; overshoot past the node limit stays below this.
+const DRAIN_CHUNK: u32 = 4096;
+
+/// Recognises special objects across realms: by built-in brand when the prototype is not the
+/// plain `Object.prototype` (a subclass may override `Symbol.toStringTag`), else `Set` and `Map`
+/// by the tag.
 struct KeyedCollections<'a> {
     env: Env,
     handles: Option<KeyedHandles<'a>>,
@@ -539,10 +560,15 @@ impl<'a> KeyedCollections<'a> {
             let intrinsics: Object = self.env.run_script(KEYED_INTRINSICS)?;
             self.handles = Some(KeyedHandles {
                 to_string_tag: symbol.get_named_property("toStringTag")?,
+                iterator_symbol: symbol.get_named_property("iterator")?,
                 object_prototype: intrinsics.get_named_property("objectPrototype")?,
                 brand: intrinsics.get_named_property("brand")?,
+                unbox: intrinsics.get_named_property("unbox")?,
                 size: intrinsics.get_named_property("size")?,
                 entries: intrinsics.get_named_property("entries")?,
+                drain: intrinsics.get_named_property("drain")?,
+                claim: intrinsics.get_named_property("claim")?,
+                close: intrinsics.get_named_property("close")?,
             });
         }
         self.handles
@@ -550,7 +576,11 @@ impl<'a> KeyedCollections<'a> {
             .ok_or_else(|| napi::Error::from_reason("internal error: missing Set/Map handles"))
     }
 
-    fn kind(&mut self, object: Object<'a>) -> NapiResult<Option<KeyedKind>> {
+    fn unbox(&mut self, object: Object<'a>) -> NapiResult<Unknown<'a>> {
+        self.handles()?.unbox.call(FnArgs::from((object,)))
+    }
+
+    fn kind(&mut self, object: Object<'a>) -> NapiResult<ObjectKind<'a>> {
         if object.is_error()? {
             return Err(Unsupported::Error.rejection());
         }
@@ -562,7 +592,8 @@ impl<'a> KeyedCollections<'a> {
         if !plain {
             let brand = Brand::try_from(handles.brand.call(FnArgs::from((object,)))?.as_str())?;
             match brand {
-                Brand::Keyed(kind) => return Ok(Some(kind)),
+                Brand::Keyed(kind) => return Ok(ObjectKind::Keyed(kind)),
+                Brand::Boxed => return Ok(ObjectKind::Boxed),
                 Brand::Unsupported(unsupported) => return Err(unsupported.rejection()),
                 Brand::None => {}
             }
@@ -570,17 +601,83 @@ impl<'a> KeyedCollections<'a> {
         self.kind_by_tag(object)
     }
 
-    fn kind_by_tag(&mut self, object: Object<'a>) -> NapiResult<Option<KeyedKind>> {
+    fn kind_by_tag(&mut self, object: Object<'a>) -> NapiResult<ObjectKind<'a>> {
         let tag: Unknown = object.get_property(self.handles()?.to_string_tag)?;
-        if tag.get_type()? != ValueType::String {
-            return Ok(None);
+        if tag.get_type()? == ValueType::String {
+            let tag: String = FromNapiValue::from_unknown(tag)?;
+            match tag.as_str() {
+                "Set" => return Ok(ObjectKind::Keyed(KeyedKind::Set)),
+                "Map" => return Ok(ObjectKind::Keyed(KeyedKind::Map)),
+                _ => {}
+            }
         }
-        let tag: String = FromNapiValue::from_unknown(tag)?;
-        Ok(match tag.as_str() {
-            "Set" => Some(KeyedKind::Set),
-            "Map" => Some(KeyedKind::Map),
-            _ => None,
-        })
+        let method: Unknown = object.get_property(self.handles()?.iterator_symbol)?;
+        if method.get_type()? != ValueType::Function {
+            return Ok(ObjectKind::Plain);
+        }
+        Ok(ObjectKind::Iterable(FromNapiValue::from_unknown(method)?))
+    }
+
+    /// Iterates `iterable` to its end, charging each chunk of items before the next is taken.
+    /// The items stay in JavaScript until the iterator ends, so an endless one stays cheap.
+    fn drain(
+        &mut self,
+        iterable: Object<'a>,
+        method: IteratorMethod<'a>,
+        budget: &mut DumpBudget,
+    ) -> Walk<Vec<Unknown<'a>>> {
+        let iterator = method.apply(iterable, ()).map_err(Failure::Host)?;
+        if iterator.get_type().map_err(Failure::Host)? != ValueType::Object {
+            return Err(Failure::Host(napi::Error::from_reason(
+                "cannot serialize to YAML: Symbol.iterator returned a non-object",
+            )));
+        }
+        let iterator: Object = FromNapiValue::from_unknown(iterator).map_err(Failure::Host)?;
+        let next: Unknown = iterator.get_named_property("next").map_err(Failure::Host)?;
+        let handles = self.handles().map_err(Failure::Host)?;
+        if !handles
+            .claim
+            .call(FnArgs::from((iterator,)))
+            .map_err(Failure::Host)?
+        {
+            return Err(DumpError::ConsumedIterator.into());
+        }
+        let mut chunks = Vec::new();
+        // Strings are charged when visited; this copy refuses them before all are held.
+        let mut held = *budget;
+        loop {
+            // `apply`, not `call`: an exception of the iterator reaches the caller unchanged.
+            let step = handles
+                .drain
+                .apply(iterator, FnArgs::from((iterator, next, DRAIN_CHUNK)))
+                .map_err(Failure::Host)?;
+            let chunk: Object = step.get_named_property("items").map_err(Failure::Host)?;
+            let len = chunk.get_array_length().map_err(Failure::Host)?;
+            // A string has at least one byte of UTF-8 per UTF-16 unit.
+            let units: u32 = step.get_named_property("units").map_err(Failure::Host)?;
+            let done: bool = step.get_named_property("done").map_err(Failure::Host)?;
+            let charged = budget
+                .charge_nodes(len as usize)
+                .and_then(|()| held.charge(units as usize));
+            if let Err(limit) = charged {
+                if !done {
+                    handles
+                        .close
+                        .call(FnArgs::from((iterator,)))
+                        .map_err(Failure::Host)?;
+                }
+                return Err(limit.into());
+            }
+            chunks.push((chunk, len));
+            if done {
+                break;
+            }
+        }
+        chunks
+            .into_iter()
+            .flat_map(|(chunk, len)| (0..len).map(move |i| chunk.get_element(i)))
+            .collect::<NapiResult<_>>()
+            .map_err(Failure::Host)
     }
 
     /// Reads the members of a `Set`, or the flattened keys and values of a `Map`, charging the
@@ -676,20 +773,15 @@ mod tests {
 
     #[test]
     fn brand_names_convert_and_unknown_is_an_error() {
-        assert!(matches!(
-            Brand::try_from("Set"),
-            Ok(Brand::Keyed(KeyedKind::Set))
-        ));
-        assert!(matches!(
-            Brand::try_from("Map"),
-            Ok(Brand::Keyed(KeyedKind::Map))
-        ));
-        assert!(matches!(Brand::try_from("None"), Ok(Brand::None)));
-        assert!(matches!(
+        assert_matches!(Brand::try_from("Set"), Ok(Brand::Keyed(KeyedKind::Set)));
+        assert_matches!(Brand::try_from("Map"), Ok(Brand::Keyed(KeyedKind::Map)));
+        assert_matches!(Brand::try_from("None"), Ok(Brand::None));
+        assert_matches!(
             Brand::try_from("Buffer"),
             Ok(Brand::Unsupported(Unsupported::Buffer))
-        ));
-        assert!(Brand::try_from("WeakSet").is_err());
+        );
+        assert_matches!(Brand::try_from("Boxed"), Ok(Brand::Boxed));
+        assert!(Brand::try_from("Unknown").is_err());
     }
 
     #[test]
@@ -712,16 +804,5 @@ mod tests {
             bigint_to_scalar("-9223372036854775809"),
             Ok(Value::BigInt(_))
         );
-    }
-
-    #[test]
-    fn test_yaml_key_to_string() {
-        assert_eq!(
-            yaml_key_to_string(&Value::String("test".to_string())).unwrap(),
-            "test"
-        );
-        assert_eq!(yaml_key_to_string(&Value::Int(42)).unwrap(), "42");
-        assert_eq!(yaml_key_to_string(&Value::Bool(true)).unwrap(), "true");
-        assert_eq!(yaml_key_to_string(&Value::Null).unwrap(), "null");
     }
 }

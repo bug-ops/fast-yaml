@@ -23,6 +23,9 @@ pub enum DumpError {
     /// A cycle runs through a mapping key or set member, which an alias cannot express.
     #[error("cannot serialize to YAML: a cycle runs through a mapping key or set member")]
     CyclicKey,
+    /// The same iterator object was reached twice; it yields its items only once.
+    #[error("cannot serialize to YAML: an iterator is referenced twice and can be read only once")]
+    ConsumedIterator,
 }
 
 /// A failed walk: either the walk itself refused, or the host raised.
@@ -90,7 +93,9 @@ pub trait HostTracker<K> {
 /// The host side of [`walk_host`].
 ///
 /// Implementors charge the [`DumpBudget`] for scalar text in [`classify`](Self::classify) and
-/// for nodes in [`children`](Self::children), before storing them.
+/// for nodes in [`children`](Self::children), before storing them. An object reached twice is
+/// listed twice, so an implementor whose listing consumes something (an iterator) must refuse to
+/// read it again with [`DumpError::ConsumedIterator`], or the second listing loses its items.
 pub trait HostWalker {
     /// A host object.
     type Item: Clone;
@@ -143,8 +148,9 @@ pub trait HostWalker {
 ///
 /// Acyclic input pays nothing for cycle detection. Only when a limit is hit are the open
 /// containers compared by identity: if one of them repeats, the walk is cut back to the first
-/// repetition, which becomes an anchor and an alias, and continues tracking identity. No host
-/// object is read a second time, so a one-shot iterator loses nothing.
+/// repetition, which becomes an anchor and an alias, and continues tracking identity. Cutting
+/// a cycle lists no object again. A shared object that is not part of a cycle is listed at every
+/// reference, see [`HostWalker`] for one-shot iterators.
 ///
 /// # Errors
 ///

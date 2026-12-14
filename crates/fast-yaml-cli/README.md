@@ -185,7 +185,22 @@ fy lint --format sarif . > results.sarif   # SARIF 2.1.0 for code scanning
 fy lint --format parsable .    # path:line:col: [level] message (code)
 ```
 
-Diagnostics can be suppressed inline with `# fy: disable [rules]`, `# fy: enable [rules]`, `# fy: disable-line [rules]` and `# fy: disable-file` (`# yamllint ...` is accepted too). `fy lint` reads `.fast-yaml.yaml` (or `--config <FILE>`, `--no-config` to skip) in yamllint style, including `extends: default|relaxed`, per-rule severity and options, `ignore` and `yaml-files`.
+Diagnostics can be suppressed inline with `# fy: disable [rules]`, `# fy: enable [rules]`, `# fy: disable-line [rules]` and `# fy: disable-file` (`# yamllint ...` is accepted too). `fy lint` reads `.fast-yaml.yaml` (or `--config <FILE>`, `--no-config` to skip) in yamllint style, including `extends`, per-rule severity and options, `ignore` and `yaml-files`.
+
+**Presets:**
+
+`extends` accepts `default`, `relaxed` (both as in yamllint), `kubernetes`, `github-actions`, `compose`, `gitlab-ci`, or the path of another config file. A preset name wins over a file of the same name; write `./compose` to name the file.
+
+```yaml
+extends: github-actions
+```
+
+| Preset | Difference from `default` |
+|--------|---------------------------|
+| `compose` | `document-start` off |
+| `kubernetes` | `document-start` off, any sequence indentation, `.nan` and `.inf` are reported |
+| `gitlab-ci` | `document-start` and `line-length` off |
+| `github-actions` | as `gitlab-ci`, plus one space allowed inside `[ ]`, any sequence indentation, and `on:` keys are not reported by `truthy` |
 
 `fy lint` shows at most 10,000 diagnostics per file, or N with `--max-diagnostics N` (or the `max-diagnostics` key of `.fast-yaml.yaml`), and then one `diagnostic-limit` summary whose severity is the highest of the omitted diagnostics. It limits output only: the exit code still follows every diagnostic, and the text footer counts the diagnostics shown.
 
@@ -237,7 +252,8 @@ Every document of a stream is validated. A `$ref` may only name files in the dir
 
 - it must be inside the directory of that config file, after symlinks are followed;
 - `pattern`s run on a linear-time engine, so look-around and backreferences are refused;
-- `$dynamicRef`, `$recursiveRef` and schemas that can apply too many subschemas to one value are refused.
+- `$dynamicRef`, `$recursiveRef` and schemas that can apply too many subschemas to one value are refused;
+- a file gets one `schema` error instead of being validated when it needs more than 50,000,000 schema applications (its values times the schema's cost per value), or does not match the schema and needs more than 2,000,000 or could retain more than 1 GiB of errors (the violations are not listed). The 1 GiB estimate is pessimistic, so a large invalid file, such as a long OpenAPI document, can be refused early; `--schema` or `--config` avoids it. See [SECURITY.md](../../SECURITY.md).
 
 To use a schema without these restrictions, pass `--schema` or `--config`.
 
@@ -245,7 +261,29 @@ To use a schema without these restrictions, pass `--schema` or `--config`.
 
 `fy lsp` speaks the Language Server Protocol on stdin and stdout and publishes lint diagnostics when a document is opened or changed (full-text sync; diagnostics only). Point your editor's LSP client at the command `fy lsp` for YAML files. `file:` documents use the config file found from the server's working directory, so start it in the project root; other documents use the defaults.
 
-`parsable` prints `info` and `hint` diagnostics as `warning`, like yamllint's two levels. Report formats list files in path order. Lines and columns (and the offsets of the `syntax` diagnostic) refer to the file text with a leading byte order mark removed. A file that cannot be parsed or read is reported as a `syntax` error, and the exit code and stderr message stay the same as with `--format text`. GitHub shows at most 10 annotations per level per step. The `github` format writes `file=` as an absolute path, which the runner maps relative to the workspace.
+`parsable` prints `info` and `hint` diagnostics as `warning`, like yamllint's two levels. Report formats list files in path order. Lines and columns (and the offsets of the `syntax` diagnostic) refer to the file text with a leading byte order mark removed (with [`--markdown`](#yaml-in-markdown), byte offsets count it). A file that cannot be parsed or read is reported as a `syntax` error, and the exit code and stderr message stay the same as with `--format text`. GitHub shows at most 10 annotations per level per step. The `github` format writes `file=` as an absolute path, which the runner maps relative to the workspace.
+
+### YAML in Markdown
+
+With `--markdown`, `fy lint` and `fy format` process the YAML inside `.md` and `.markdown` files (and stdin, read as Markdown) and leave the rest of the file alone:
+
+```bash
+printf -- '---\ntitle:   Hello\n---\n\n```yaml\na: 1\na: 2\n```\n' > page.md
+
+fy lint --markdown --format parsable page.md
+# .../page.md:2:9: [warning] too many spaces after colon (expected at most 1, found 3) (colons)
+# .../page.md:7:1: [error] duplicate key 'a' (first defined at line 6) (duplicate-key)
+# exit code 2
+
+fy format --markdown -i page.md   # rewrites only the YAML blocks
+```
+
+- A block is front matter at the very start of the file, or a closed fence marked `yaml` or `yml`, indented with spaces only. Fences in blockquotes, unclosed fences and empty blocks are skipped.
+- Lines and columns refer to the Markdown file. Byte offsets count the file as it is on disk, including a leading byte order mark (3 bytes), unlike for a plain YAML file. Each block is linted on its own, so `--max-diagnostics` counts per file and `# fy: disable-file` covers one block.
+- `document-start`, `document-end` and `schema` do not run on blocks. `line-length` does not count the indent of the block.
+- A YAML syntax error in a block is a `syntax` diagnostic (exit 2); the other blocks are still linted. `fy format` fails the whole file and writes nothing.
+- Directories also pick up `.md` and `.markdown`; `--include` replaces that selection.
+- `--fix` and `--diff` cannot be combined with `--markdown`.
 
 ### Parser resource limits
 

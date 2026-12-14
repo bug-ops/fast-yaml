@@ -101,6 +101,11 @@ description = "Build Rust docs with warnings denied"
 env = { RUSTFLAGS = "-D warnings", RUSTDOCFLAGS = "-D warnings" }
 run = "cargo doc --workspace --no-deps"
 
+[tasks."test:yaml-suite"]
+description = "Parallel tape loading parity over YAML_TEST_SUITE_PATH (CI: Test)"
+env = { RUSTFLAGS = "-D warnings" }
+run = "cargo nextest run -p fast-yaml-parallel --test tapes --run-ignored ignored-only"
+
 [tasks."test:rust"]
 description = "Build, nextest and doctests, excluding FFI crates"
 env = { RUSTFLAGS = "-D warnings" }

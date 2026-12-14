@@ -96,6 +96,9 @@ export interface RuleOptionsByRule {
 /** Code of a built-in lint rule. */
 export type LintRuleName = keyof RuleOptionsByRule
 
+/** Code of a diagnostic: a rule, or the summary of diagnostics left out by `maxDiagnostics`. */
+export type LintDiagnosticCode = LintRuleName | 'diagnostic-limit'
+
 /** One rule entry: a severity, `'enable'`, `'disable'` or an object with options. */
 export type RuleEntry<R extends LintRuleName> =
   | RuleSeverity
@@ -284,8 +287,8 @@ export interface ContextLine {
 
 /** A diagnostic message with location and context. */
 export interface Diagnostic {
-  /** Diagnostic code (e.g., "duplicate-key"). */
-  code: string
+  /** Rule that produced the diagnostic, or `diagnostic-limit` for the omission summary. */
+  code: LintDiagnosticCode
   /** Severity level. */
   severity: Severity
   /** Primary error message. */
@@ -497,7 +500,8 @@ export interface LintConfig {
    * Each key is a rule code; the value is a severity string (case-insensitive),
    * or an object with `enabled`, `severity` and the rule's own options
    * (kebab-case keys, as in the `fy lint --config` file). Unknown rules, unknown
-   * options, wrong types and `null` (except `line-length.max`) are errors.
+   * options, wrong types and `null` as an option value (except `line-length.max`) are
+   * errors; a `null` rule entry keeps the rule's defaults.
    * `disabledRules` is applied last and wins over `enabled: true`. The value is read
    * under depth and size limits, so deeply nested or cyclic input is an `InvalidArg` error.
    */
@@ -858,6 +862,8 @@ export declare function safeDumpAll(documents: Array<unknown>, options?: DumpOpt
  *
  * The parsed YAML document as JavaScript objects (Object, Array, string, number, boolean, null).
  * A `!!set` loads as an object whose members are keys with `null` values, like js-yaml.
+ * Every alias is the very object of its anchor, and a recursive alias (`&a [*a]`) builds a
+ * cycle, which `JSON.stringify` rejects.
  *
  * # Errors
  *

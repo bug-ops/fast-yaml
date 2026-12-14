@@ -104,6 +104,11 @@ describe('published declarations', () => {
     expect(typeCheck([file])).toBe('');
   });
 
+  it('cover the diagnostic-limit summary code', () => {
+    const found = lint('a: yes\nb: yes\nc: yes\n', { maxDiagnostics: 1 });
+    expect(found.map((d) => d.code)).toContain('diagnostic-limit');
+  });
+
   it('declare no test-only exports', () => {
     expect(read('index.d.ts')).not.toMatch(/testPanic/);
     expect(read('index.js')).not.toMatch(/testPanic/);
@@ -128,7 +133,63 @@ describe('published declarations', () => {
   });
 });
 
+describe('option value domains', () => {
+  /** `[rule, option, declared string literals]` of every option in `RuleOptionsByRule`. */
+  function declaredOptions(): [string, string, string[]][] {
+    const source = read('lint-rules.d.ts');
+    const block = (start: string): string => {
+      const rest = source.slice(source.indexOf(start));
+      return rest.slice(0, rest.indexOf('\n}'));
+    };
+    const flow = block('interface FlowRuleOptions');
+    const table = block('interface RuleOptionsByRule');
+    const bodies = [
+      ['braces', flow],
+      ['brackets', flow],
+      ...[...table.matchAll(/^ {2}'?([a-z-]+)'?: \{([\s\S]*?)\}$/gm)].map((m) => [m[1], m[2]]),
+    ];
+    return bodies.flatMap(([rule, body]) =>
+      [...body.matchAll(/'?([a-z-]+)'?\?: ([^\n;}]+)/g)].map((m): [string, string, string[]] => [
+        rule,
+        m[1],
+        [...m[2].matchAll(/'([a-z-]+)'/g)].map((literal) => literal[1]).toSorted(),
+      ])
+    );
+  }
+
+  /** The string values the runtime lists when it rejects one, quoted either way. */
+  function listedValues(rule: string, option: string): string[] {
+    try {
+      lint('a: 1\n', { rules: { [rule]: { [option]: 'no-such-value' } } });
+    } catch (error) {
+      const message = (error as Error).message;
+      const expected = message.slice(message.indexOf('expected'));
+      return [...expected.matchAll(/[`']([a-z-]+)[`']/g)].map((m) => m[1]).toSorted();
+    }
+    return [];
+  }
+
+  it('declares exactly the string values the runtime lists', () => {
+    const options = declaredOptions();
+    expect(options.map(([, option]) => option)).toContain('forbid');
+    const declared = options.map(([rule, option, values]) => [`${rule}.${option}`, values]);
+    const listed = options.map(([rule, option]) => [
+      `${rule}.${option}`,
+      listedValues(rule, option),
+    ]);
+    expect(listed).toEqual(declared);
+  });
+});
+
 describe('loader', () => {
+  it('names every shipped binary as supported', () => {
+    const shipped = (JSON.parse(read('package.json')) as { files: string[] }).files
+      .flatMap((file) => /^fastyaml-rs\.(.+)\.node$/.exec(file)?.[1] ?? [])
+      .toSorted();
+    const listed = read('main.js').match(/const supported = \[([\s\S]*?)\];/)?.[1] ?? '';
+    expect([...listed.matchAll(/'([^']+)'/g)].map((m) => m[1]).toSorted()).toEqual(shipped);
+  });
+
   it('resolves native bindings from local files only', () => {
     const specifiers = [...read('index.js').matchAll(/require\('(fastyaml-rs[^']*)'\)/g)];
     expect(specifiers).toEqual([]);

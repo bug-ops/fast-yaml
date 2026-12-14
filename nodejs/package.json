@@ -2,7 +2,7 @@
   "name": "fastyaml-rs",
   "version": "0.8.0",
   "description": "Fast YAML 1.2.2 parser, linter, and parallel processor for Node.js",
-  "main": "index.js",
+  "main": "main.js",
   "types": "index.d.ts",
   "repository": {
     "type": "git",
@@ -23,7 +23,17 @@
     "node": ">=22"
   },
   "packageManager": "pnpm@10.33.0",
+  "os": [
+    "linux",
+    "darwin",
+    "win32"
+  ],
+  "cpu": [
+    "x64",
+    "arm64"
+  ],
   "files": [
+    "main.js",
     "index.js",
     "index.d.ts",
     "fastyaml-rs.linux-x64-gnu.node",

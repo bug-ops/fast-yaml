@@ -2,7 +2,6 @@
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
-use std::marker::PhantomData;
 
 use fast_yaml_core::{
     BigInt, DumpBudget, DumpDocument, DumpError, Failure, Float, HostShape, HostTracker,
@@ -20,7 +19,7 @@ type Walk<T> = Result<T, Failure<PyErr>>;
 
 /// Converts one Python object, charging `budget`.
 pub fn convert_document(obj: &Bound<'_, PyAny>, budget: &mut DumpBudget) -> PyResult<DumpDocument> {
-    walk_host(&mut PyHost(PhantomData), obj.clone(), budget)
+    walk_host(&mut PyHost::default(), obj.clone(), budget)
 }
 
 /// Converts a stream of documents, charging each one before it is converted, so an endless
@@ -34,6 +33,8 @@ pub fn convert_documents(
 ) -> PyResult<Vec<DumpDocument>> {
     let mut budget = DumpBudget::default();
     let mut converted = Vec::new();
+    // One host for the stream: an iterator shared by two documents is refused too.
+    let mut host = PyHost::default();
     for item in documents.try_iter()? {
         if let Some(max) = max_documents.filter(|max| converted.len() >= max.get()) {
             return Err(dump_error(DumpError::Limit(LimitKind::Documents(max))));
@@ -41,7 +42,7 @@ pub fn convert_documents(
         budget
             .charge_nodes(usize::from(!converted.is_empty()))
             .map_err(|kind| dump_error(DumpError::Limit(kind)))?;
-        converted.push(convert_document(&item?, &mut budget)?);
+        converted.push(walk_host(&mut host, item?, &mut budget)?);
     }
     Ok(converted)
 }
@@ -50,7 +51,72 @@ fn dump_error(error: DumpError) -> PyErr {
     PyValueError::new_err(error.to_string())
 }
 
-struct PyHost<'py>(PhantomData<&'py ()>);
+#[derive(Default)]
+struct PyHost<'py> {
+    /// The iterators read so far by address, held so an address cannot be reused.
+    read: HashMap<usize, Bound<'py, PyIterator>>,
+}
+
+impl<'py> PyHost<'py> {
+    /// [`claim`](Self::claim), skipped for the built-ins whose every iterator is a fresh one, so
+    /// none of theirs is kept.
+    fn claim_unless_re_iterable(
+        &mut self,
+        object: &Bound<'py, PyAny>,
+        iterator: &Bound<'py, PyIterator>,
+    ) -> Walk<()> {
+        if object.is_exact_instance_of::<PyTuple>()
+            || object.is_exact_instance_of::<PySet>()
+            || object.is_exact_instance_of::<PyFrozenSet>()
+        {
+            return Ok(());
+        }
+        self.claim(iterator)
+    }
+
+    /// Marks `iterator` as read, refusing one that was read before: it would yield nothing.
+    fn claim(&mut self, iterator: &Bound<'py, PyIterator>) -> Walk<()> {
+        match self.read.entry(iterator.as_ptr().addr()) {
+            Entry::Occupied(_) => Err(DumpError::ConsumedIterator.into()),
+            Entry::Vacant(slot) => {
+                slot.insert(iterator.clone());
+                Ok(())
+            }
+        }
+    }
+
+    /// Flattens an `items()` iterable of `(key, value)` pairs into `[k, v, k, v, ...]`.
+    fn pairs(
+        &mut self,
+        items: &Bound<'py, PyAny>,
+        budget: &mut DumpBudget,
+    ) -> Walk<Vec<Bound<'py, PyAny>>> {
+        let iter = items.try_iter().map_err(Failure::Host)?;
+        self.claim(&iter)?;
+        let mut children = Vec::new();
+        let mut held = *budget;
+        for item in iter {
+            // Each member costs a key node and a value node.
+            budget.charge_nodes(2)?;
+            let pair = item
+                .map_err(Failure::Host)?
+                .cast_into::<PyTuple>()
+                .ok()
+                .filter(|pair| pair.len() == 2)
+                .ok_or_else(|| {
+                    Failure::Host(PyTypeError::new_err(
+                        "items() must yield (key, value) pairs",
+                    ))
+                })?;
+            for part in [0, 1] {
+                let part = pair.get_item(part).map_err(Failure::Host)?;
+                hold(&part, &mut held)?;
+                children.push(part);
+            }
+        }
+        Ok(children)
+    }
+}
 
 /// A container object and how its children are read.
 struct PyContainer<'py> {
@@ -150,11 +216,18 @@ impl<'py> HostWalker for PyHost<'py> {
             }),
             Source::Mapping(mapping) => {
                 let items = mapping.items().map_err(Failure::Host)?;
-                pairs(items.as_any(), budget)
+                self.pairs(items.as_any(), budget)
             }
-            Source::Set => collect_charged(object.try_iter().map_err(Failure::Host)?, budget),
-            Source::Iterable(iter) => collect_charged(iter, budget),
-            Source::Items(items) => pairs(&items, budget),
+            Source::Set => {
+                let iter = object.try_iter().map_err(Failure::Host)?;
+                self.claim_unless_re_iterable(&object, &iter)?;
+                collect_charged(iter, budget)
+            }
+            Source::Iterable(iter) => {
+                self.claim_unless_re_iterable(&object, &iter)?;
+                collect_charged(iter, budget)
+            }
+            Source::Items(items) => self.pairs(&items, budget),
         }
     }
 
@@ -240,6 +313,16 @@ fn scalar(obj: &Bound<'_, PyAny>) -> PyResult<Option<Value>> {
     Ok(Some(scalar))
 }
 
+/// Charges the text of a string about to be held to `held`, a copy of the budget: strings are
+/// charged when visited, which for an endless iterator of large ones is never.
+fn hold(item: &Bound<'_, PyAny>, held: &mut DumpBudget) -> Walk<()> {
+    if let Ok(text) = item.cast::<PyString>() {
+        // A string has at least one byte of UTF-8 per code point.
+        held.charge(text.len().map_err(Failure::Host)?)?;
+    }
+    Ok(())
+}
+
 /// Collects `items`, charging one node before each element is stored, so an unbounded iterable
 /// fails at the node budget instead of exhausting memory.
 fn collect_charged<'py>(
@@ -247,33 +330,14 @@ fn collect_charged<'py>(
     budget: &mut DumpBudget,
 ) -> Walk<Vec<Bound<'py, PyAny>>> {
     let mut collected = Vec::new();
+    let mut held = *budget;
     for item in items {
         budget.charge_nodes(1)?;
-        collected.push(item.map_err(Failure::Host)?);
+        let item = item.map_err(Failure::Host)?;
+        hold(&item, &mut held)?;
+        collected.push(item);
     }
     Ok(collected)
-}
-
-/// Flattens an `items()` iterable of `(key, value)` pairs into `[k, v, k, v, ...]`.
-fn pairs<'py>(items: &Bound<'py, PyAny>, budget: &mut DumpBudget) -> Walk<Vec<Bound<'py, PyAny>>> {
-    let mut children = Vec::new();
-    for item in items.try_iter().map_err(Failure::Host)? {
-        // Each member costs a key node and a value node.
-        budget.charge_nodes(2)?;
-        let pair = item
-            .map_err(Failure::Host)?
-            .cast_into::<PyTuple>()
-            .ok()
-            .filter(|pair| pair.len() == 2)
-            .ok_or_else(|| {
-                Failure::Host(PyTypeError::new_err(
-                    "items() must yield (key, value) pairs",
-                ))
-            })?;
-        children.push(pair.get_item(0).map_err(Failure::Host)?);
-        children.push(pair.get_item(1).map_err(Failure::Host)?);
-    }
-    Ok(children)
 }
 
 fn unserializable(obj: &Bound<'_, PyAny>) -> PyResult<PyErr> {

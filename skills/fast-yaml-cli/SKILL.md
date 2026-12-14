@@ -130,7 +130,7 @@ fy convert json config.yaml
 
 ### format
 
-Format YAML with consistent style (fixed indentation; keys keep their order). Comments are NOT preserved by the formatter — use `--strip-comments` to suppress the error if comments are present.
+Format YAML with consistent style (fixed indentation; keys keep their order). Comments are kept and runs of blank lines collapse to one; `--strip-comments` drops comments.
 
 ```bash
 fy format [OPTIONS] [PATHS]...
@@ -154,7 +154,8 @@ fy format [OPTIONS] [PATHS]...
 | `--exclude PATTERN` | — | — | Exclude files matching glob, case-insensitive (can repeat) |
 | `--no-recursive` | — | — | Don't recurse into subdirectories (batch mode only) |
 | `-n, --dry-run` | — | — | Never write; print a summary of what would change (single file, stdin and batch); exit 5 if any file would change |
-| `--strip-comments` | — | — | Suppress error if comments are detected (comments are stripped) |
+| `--strip-comments` | — | — | Drop comments (they are kept by default) |
+| `--markdown` | — | — | Format the YAML blocks of Markdown files (see `lint`) |
 | `-o, --output FILE` | — | stdout | Write the formatted YAML to FILE (single input or stdin); conflicts with `-n` and `-i` |
 | `-i, --in-place` | — | — | Rewrite the input file(s) (requires a file argument) |
 
@@ -175,7 +176,7 @@ fy format [OPTIONS] [PATHS]...
 - Verbose mode (`-v`) shows processing details
 
 **Gotchas:**
-- **Comment handling:** if YAML contains comments, `fy format` exits with error (exit 1) unless `--strip-comments` is passed. Comments are not preserved by the formatter.
+- **Comment handling:** a comment with no place in the output (for example inside a collection used as a mapping key) fails the file with exit 1; nothing is written.
 - **Merge keys:** `<<` is validated while formatting; an invalid merge is an error with its position
 
 **Examples:**
@@ -274,7 +275,9 @@ fy lint [OPTIONS] [PATHS]...
 | `-j, --jobs N` | — | `0` | Parallel workers: 0 = auto, 1-128 |
 | `--max-depth`, `--max-alias-bytes`, `--max-documents` | — | see `parse` | Parse limits; also `--max-input-bytes` and `--max-scan-ahead` (the flags override the same-named config keys) |
 
-`lint` has `-o` but no `-i` (there is no auto-fix); `fy lint -i` is a usage error.
+`lint --fix` rewrites layout problems in place and `lint --diff` previews them; `fy lint -i` is a usage error.
+
+With `--markdown`, `lint` and `format` process the YAML front matter and `yaml`/`yml` fences of `.md`/`.markdown` files (stdin is read as Markdown) and leave the rest alone. It cannot be combined with `--fix` or `--diff`; `document-start`, `document-end` and `schema` do not run on blocks.
 
 **Config File Discovery:**
 
@@ -283,7 +286,7 @@ Without `--config` or `--no-config`, `fy lint` looks for `.fast-yaml.yaml` (then
 **Config File Format (yamllint-compatible):**
 
 ```yaml
-extends: default            # default | relaxed | path to another config (max 8 files deep)
+extends: default            # default | relaxed | kubernetes | github-actions | compose | gitlab-ci | path (max 8 files deep)
 rules:
   line-length: {max: 120}   # rule with options
   document-start: disable   # enable | disable | error | warning | info | hint

@@ -122,17 +122,18 @@ impl<'py> NumericKeys<'py> {
     }
 }
 
-/// Builds a Python `set` from `members`, or reports the index and collision of the first member
+/// Adds `members` to the empty `set`, or reports the index and collision of the first member
 /// that equals an earlier member of another numeric kind.
-pub(crate) fn build_set<'py>(
-    py: Python<'py>,
+pub(crate) fn fill_set<'py>(
+    set: &Bound<'py, PySet>,
     members: &[Bound<'py, PyAny>],
-) -> PyResult<Result<Bound<'py, PySet>, (usize, KeyError)>> {
-    let mut numeric = NumericKeys::new(py);
+) -> PyResult<Result<(), (usize, KeyError)>> {
+    let mut numeric = NumericKeys::new(set.py());
     for (index, member) in members.iter().enumerate() {
         if let Some(error) = numeric.record(member)? {
             return Ok(Err((index, error)));
         }
+        set.add(member)?;
     }
-    Ok(Ok(PySet::new(py, members)?))
+    Ok(Ok(()))
 }

@@ -128,14 +128,19 @@ impl ValueSeed<'_> {
             depth: self.depth + 1,
         }
     }
+
+    /// Charges the value this seed builds.
+    fn charge<E: serde::de::Error>(&mut self) -> Result<(), E> {
+        let indent = 2 * self.depth.saturating_sub(1);
+        self.nodes.charge(indent)
+    }
 }
 
 impl<'de> DeserializeSeed<'de> for ValueSeed<'_> {
     type Value = Value;
 
     fn deserialize<D: Deserializer<'de>>(mut self, deserializer: D) -> Result<Value, D::Error> {
-        let indent = 2 * self.depth.saturating_sub(1);
-        self.nodes.charge(indent)?;
+        self.charge()?;
         deserializer.deserialize_any(self)
     }
 }
@@ -188,8 +193,14 @@ impl<'de> Visitor<'de> for ValueSeed<'_> {
         let mut entries = Mapping::new();
         let mut key = map.next_key::<String>()?;
         if key.as_deref() == Some(NUMBER_TOKEN) {
-            let raw: String = map.next_value()?;
-            return number_to_value(&raw).map_err(A::Error::custom);
+            match map.next_value_seed(TokenValueSeed(self.child()))? {
+                TokenValue::Number(raw) => return number_to_value(&raw).map_err(A::Error::custom),
+                TokenValue::User(value) => {
+                    self.nodes.charge(0)?;
+                    entries.insert(Value::String(NUMBER_TOKEN.to_owned()), value);
+                    key = map.next_key()?;
+                }
+            }
         }
         while let Some(name) = key {
             self.nodes.charge(0)?;
@@ -198,6 +209,77 @@ impl<'de> Visitor<'de> for ValueSeed<'_> {
             key = map.next_key()?;
         }
         Ok(Value::Mapping(entries))
+    }
+}
+
+/// What follows a first key equal to [`NUMBER_TOKEN`].
+enum TokenValue {
+    /// The spelling of a number that `serde_json` hands over as such a map.
+    Number(String),
+    /// The value of a key the document itself holds.
+    User(Value),
+}
+
+/// Tells the two apart by how the value arrives: only `serde_json`'s number channel passes an
+/// owned `String`; text of the input comes borrowed or as `&str`.
+struct TokenValueSeed<'a>(ValueSeed<'a>);
+
+impl<'de> DeserializeSeed<'de> for TokenValueSeed<'_> {
+    type Value = TokenValue;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<TokenValue, D::Error> {
+        deserializer.deserialize_any(self)
+    }
+}
+
+impl TokenValueSeed<'_> {
+    /// Charges the value only once it is known to be one of the document.
+    fn user<E: serde::de::Error>(mut self, value: Value) -> Result<TokenValue, E> {
+        self.0.charge()?;
+        Ok(TokenValue::User(value))
+    }
+}
+
+impl<'de> Visitor<'de> for TokenValueSeed<'_> {
+    type Value = TokenValue;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("a JSON value")
+    }
+
+    fn visit_string<E>(self, value: String) -> Result<TokenValue, E> {
+        Ok(TokenValue::Number(value))
+    }
+
+    fn visit_unit<E: serde::de::Error>(self) -> Result<TokenValue, E> {
+        self.user(Value::Null)
+    }
+
+    fn visit_bool<E: serde::de::Error>(self, value: bool) -> Result<TokenValue, E> {
+        self.user(Value::Bool(value))
+    }
+
+    fn visit_i64<E: serde::de::Error>(self, value: i64) -> Result<TokenValue, E> {
+        self.user(Value::Int(value))
+    }
+
+    fn visit_u64<E: serde::de::Error>(mut self, value: u64) -> Result<TokenValue, E> {
+        self.0.charge()?;
+        self.0.visit_u64(value).map(TokenValue::User)
+    }
+
+    fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<TokenValue, E> {
+        self.user(Value::String(value.to_owned()))
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(mut self, seq: A) -> Result<TokenValue, A::Error> {
+        self.0.charge()?;
+        self.0.visit_seq(seq).map(TokenValue::User)
+    }
+
+    fn visit_map<A: MapAccess<'de>>(mut self, map: A) -> Result<TokenValue, A::Error> {
+        self.0.charge()?;
+        self.0.visit_map(map).map(TokenValue::User)
     }
 }
 

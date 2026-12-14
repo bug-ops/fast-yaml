@@ -24,9 +24,11 @@ if TYPE_CHECKING:
 # Re-export from the submodule
 ParallelConfig = _parallel_module.ParallelConfig
 _parse_parallel = _parallel_module.parse_parallel
+dump_parallel = _parallel_module.dump_parallel
 
 __all__ = [
     "ParallelConfig",
+    "dump_parallel",
     "parse_parallel",
 ]
 
@@ -46,7 +48,8 @@ def parse_parallel(
         config: Optional parallel processing configuration
 
     Returns:
-        List of parsed YAML documents
+        List of parsed YAML documents, like ``safe_load_all``: every alias is the very object
+        of its anchor, so a recursive alias builds a cycle
 
     Raises:
         ValueError: If parsing fails, limits are exceeded, or a document holds a decimal

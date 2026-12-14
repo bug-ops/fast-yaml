@@ -14,6 +14,7 @@ mod json;
 mod sarif;
 
 use std::io;
+use std::string::FromUtf8Error;
 
 /// Size of the buffer a formatter puts between its many small writes and the caller's writer.
 const WRITE_BUFFER: usize = 64 * 1024;
@@ -54,6 +55,6 @@ pub trait Formatter {
         let mut buffer = Vec::new();
         // A `Vec` never fails to take bytes and formatters write only UTF-8 text
         let _ = self.write(&mut buffer, findings);
-        String::from_utf8(buffer).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into())
+        String::from_utf8(buffer).unwrap_or_else(FromUtf8Error::into_utf8_lossy)
     }
 }

@@ -147,7 +147,8 @@ impl super::SourceRule for KeyOrderingRule {
                     let Some(prev) = accepted.get(at) else {
                         continue;
                     };
-                    let line = source_context.span_of_bytes(prev.range).start.line();
+                    let line =
+                        context.file_line(source_context.span_of_bytes(prev.range).start.line());
                     sink.push(Finding::new(
                         format!(
                             "key '{key}' should be ordered before '{}' (line {line})",

@@ -1,5 +1,6 @@
 //! Detection of mapping keys that YAML keeps distinct but a host format would merge.
 
+use std::borrow::Borrow;
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::fmt;
@@ -170,10 +171,10 @@ impl KeyGuard {
     /// # Errors
     ///
     /// Returns the collision when `key` equals an earlier key of another type in the domain.
-    pub fn check<'a>(
+    pub fn check<V: Borrow<Value>>(
         &mut self,
         key: &Value,
-        prior: impl Iterator<Item = &'a Value>,
+        prior: impl Iterator<Item = V>,
     ) -> Result<(), KeyError> {
         let grouped = match self.domain {
             KeyDomain::Yaml => return Ok(()),
@@ -181,8 +182,11 @@ impl KeyGuard {
                 if self.seen.is_none() && matches!(key, Value::String(_)) {
                     return Ok(());
                 }
-                self.seen
-                    .get_or_insert_with(|| prior.filter_map(string_group).collect());
+                self.seen.get_or_insert_with(|| {
+                    prior
+                        .filter_map(|seen| string_group(seen.borrow()))
+                        .collect()
+                });
                 string_group(key)
             }
             KeyDomain::Python => {
@@ -195,7 +199,11 @@ impl KeyGuard {
                     if single_type {
                         return Ok(());
                     }
-                    self.seen = Some(prior.filter_map(python_group).collect());
+                    self.seen = Some(
+                        prior
+                            .filter_map(|seen| python_group(seen.borrow()))
+                            .collect(),
+                    );
                 }
                 python_group(key)
             }

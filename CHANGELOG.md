@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Breaking Changes
 
+- Node.js: `parseParallel` of a whitespace-only stream returns `[]` instead of `[null]` (#830)
+- Python/Node.js: `parse_parallel`/`parseParallel` errors no longer start with `failed to parse YAML: ` (#830)
+- Python/Node.js: dumping one one-shot iterator twice raises instead of writing an empty sequence, with a new `DumpError::ConsumedIterator` variant in core (#834)
+- Node.js: `safeLoad*` and `parseParallel*` share one object between an anchor and its aliases; the alias copy limit is replaced by the size limits (#830)
+- Python: `parse_parallel` shares aliased objects like `safe_load_all` (#830)
+- Python/Node.js: recursive aliases load as cyclic structures, so `JSON.stringify` of a result can throw (#830)
+- Node.js: npm refuses to install the package on unsupported platforms (#800)
+- Node.js: `Diagnostic.code` is typed as a union of rule codes (#827)
+- CLI/Linter: a preset name in `extends` wins over a file of the same name (#770)
+- Linter: schema validation from a discovered config is refused above 50,000,000 applications per file (#832)
+- Node.js: `safeDump` throws for `WeakMap`, `WeakSet` and `Promise` values (#824)
+- Node.js: `safeDump` writes any iterable (`arguments`, `URLSearchParams`, objects with `Symbol.iterator`) as a sequence and drops their own properties (#834)
+- Linter: an invalid file needing over 2,000,000 applications of a discovered schema gets one refusal instead of its errors (#832)
+- Linter: an invalid file whose errors under a discovered schema would retain over 1 GiB gets one refusal instead (#832)
 - CLI/Parallel/Bindings: formatting keeps comments and collapses blank-line runs to one by default; the `reject` comment policy is removed (#764) (#768) (#837)
 - CLI: `fy format` reads the `format:` section of `.fast-yaml.yaml`, so a broken discovered config fails it (#768) (#837)
 - Linter/Bindings: at most 10000 diagnostics are reported by default, and input over the lint budget is rejected (#804) (#805) (#837)
@@ -33,6 +47,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- CLI: `fy lint --markdown` and `fy format --markdown` handle YAML front matter and fenced blocks in Markdown (#769)
+- Linter: `kubernetes`, `github-actions`, `compose` and `gitlab-ci` presets (#770)
+- Linter: `LintSource::starting_at_line` for YAML embedded in a larger file (#769)
+- Parallel: `Error::Markdown` variant (#769)
+- Core: `host_load`, `EventTape`, `TapeReader`, `parse_parallel_tapes`, `plan_parallel_load`/`ParallelPlan` and `KeyGuard` for loading host objects with shared and recursive aliases (#830)
+- Python: `fast_yaml.parallel.dump_parallel` and `fast_yaml.lint.JsonFormatter` are exported (#833)
 - CLI: `fy lint --fix` and `--diff` for mechanical rules (#765) (#837)
 - CLI: `fy lint --schema` and the `schema` rule validate documents against local JSON Schemas (#766) (#837)
 - CLI: `fy lsp` language server (#767) (#837)
@@ -47,6 +67,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Node.js: tooling configs match the pinned Biome and Vite versions (#801)
 - CI: test Node.js 26 and Python 3.11 (#789) (#837)
 - Core/Bindings: both bindings share one dump walker (#792) (#837)
 - Workspace: `#[allow]` is replaced by `#[expect]` and `clippy::allow_attributes` is enforced (#783) (#829)
@@ -64,6 +85,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Node.js: `safeLoadAll` returns a document made only of a non-breaking or ideographic space instead of `[]` (#830)
+- Python/Node.js: cyclic data dumped with anchors loads back (#830)
+- Node.js: `safeDump` writes generators and iterators as sequences and boxed primitives as their values (#834) (#824)
+- Node.js: the load error on an unsupported platform names the platform and the supported targets (#800)
+- Node.js: lint declarations are checked for drift in option values, and the `null` rule entry is documented correctly (#827) (#797)
+- Core: `fy format` keeps a comment above an entry with an empty explicit key (#835)
+- CLI: `fy convert yaml` reads a `$serde_json::private::Number` key as an ordinary key (#823)
 - Parallel: a block scalar followed by `---` after a lone CR is handled like sequential parsing (#821) (#837)
 - Linter: `octal-values` checks parsed plain scalars, ignoring block and quoted text and covering flow and explicit keys (#775) (#829)
 - CLI: `fy parse` fails when its report cannot be written (#784), and `--stats` covers all documents (#759) and complex keys (#760) (#829)
@@ -80,6 +108,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- CI: release builds use the committed lockfile (`--locked`) (#828)
+- CI: coverage is uploaded to Codecov through OIDC instead of a repository token (#825)
 - Linter: lint memory use is bounded for large and diagnostic-heavy input (#804) (#805) (#837)
 - CLI: a discovered config can only lower input limits (#806) (#829)
 - Node.js: the loader resolves only bundled native binaries (#802), and the package publishes only release binaries, with local publishes rejecting test builds (#814) (#829)

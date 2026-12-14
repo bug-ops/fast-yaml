@@ -191,17 +191,21 @@ fn run_format(ctx: Context, args: FormatArgs) -> Result<ExitCode> {
         .with_max_scan_ahead(ctx.max_scan_ahead);
     #[cfg(feature = "linter")]
     let format_config = format_config.with_config_source(args.config.source());
+    let markdown = args.markdown.files();
 
     match Target::resolve(args.paths, args.stdin_files, &args.batch)? {
         Target::Stdin => {
             let mode = stdin_write_mode(intent)?;
             FormatCommand::new(common, format_config, comments)
+                .with_markdown(markdown)
                 .run(&InputSource::from_stdin(ctx.max_input)?, &mode)
         }
         Target::File(path) => {
             let input = InputSource::from_file(&path, ctx.max_input)?;
             let mode = WriteMode::new(intent, &input.origin)?;
-            FormatCommand::new(common, format_config, comments).run(&input, &mode)
+            FormatCommand::new(common, format_config, comments)
+                .with_markdown(markdown)
+                .run(&input, &mode)
         }
         Target::Batch(target) => {
             let write = match intent {
@@ -215,7 +219,7 @@ fn run_format(ctx: Context, args: FormatArgs) -> Result<ExitCode> {
             commands::format_batch::execute_batch(
                 &common,
                 &format_config,
-                &target,
+                &target.with_markdown(markdown),
                 write,
                 comments,
                 ctx.max_input,
@@ -275,6 +279,7 @@ fn run_lint(ctx: Context, flags: LintFlags) -> Result<ExitCode> {
         output,
     };
     let common = ctx.common;
+    let markdown = flags.markdown.files();
 
     if flags.fix && matches!(target, Target::Stdin) {
         cli::Cli::command()
@@ -289,7 +294,8 @@ fn run_lint(ctx: Context, flags: LintFlags) -> Result<ExitCode> {
         Target::File(path) => io::input::InputOrigin::unidentified(path.clone()),
         Target::Stdin | Target::Batch(_) => io::input::InputOrigin::Stdin,
     };
-    let cmd = commands::lint::LintCommand::build(common.clone(), args, &origin)?;
+    let cmd =
+        commands::lint::LintCommand::build(common.clone(), args, &origin)?.with_markdown(markdown);
     let mut target = target;
     if let Target::Batch(batch) = &mut target {
         // The list is needed to find its symlinks and again to report, and stdin gives it once
@@ -298,6 +304,7 @@ fn run_lint(ctx: Context, flags: LintFlags) -> Result<ExitCode> {
             batch.source = discovery::BatchSource::Listed(list.as_str().to_owned());
         }
         batch.discovery.file_filter = cmd.file_filter.clone();
+        batch.discovery.markdown = markdown;
         if batch.discovery.include == discovery::IncludePatterns::Default {
             batch.discovery.include = discovery::IncludePatterns::DefaultWithYamllint;
         }
@@ -325,6 +332,7 @@ fn run_lint(ctx: Context, flags: LintFlags) -> Result<ExitCode> {
             &common,
             &batch,
             &cmd.lint_config,
+            markdown,
             format,
             cmd.scan_ahead,
             &cmd.output,

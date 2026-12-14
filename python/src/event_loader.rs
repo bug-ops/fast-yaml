@@ -1,30 +1,29 @@
 //! Event-based YAML-to-Python loader.
 //!
-//! Consumes `fast_yaml_core::events` directly instead of `saphyr`'s `YamlLoader`,
-//! which silently drops core-schema collection tags (`!!set`, `!!omap`, …).
-//! This loader preserves the `!!set` tag and converts the mapping to a Python `set`.
+//! The Python host of [`fast_yaml_core::host_load`], which owns the structural loading rules.
+//! It consumes events directly instead of `saphyr`'s `YamlLoader`, which silently drops
+//! core-schema collection tags (`!!set`, `!!omap`, …).
 
-use std::collections::HashMap;
-
-use fast_yaml_core::events::{AnchorId, Event, EventItem, EventStream};
-use fast_yaml_core::merge::{MergeError, MergeSource, MergeTarget, NodeRole, merge_into};
-use fast_yaml_core::scalar::core_tag_suffix;
+use fast_yaml_core::events::{EventStream, EventTape, ScalarStyle, Tag, TapeReader};
+use fast_yaml_core::host_load::{ContainerKind, HostBuilder, Merge, Pair, load_documents};
+use fast_yaml_core::merge::{MergeError, MergeSource, MergeTarget, merge_into};
 use fast_yaml_core::{
-    DocumentIndex, KeyError, NormalizedInput, ParseError, ParseLimits, SourcePosition, SyntaxError,
+    DocumentIndex, KeyError, NormalizedInput, ParseError, ParseLimits, SourcePosition,
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyFloat, PyList, PySet};
 
-use crate::conversion::COMPLEX_KEY_MESSAGE;
-use crate::numeric_keys::{NumericKeys, build_set};
+use crate::numeric_keys::{NumericKeys, fill_set};
 use crate::repr_to_python;
+
+const COMPLEX_KEY_MESSAGE: &str =
+    "YAML complex keys (sequences or mappings as keys) are not supported as Python dict keys";
 
 /// Parse all YAML documents from `input` into Python objects.
 ///
-/// Injects one implicit null document when the stream is non-empty but contains
-/// no explicit documents (comment-only, whitespace-only, bare `---`/`...`),
-/// matching YAML 1.2 §9.2 and `PyYAML` parity.
+/// Every alias refers to the object of its anchor, so a recursive alias builds a cycle. A stream
+/// that is non-empty but holds no document is one `None`, matching YAML 1.2 §9.2 and `PyYAML`.
 ///
 /// # Errors
 ///
@@ -33,276 +32,144 @@ use crate::repr_to_python;
 /// (`1`, `true` and `1.0`).
 pub fn load_all(py: Python<'_>, input: &str, limits: ParseLimits) -> PyResult<Vec<Py<PyAny>>> {
     let normalized = NormalizedInput::new(input).map_err(|e| limit_err(&e))?;
-    let mut loader = EventLoader {
-        stream: EventStream::new(&normalized, limits).sharing_anchors(),
-        anchors: HashMap::new(),
-        nan: None,
-        last: SourcePosition::START,
-    };
-    let docs = loader.load_stream(py)?;
-    // Replicate fast-yaml-core: inject implicit null for non-empty, zero-doc streams
-    if docs.is_empty() && !input.is_empty() {
-        Ok(vec![py.None()])
-    } else {
-        Ok(docs)
+    let mut stream = EventStream::new(&normalized, limits).linking_recursive_aliases();
+    load_documents(&mut PyBuilder::new(py), &mut stream).map_err(|e| e.0)
+}
+
+/// Builds the documents of the tapes of one stream, like [`load_all`] on its text.
+///
+/// # Errors
+///
+/// Returns the first error in document order, as [`load_all`] would.
+pub fn load_tapes(py: Python<'_>, tapes: Vec<EventTape>) -> PyResult<Vec<Py<PyAny>>> {
+    load_documents(&mut PyBuilder::new(py), &mut TapeReader::new(tapes)).map_err(|e| e.0)
+}
+
+/// A Python exception as the builder's error.
+struct LoadError(PyErr);
+
+impl From<ParseError> for LoadError {
+    fn from(error: ParseError) -> Self {
+        Self(limit_err(&error))
     }
 }
 
-/// The position of a key that `merge_into` reported on; it only reports keys it was given.
-fn known(at: Option<SourcePosition>) -> SourcePosition {
-    at.unwrap_or_else(|| unreachable!("a merge failure names a key that has a position"))
+impl From<PyErr> for LoadError {
+    fn from(error: PyErr) -> Self {
+        Self(error)
+    }
 }
 
-struct EventLoader<'input> {
-    /// Events with depth, alias and merge value checks already applied.
-    stream: EventStream<'input>,
-    /// Anchor id → Python object, used to resolve YAML aliases.
-    anchors: HashMap<AnchorId, Py<PyAny>>,
+struct PyBuilder<'py> {
+    py: Python<'py>,
     /// The one NaN object of this load: `nan != nan`, so dict lookups only collapse NaN keys by identity.
     nan: Option<Py<PyAny>>,
-    /// SourcePosition of the latest event; stands in for the end of the stream, which has no span.
-    last: SourcePosition,
 }
 
-impl<'input> EventLoader<'input> {
-    /// Advance the parser and return the next meaningful event with its source position and role.
-    fn next(&mut self) -> PyResult<EventItem<'input>> {
-        match self.stream.next() {
-            Some(Ok(item)) => {
-                self.last = item.at;
-                Ok(item)
-            }
-            Some(Err(error)) => Err(limit_err(&error)),
-            None => Ok(EventItem {
-                event: Event::StreamEnd,
-                at: self.last,
-                end: self.last,
-                role: None,
-            }),
-        }
-    }
-
-    fn load_stream(&mut self, py: Python<'_>) -> PyResult<Vec<Py<PyAny>>> {
-        // Consume StreamStart
-        self.next()?;
-
-        let mut docs = Vec::new();
-        loop {
-            match self.next()?.event {
-                Event::StreamEnd => break,
-                Event::DocumentStart { .. } => docs.push(self.load_document(py)?),
-                _ => {} // ignore stray events, including DocumentEnd
-            }
-        }
-        Ok(docs)
-    }
-
-    /// Build one document's root value from events, without recursion.
-    ///
-    /// Open containers live on a heap stack, so nesting depth (already bounded by the
-    /// limit guard) never consumes host thread stack.
-    fn load_document(&mut self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        let mut stack: Vec<OpenNode> = Vec::new();
-        loop {
-            let EventItem {
-                event, at, role, ..
-            } = self.next()?;
-            let merge_key = role == Some(NodeRole::MergeKey);
-            let finished = match event {
-                Event::Scalar {
-                    value: text,
-                    style,
-                    anchor,
-                    tag,
-                } => {
-                    let value = repr_to_python(py, &text, style, tag.as_ref())?;
-                    let value = self.share_nan(py, value);
-                    self.store_anchor(anchor, &value, py);
-                    value
-                }
-                Event::Alias(id) => {
-                    let Some(value) = self.anchors.get(&id) else {
-                        return Err(limit_err(&ParseError::Syntax(
-                            SyntaxError::recursive_alias(at, self.stream.document()),
-                        )));
-                    };
-                    value.clone_ref(py)
-                }
-                Event::MappingStart { anchor, tag } => {
-                    let is_set = tag.as_ref().and_then(core_tag_suffix) == Some("set");
-                    stack.push(if is_set {
-                        OpenNode::set(anchor)
-                    } else {
-                        OpenNode::mapping(anchor)
-                    });
-                    continue;
-                }
-                Event::SequenceStart { anchor, .. } => {
-                    stack.push(OpenNode::sequence(anchor));
-                    continue;
-                }
-                Event::MappingEnd | Event::SequenceEnd => {
-                    let Some(node) = stack.pop() else {
-                        return Ok(py.None());
-                    };
-                    let anchor = node.anchor;
-                    let value = node.finish(py, self.stream.document())?;
-                    self.store_anchor(anchor, &value, py);
-                    value
-                }
-                Event::DocumentEnd | Event::StreamEnd => return Ok(py.None()),
-                // Unexpected inside a value context; treat as null
-                Event::DocumentStart { .. } | Event::StreamStart => py.None(),
-            };
-            match stack.last_mut() {
-                Some(parent) => parent.accept(py, finished, merge_key, at)?,
-                None => return Ok(finished),
-            }
-        }
-    }
-
-    fn store_anchor(&mut self, anchor: Option<AnchorId>, value: &Py<PyAny>, py: Python<'_>) {
-        if let Some(id) = anchor {
-            self.anchors.insert(id, value.clone_ref(py));
-        }
+impl<'py> PyBuilder<'py> {
+    const fn new(py: Python<'py>) -> Self {
+        Self { py, nan: None }
     }
 
     /// Replaces every NaN with the load's single NaN object so NaN keys collapse like in core.
-    fn share_nan(&mut self, py: Python<'_>, value: Py<PyAny>) -> Py<PyAny> {
+    fn share_nan(&mut self, value: Py<PyAny>) -> Py<PyAny> {
         let is_nan = value
-            .bind(py)
+            .bind(self.py)
             .cast_exact::<PyFloat>()
             .is_ok_and(|float| float.value().is_nan());
         if is_nan {
-            self.nan.get_or_insert(value).clone_ref(py)
+            self.nan.get_or_insert(value).clone_ref(self.py)
         } else {
             value
         }
     }
 }
 
-/// A `<<` value and the position of its key.
-struct MergeValue {
-    value: Py<PyAny>,
-    at: SourcePosition,
-}
+impl HostBuilder for PyBuilder<'_> {
+    type Node = Py<PyAny>;
+    type Error = LoadError;
 
-/// An explicit mapping pair and the position of its key.
-struct Pair {
-    key: Py<PyAny>,
-    value: Py<PyAny>,
-    at: SourcePosition,
-}
-
-/// What an open container collects as its children arrive.
-enum Children {
-    Sequence(Vec<Py<PyAny>>),
-    /// The last merge (`<<`) value and explicit pairs, plus a key awaiting its value.
-    Mapping {
-        merge: Option<MergeValue>,
-        explicit: Vec<Pair>,
-        key: Option<PendingKey>,
-    },
-    /// `!!set`: keys only, plus a key awaiting its (ignored) null value.
-    Set {
-        keys: Vec<(Py<PyAny>, SourcePosition)>,
-        key: Option<(Py<PyAny>, SourcePosition)>,
-    },
-}
-
-/// A mapping key whose value has not arrived yet.
-enum PendingKey {
-    /// The plain, untagged scalar `<<`; quoted or tagged forms are ordinary keys.
-    Merge(SourcePosition),
-    Key(Py<PyAny>, SourcePosition),
-}
-
-/// A container whose closing event has not been seen yet.
-struct OpenNode {
-    anchor: Option<AnchorId>,
-    children: Children,
-}
-
-impl OpenNode {
-    const fn sequence(anchor: Option<AnchorId>) -> Self {
-        Self {
-            anchor,
-            children: Children::Sequence(Vec::new()),
-        }
+    fn share(&mut self, node: &Py<PyAny>) -> Py<PyAny> {
+        node.clone_ref(self.py)
     }
 
-    const fn mapping(anchor: Option<AnchorId>) -> Self {
-        Self {
-            anchor,
-            children: Children::Mapping {
-                merge: None,
-                explicit: Vec::new(),
-                key: None,
-            },
-        }
+    fn null(&mut self) -> Result<Py<PyAny>, LoadError> {
+        Ok(self.py.None())
     }
 
-    const fn set(anchor: Option<AnchorId>) -> Self {
-        Self {
-            anchor,
-            children: Children::Set {
-                keys: Vec::new(),
-                key: None,
-            },
-        }
-    }
-
-    /// Take the next completed child node; `merge_key` marks a plain untagged `<<` scalar.
-    fn accept(
+    fn scalar(
         &mut self,
-        py: Python<'_>,
-        value: Py<PyAny>,
-        merge_key: bool,
-        at: SourcePosition,
-    ) -> PyResult<()> {
-        match &mut self.children {
-            Children::Sequence(items) => items.push(value),
-            Children::Mapping {
-                merge,
-                explicit,
-                key,
-            } => match key.take() {
-                None if merge_key => *key = Some(PendingKey::Merge(at)),
-                None => {
-                    reject_complex_key(value.bind(py))?;
-                    *key = Some(PendingKey::Key(value, at));
-                }
-                Some(PendingKey::Merge(key_at)) => {
-                    // A repeated `<<` keeps only the last value; the validator checked every one
-                    *merge = Some(MergeValue { value, at: key_at });
-                }
-                Some(PendingKey::Key(k, key_at)) => explicit.push(Pair {
-                    key: k,
-                    value,
-                    at: key_at,
-                }),
-            },
-            Children::Set { keys, key } => match key.take() {
-                None => {
-                    reject_complex_key(value.bind(py))?;
-                    *key = Some((value, at));
-                }
-                Some(k) => keys.push(k),
-            },
+        value: &str,
+        style: ScalarStyle,
+        tag: Option<&Tag<'_>>,
+    ) -> Result<Py<PyAny>, LoadError> {
+        let value = repr_to_python(self.py, value, style, tag)?;
+        Ok(self.share_nan(value))
+    }
+
+    fn open(&mut self, kind: ContainerKind) -> Result<Py<PyAny>, LoadError> {
+        Ok(match kind {
+            ContainerKind::Sequence => PyList::empty(self.py).into_any(),
+            ContainerKind::Mapping => PyDict::new(self.py).into_any(),
+            ContainerKind::Set => PySet::empty(self.py)?.into_any(),
+        }
+        .unbind())
+    }
+
+    fn check_key(&mut self, key: &Py<PyAny>) -> Result<(), LoadError> {
+        Ok(reject_complex_key(key.bind(self.py))?)
+    }
+
+    fn close_sequence(
+        &mut self,
+        sequence: &Py<PyAny>,
+        items: Vec<Py<PyAny>>,
+    ) -> Result<(), LoadError> {
+        let list = sequence
+            .bind(self.py)
+            .cast::<PyList>()
+            .map_err(PyErr::from)?;
+        for item in items {
+            list.append(item)?;
         }
         Ok(())
     }
 
-    /// Build the Python object once the container's end event arrives.
-    fn finish(self, py: Python<'_>, document: DocumentIndex) -> PyResult<Py<PyAny>> {
-        match self.children {
-            Children::Sequence(items) => Ok(PyList::new(py, &items)?.into_any().unbind()),
-            Children::Set { keys, .. } => build_py_set(py, &keys, document),
-            Children::Mapping {
-                merge, explicit, ..
-            } => build_mapping(py, merge, &explicit, document),
+    fn close_mapping(
+        &mut self,
+        mapping: &Py<PyAny>,
+        merge: Option<Merge<Py<PyAny>>>,
+        pairs: Vec<Pair<Py<PyAny>>>,
+        document: DocumentIndex,
+    ) -> Result<(), LoadError> {
+        let dict = mapping
+            .bind(self.py)
+            .cast::<PyDict>()
+            .map_err(PyErr::from)?;
+        Ok(fill_mapping(dict, merge, &pairs, document)?)
+    }
+
+    fn close_set(
+        &mut self,
+        set: &Py<PyAny>,
+        members: Vec<(Py<PyAny>, SourcePosition)>,
+        document: DocumentIndex,
+    ) -> Result<(), LoadError> {
+        let set = set.bind(self.py).cast::<PySet>().map_err(PyErr::from)?;
+        let keys: Vec<_> = members
+            .iter()
+            .map(|(key, _)| key.bind(self.py).clone())
+            .collect();
+        match fill_set(set, &keys)? {
+            Ok(()) => Ok(()),
+            Err((index, error)) => Err(key_err(error, members[index].1, document).into()),
         }
     }
+}
+
+/// The position of a key that `merge_into` reported on; it only reports keys it was given.
+fn known(at: Option<SourcePosition>) -> SourcePosition {
+    at.unwrap_or_else(|| unreachable!("a merge failure names a key that has a position"))
 }
 
 /// Why a mapping could not be built.
@@ -350,10 +217,10 @@ struct PyMergeTarget<'py> {
 }
 
 impl<'py> PyMergeTarget<'py> {
-    fn new(py: Python<'py>, has_merge: bool) -> Self {
+    fn new(dict: Bound<'py, PyDict>, has_merge: bool) -> Self {
         Self {
-            dict: PyDict::new(py),
-            numeric: NumericKeys::new(py),
+            numeric: NumericKeys::new(dict.py()),
+            dict,
             has_merge,
             explicit_seen: 0,
         }
@@ -417,15 +284,16 @@ impl<'py> MergeTarget for PyMergeTarget<'py> {
     }
 }
 
-/// Build a `PyDict` from explicit pairs and the YAML 1.1 merge key (`<<`).
+/// Fills `dict` from explicit pairs and the YAML 1.1 merge key (`<<`).
 ///
 /// Key order and precedence follow [`fast_yaml_core::merge`].
-fn build_mapping(
-    py: Python<'_>,
-    merge: Option<MergeValue>,
-    explicit: &[Pair],
+fn fill_mapping(
+    dict: &Bound<'_, PyDict>,
+    merge: Option<Merge<Py<PyAny>>>,
+    explicit: &[Pair<Py<PyAny>>],
     document: DocumentIndex,
-) -> PyResult<Py<PyAny>> {
+) -> PyResult<()> {
+    let py = dict.py();
     let merge_at = merge.as_ref().map(|m| m.at);
     if merge.is_some() {
         let mut explicit_keys = NumericKeys::new(py);
@@ -435,7 +303,7 @@ fn build_mapping(
             }
         }
     }
-    let mut target = PyMergeTarget::new(py, merge.is_some());
+    let mut target = PyMergeTarget::new(dict.clone(), merge.is_some());
     merge_into(
         &mut target,
         merge.map(|m| m.value.into_bound(py)),
@@ -456,8 +324,7 @@ fn build_mapping(
             }
         },
         PyMergeFailure::Py(err) => err,
-    })?;
-    Ok(target.dict.into_any().unbind())
+    })
 }
 
 /// Rejects unhashable complex keys (and set members) with the same error as the original pipeline.
@@ -468,19 +335,6 @@ fn reject_complex_key(key: &Bound<'_, PyAny>) -> PyResult<()> {
     Ok(())
 }
 
-/// Build a `PySet` from `!!set` keys.
-fn build_py_set(
-    py: Python<'_>,
-    keys: &[(Py<PyAny>, SourcePosition)],
-    document: DocumentIndex,
-) -> PyResult<Py<PyAny>> {
-    let members: Vec<_> = keys.iter().map(|(key, _)| key.bind(py).clone()).collect();
-    match build_set(py, &members)? {
-        Ok(set) => Ok(set.into_any().unbind()),
-        Err((index, error)) => Err(key_err(error, keys[index].1, document)),
-    }
-}
-
 fn key_err(error: KeyError, at: SourcePosition, document: DocumentIndex) -> PyErr {
     limit_err(&ParseError::Key {
         error,
@@ -489,6 +343,7 @@ fn key_err(error: KeyError, at: SourcePosition, document: DocumentIndex) -> PyEr
     })
 }
 
-fn limit_err(e: &ParseError) -> PyErr {
+/// The exception of a parse error, the same for the sequential and parallel loaders.
+pub fn limit_err(e: &ParseError) -> PyErr {
     PyValueError::new_err(format!("YAML parse error: {e}"))
 }

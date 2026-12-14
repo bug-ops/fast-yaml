@@ -9,8 +9,9 @@ use std::collections::HashMap;
 
 use saphyr_parser::{Event, Span};
 
-use crate::error::ParseError;
+use crate::error::{ParseError, SyntaxError};
 use crate::events::ScalarStyle;
+use crate::limits::AnchorUse;
 use crate::merge::{MergeError, MergeKeyTracker, NodeRole, is_core_set_tag};
 use crate::options::{DuplicateMergeKeys, LoadOptions, SetValues};
 use crate::position::SourcePosition;
@@ -24,9 +25,37 @@ enum NodeKind {
     Scalar,
     Null,
     /// A node whose anchor is defined but whose end has not been seen.
-    Open,
+    Open {
+        shape: OpenShape,
+        anchor: usize,
+    },
     /// Sequence, with the verdict of its items taken as merge sources.
-    Sequence(Result<(), MergeError>),
+    Sequence(Items),
+}
+
+/// What a still-open node will be once it ends.
+#[derive(Debug, Clone, Copy)]
+enum OpenShape {
+    Mapping,
+    Set,
+    Sequence,
+}
+
+/// Verdict over the items of a sequence taken as merge sources.
+#[derive(Debug, Clone, Copy)]
+struct Items {
+    /// The first item that can never be merged.
+    verdict: Result<(), MergeError>,
+    /// The outermost still-open node referred to, with the span of its alias; only in linking
+    /// mode. Anchor ids grow inwards, so the smallest one closes last.
+    open: Option<(usize, Span)>,
+}
+
+impl Items {
+    const EMPTY: Self = Self {
+        verdict: Ok(()),
+        open: None,
+    };
 }
 
 impl NodeKind {
@@ -34,15 +63,19 @@ impl NodeKind {
         match self {
             Self::Mapping => Ok(()),
             Self::Set => Err(MergeError::SetSource),
-            Self::Scalar | Self::Null | Self::Open => Err(MergeError::NotMapping),
-            Self::Sequence(items) => items,
+            Self::Scalar | Self::Null | Self::Open { .. } => Err(MergeError::NotMapping),
+            Self::Sequence(items) => items.verdict,
         }
     }
 
-    /// Whether the node can be the value of a `!!set` member: only null, and a still-open node,
-    /// which is the loader's recursive alias to report.
-    const fn is_set_value(self) -> bool {
-        matches!(self, Self::Null | Self::Open)
+    /// Whether the node can be the value of a `!!set` member: only null, and, unless the loader
+    /// links cycles, a still-open node, which is its recursive alias to report.
+    const fn is_set_value(self, anchors: AnchorUse) -> bool {
+        match self {
+            Self::Null => true,
+            Self::Open { .. } => !matches!(anchors, AnchorUse::Linked),
+            _ => false,
+        }
     }
 
     const fn as_merge_item(self) -> Result<(), MergeError> {
@@ -63,7 +96,7 @@ enum OpenKind {
         member: Option<Span>,
         merge_seen: bool,
     },
-    Sequence(Result<(), MergeError>),
+    Sequence(Items),
 }
 
 #[derive(Debug)]
@@ -91,6 +124,7 @@ pub struct MergeKeyValidator {
     documents: usize,
     duplicates: DuplicateMergeKeys,
     set_values: SetValues,
+    anchor_use: AnchorUse,
 }
 
 impl MergeKeyValidator {
@@ -105,6 +139,13 @@ impl MergeKeyValidator {
             set_values: options.set_values,
             ..Self::default()
         }
+    }
+
+    /// Makes an alias to a still-open node legal everywhere it does not need that node's content:
+    /// merging it is a recursive alias error, and it is not a null `!!set` value.
+    pub(crate) const fn linking_recursive_aliases(mut self) -> Self {
+        self.anchor_use = AnchorUse::Linked;
+        self
     }
 
     /// Feeds the next event with its span; returns the role of the node it starts, if any.
@@ -153,8 +194,13 @@ impl MergeKeyValidator {
                 self.settle(role, kind, 0, span)
             }
             Event::MappingStart(anchor, tag) => {
-                self.reserve_anchor(*anchor);
                 let set = tag.as_ref().is_some_and(|t| is_core_set_tag(t));
+                let shape = if set {
+                    OpenShape::Set
+                } else {
+                    OpenShape::Mapping
+                };
+                self.reserve_anchor(*anchor, shape);
                 self.open.push(Open {
                     kind: OpenKind::Mapping {
                         set,
@@ -169,9 +215,9 @@ impl MergeKeyValidator {
                 Ok(())
             }
             Event::SequenceStart(anchor, _) => {
-                self.reserve_anchor(*anchor);
+                self.reserve_anchor(*anchor, OpenShape::Sequence);
                 self.open.push(Open {
-                    kind: OpenKind::Sequence(Ok(())),
+                    kind: OpenKind::Sequence(Items::EMPTY),
                     role,
                     anchor: *anchor,
                     span,
@@ -193,10 +239,35 @@ impl MergeKeyValidator {
     }
 
     /// An alias to a still-open node resolves to a non-mapping, like the loader does.
-    fn reserve_anchor(&mut self, anchor: usize) {
+    fn reserve_anchor(&mut self, anchor: usize, shape: OpenShape) {
         if anchor > 0 {
-            self.anchors.insert(anchor, NodeKind::Open);
+            self.anchors
+                .insert(anchor, NodeKind::Open { shape, anchor });
         }
+    }
+
+    /// The error of merging the still-open node referred to at `span`, in linking mode.
+    fn recursive(&self, span: Span) -> ParseError {
+        ParseError::Syntax(SyntaxError::recursive_alias(
+            SourcePosition::from_span(span),
+            DocumentIndex::new(self.documents.saturating_sub(1)),
+        ))
+    }
+
+    /// The error of merging `kind` at `span` that depends on a node still being defined.
+    fn open_merge(&self, kind: NodeKind, span: Span) -> Result<(), ParseError> {
+        if self.anchor_use != AnchorUse::Linked {
+            return Ok(());
+        }
+        let open = match kind {
+            NodeKind::Open { .. } => Some(span),
+            NodeKind::Sequence(Items {
+                open: Some((anchor, at)),
+                ..
+            }) => matches!(self.anchors.get(&anchor), Some(NodeKind::Open { .. })).then_some(at),
+            _ => None,
+        };
+        open.map_or(Ok(()), |at| Err(self.recursive(at)))
     }
 
     fn observe_structure(&mut self, event: &Event<'_>) -> Result<(), ParseError> {
@@ -245,10 +316,39 @@ impl MergeKeyValidator {
             at: SourcePosition::from_span(at),
             document,
         };
+        if role == NodeRole::Value
+            && matches!(
+                self.open.last(),
+                Some(Open {
+                    kind: OpenKind::Mapping {
+                        merge_key: Some(_),
+                        ..
+                    },
+                    ..
+                })
+            )
+        {
+            self.open_merge(kind, span)?;
+        }
+        let linked = self.anchor_use == AnchorUse::Linked;
+        let anchor_use = self.anchor_use;
         match (role, self.open.last_mut().map(|open| &mut open.kind)) {
-            (NodeRole::Item, Some(OpenKind::Sequence(verdict))) => {
-                if verdict.is_ok() {
-                    *verdict = kind.as_merge_item();
+            (NodeRole::Item, Some(OpenKind::Sequence(items))) => {
+                let item = match kind {
+                    NodeKind::Open { shape, anchor } if linked => {
+                        if items.open.is_none_or(|(outer, _)| anchor < outer) {
+                            items.open = Some((anchor, span));
+                        }
+                        match shape {
+                            OpenShape::Mapping => Ok(()),
+                            OpenShape::Set => Err(MergeError::SetSource),
+                            OpenShape::Sequence => Err(MergeError::NotMapping),
+                        }
+                    }
+                    other => other.as_merge_item(),
+                };
+                if items.verdict.is_ok() {
+                    items.verdict = item;
                 }
             }
             (
@@ -282,7 +382,7 @@ impl MergeKeyValidator {
                 if let Some(at) = member.take()
                     && *set
                     && self.set_values == SetValues::Reject
-                    && !kind.is_set_value()
+                    && !kind.is_set_value(anchor_use)
                 {
                     return Err(ParseError::SetValue {
                         at: SourcePosition::from_span(at),
@@ -503,6 +603,39 @@ mod tests {
         ] {
             assert!(validate(yaml).is_ok(), "{yaml}");
         }
+    }
+
+    #[test]
+    fn linking_allows_open_aliases_except_where_their_content_is_needed() {
+        use crate::events::EventStream;
+        use crate::{NormalizedInput, ParseLimits};
+
+        let linked = |yaml: &str| {
+            let input = NormalizedInput::new(yaml).unwrap();
+            EventStream::new(&input, ParseLimits::default())
+                .linking_recursive_aliases()
+                .find_map(Result::err)
+        };
+        for yaml in ["&a [*a]", "&a {k: *a}", "x: &a {k: &s [*a]}\ny: {<<: *s}"] {
+            assert!(linked(yaml).is_none(), "{yaml}");
+        }
+        for (yaml, column) in [
+            ("&a {<<: *a}", 9),
+            ("&a {<<: [*a]}", 10),
+            ("&a {k: &s [*a], m: {<<: *s}}", 12),
+        ] {
+            let error = linked(yaml).unwrap_or_else(|| panic!("{yaml}"));
+            assert_matches!(error, ParseError::Syntax(_), "{yaml}");
+            assert_eq!(error.position().column().get(), column, "{yaml}");
+        }
+        assert_matches!(
+            linked("&s !!set {a: *s}"),
+            Some(ParseError::SetValue { .. })
+        );
+        assert_matches!(
+            linked("&a [{<<: [*a]}]"),
+            Some(ParseError::Syntax(_) | ParseError::Merge { .. })
+        );
     }
 
     #[test]

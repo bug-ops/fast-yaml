@@ -173,7 +173,8 @@ impl From<RustSuggestion> for Suggestion {
 #[napi(object)]
 #[derive(Debug, Clone)]
 pub struct Diagnostic {
-    /// Diagnostic code (e.g., "duplicate-key").
+    /// Rule that produced the diagnostic, or `diagnostic-limit` for the omission summary.
+    #[napi(ts_type = "LintDiagnosticCode")]
     pub code: String,
     /// Severity level.
     pub severity: Severity,
@@ -223,7 +224,8 @@ pub struct LintConfig {
     /// Each key is a rule code; the value is a severity string (case-insensitive),
     /// or an object with `enabled`, `severity` and the rule's own options
     /// (kebab-case keys, as in the `fy lint --config` file). Unknown rules, unknown
-    /// options, wrong types and `null` (except `line-length.max`) are errors.
+    /// options, wrong types and `null` as an option value (except `line-length.max`) are
+    /// errors; a `null` rule entry keeps the rule's defaults.
     /// `disabledRules` is applied last and wins over `enabled: true`. The value is read
     /// under depth and size limits, so deeply nested or cyclic input is an `InvalidArg` error.
     #[napi(ts_type = "LintRulesConfig")]

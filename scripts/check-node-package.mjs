@@ -37,7 +37,7 @@ function pack() {
     )
     const [{ filename, files }] = JSON.parse(out)
     const packed = new Set(files.map((file) => file.path))
-    for (const required of [...licenses, 'index.js', 'index.d.ts', 'README.md']) {
+    for (const required of [...licenses, 'main.js', 'index.js', 'index.d.ts', 'README.md']) {
       if (!packed.has(required)) throw new Error(`${required} is missing from the tarball`)
     }
     if (![...packed].some((path) => path.endsWith('.node'))) {

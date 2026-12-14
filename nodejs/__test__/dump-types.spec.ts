@@ -85,3 +85,43 @@ describe('built-ins behind a user prototype', () => {
     }
   });
 });
+
+describe('user iterables', () => {
+  class Countdown {
+    private n = 3;
+    next(): IteratorResult<number> {
+      return this.n > 0 ? { done: false, value: this.n-- } : { done: true, value: undefined };
+    }
+    [Symbol.iterator](): this {
+      return this;
+    }
+  }
+
+  class Bag {
+    size = 2;
+    *[Symbol.iterator](): Generator<number> {
+      yield 1;
+      yield 2;
+    }
+  }
+
+  it.each([
+    ['a class that is its own iterator', () => new Countdown(), '- 3\n- 2\n- 1\n'],
+    ['a class with a generator method', () => new Bag(), '- 1\n- 2\n'],
+    [
+      'a plain object with Symbol.iterator',
+      () => ({ [Symbol.iterator]: () => [1].values() }),
+      '- 1\n',
+    ],
+  ])('writes %s as a sequence', (_, make, yaml) => {
+    expect(safeDump(make())).toBe(yaml);
+  });
+
+  it('keeps an object whose Symbol.iterator is not a function a mapping', () => {
+    expect(safeDump({ a: 1, [Symbol.iterator]: 2 })).toBe('a: 1\n');
+  });
+
+  it('refuses a Symbol.iterator that returns a primitive', () => {
+    expect(() => safeDump({ [Symbol.iterator]: () => 1 })).toThrow(/non-object/);
+  });
+});

@@ -3,6 +3,8 @@
 use fast_yaml_core::KeyDomain;
 use fast_yaml_core::limits::{MaxInputBytes, MaxScanAhead, ParseLimits};
 
+#[cfg(feature = "markdown")]
+use crate::markdown::MarkdownFiles;
 use crate::scan_ahead::ScanAheadPolicy;
 use crate::workers::Workers;
 
@@ -62,6 +64,10 @@ pub struct Config {
 
     /// Which keys count as the same key when parsing
     pub(crate) key_domain: KeyDomain,
+
+    /// Whether the file processor reads Markdown files block by block
+    #[cfg(feature = "markdown")]
+    pub(crate) markdown: MarkdownFiles,
 }
 
 impl Config {
@@ -262,6 +268,26 @@ impl Config {
     }
 }
 
+#[cfg(feature = "markdown")]
+#[cfg_attr(docsrs, doc(cfg(feature = "markdown")))]
+impl Config {
+    /// Sets whether the file processor's format operations read Markdown files block by block.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use fast_yaml_parallel::Config;
+    /// use fast_yaml_parallel::markdown::MarkdownFiles;
+    ///
+    /// let config = Config::new().with_markdown(MarkdownFiles::Embedded);
+    /// ```
+    #[must_use]
+    pub const fn with_markdown(mut self, markdown: MarkdownFiles) -> Self {
+        self.markdown = markdown;
+        self
+    }
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -271,6 +297,8 @@ impl Default for Config {
             parse_limits: ParseLimits::default(),
             scan_ahead: ScanAheadPolicy::Fixed(MaxScanAhead::DEFAULT),
             key_domain: KeyDomain::Yaml,
+            #[cfg(feature = "markdown")]
+            markdown: MarkdownFiles::AsYaml,
         }
     }
 }

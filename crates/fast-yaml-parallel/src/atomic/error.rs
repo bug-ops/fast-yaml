@@ -18,6 +18,7 @@ use super::{HardLinkRefused, TargetChanged};
 /// # Examples
 ///
 /// ```
+/// # use std::assert_matches;
 /// use fast_yaml_parallel::{AtomicWriteError, HardLinkPolicy, write_atomic};
 ///
 /// # #[cfg(unix)] {
@@ -28,7 +29,7 @@ use super::{HardLinkRefused, TargetChanged};
 ///
 /// let err = write_atomic(&path, b"a: 2\n", HardLinkPolicy::Refuse).unwrap_err();
 /// let payload = err.get_ref().and_then(|e| e.downcast_ref::<AtomicWriteError>());
-/// assert!(matches!(payload, Some(AtomicWriteError::HardLinkRefused(_))));
+/// assert_matches!(payload, Some(AtomicWriteError::HardLinkRefused(_)));
 /// # }
 /// # Ok::<(), std::io::Error>(())
 /// ```

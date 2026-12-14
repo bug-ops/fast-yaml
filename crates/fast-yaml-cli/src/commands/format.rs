@@ -1,7 +1,9 @@
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+use fast_yaml_core::fs::DisplayPath;
 use fast_yaml_core::{Emitter, NormalizedInput};
+use fast_yaml_parallel::markdown::{MarkdownFiles, format_embedded};
 use fast_yaml_parallel::{CommentPolicy, Error as ParallelError};
 
 use crate::config::{CommonConfig, FormatterConfig};
@@ -15,6 +17,7 @@ use crate::reporter::{BatchStats, ReportEvent, Reporter};
 pub fn error_message(error: &ParallelError) -> String {
     match error {
         ParallelError::Format { source, .. } => source.to_string(),
+        ParallelError::Markdown { source, .. } => source.to_string(),
         _ => error.to_string(),
     }
 }
@@ -85,6 +88,7 @@ pub struct FormatCommand {
     config: CommonConfig,
     format_config: FormatterConfig,
     comments: CommentPolicy,
+    markdown: MarkdownFiles,
 }
 
 impl FormatCommand {
@@ -97,7 +101,15 @@ impl FormatCommand {
             config,
             format_config,
             comments,
+            markdown: MarkdownFiles::AsYaml,
         }
+    }
+
+    /// Sets how Markdown files, and stdin, are read.
+    #[must_use]
+    pub const fn with_markdown(mut self, markdown: MarkdownFiles) -> Self {
+        self.markdown = markdown;
+        self
     }
 
     /// Formats the input and either writes it or, in dry-run mode, reports the summary.
@@ -138,14 +150,29 @@ impl FormatCommand {
     }
 
     fn format(&self, input: &InputSource) -> Result<(String, FormatStatus)> {
-        let normalized = NormalizedInput::new(input.as_str()).context("Failed to format YAML")?;
         let emitter_config = self
             .format_config
             .with_file_style(&input.origin, self.config.output.is_verbose())?
             .to_emitter_config()
             .with_comments(self.comments);
-        let formatted = Emitter::format_normalized(&normalized, &emitter_config)
-            .context("Failed to format YAML")?;
+        let format = |text: &str| {
+            let normalized = NormalizedInput::new(text)?;
+            Emitter::format_normalized(&normalized, &emitter_config)
+        };
+        let embedded = input.file_path().map_or_else(
+            || self.markdown == MarkdownFiles::Embedded,
+            |path| self.markdown.embeds(path),
+        );
+        let formatted = if embedded {
+            format_embedded(input.as_str(), format).with_context(|| {
+                input.file_path().map_or_else(
+                    || "Failed to format YAML".to_string(),
+                    |path| format!("Failed to format '{}'", DisplayPath::new(path)),
+                )
+            })?
+        } else {
+            format(input.as_str()).context("Failed to format YAML")?
+        };
 
         let status = if formatted == input.as_str() {
             FormatStatus::Unchanged

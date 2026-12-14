@@ -96,6 +96,9 @@ export interface RuleOptionsByRule {
 /** Code of a built-in lint rule. */
 export type LintRuleName = keyof RuleOptionsByRule
 
+/** Code of a diagnostic: a rule, or the summary of diagnostics left out by `maxDiagnostics`. */
+export type LintDiagnosticCode = LintRuleName | 'diagnostic-limit'
+
 /** One rule entry: a severity, `'enable'`, `'disable'` or an object with options. */
 export type RuleEntry<R extends LintRuleName> =
   | RuleSeverity

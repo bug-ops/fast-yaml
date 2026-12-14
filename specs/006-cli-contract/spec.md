@@ -204,6 +204,7 @@ The former top-level `-f/--format` is removed (usage error, exit 2). `-o` and `-
 | FR-050 | THE SYSTEM SHALL accept `fy lint --fix` and `--diff` (mutually exclusive), `--schema FILE` and `--max-lint-nodes N` (positive integer). `--fix` with stdin input is a usage error (exit 2). | must |
 | FR-051 | `fy lint --diff` SHALL write nothing to the inputs, print a unified diff and exit 1 if anything would change or a file failed or was refused, else 0; `--fix` SHALL exit with the code of the report that follows (0 or 2), or 1 if a file could not be written. | must |
 | FR-052 | `fy lsp` SHALL exit 0 after `shutdown` then `exit`, and 1 on `exit` without `shutdown`, a closed input or a configuration that fails to load. | must |
+| FR-053 | `fy lint` and `fy format` SHALL accept `--markdown` ([[016-markdown-embedded-yaml/spec]]); on `lint` it conflicts with `--fix` and `--diff` (usage error, exit 2). | should |
 
 ## 4. Key entities and types
 

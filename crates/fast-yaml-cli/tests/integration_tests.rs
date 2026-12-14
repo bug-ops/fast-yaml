@@ -1110,12 +1110,13 @@ fn test_rejected_character_reports_its_document_on_every_command() {
                 Some("(document 2)"),
             ),
         ] {
-            let assert = cargo_bin_cmd!("fy")
+            let output = cargo_bin_cmd!("fy")
                 .args(args)
                 .write_stdin(input)
-                .assert()
-                .failure();
-            let stderr = String::from_utf8_lossy(&assert.get_output().stderr).into_owned();
+                .output()
+                .unwrap();
+            assert!(!output.status.success(), "{args:?} {input:?}");
+            let stderr = String::from_utf8_lossy_owned(output.stderr);
             match document {
                 Some(marker) => assert!(stderr.contains(marker), "{args:?} {input:?}: {stderr}"),
                 None => assert!(

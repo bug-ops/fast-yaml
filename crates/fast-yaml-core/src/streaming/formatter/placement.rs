@@ -139,6 +139,21 @@ impl<'a> Weave<'a> {
     }
 }
 
+/// Reads the trivia around a node with no text of its own, which all goes before its entry.
+fn read_textless<'a>(
+    reader: &mut TriviaReader<'a>,
+    pending: &mut Vec<Trivia<'a>>,
+    properties: &mut Vec<Trivia<'a>>,
+    context: Context,
+) {
+    reader.empty_entry(pending, properties);
+    reader.tail(pending);
+    if context == Context::MappingKey {
+        reader.empty_key(pending, properties);
+    }
+    pending.append(properties);
+}
+
 /// Error for a comment that cannot be written back.
 const fn unsupported(position: SourcePosition, kind: UnsupportedCommentKind) -> EmitError {
     EmitError::UnsupportedComment { position, kind }
@@ -172,6 +187,7 @@ impl<'a, B: FormatterBackend> StreamingFormatter<'a, B> {
             .scopes
             .last()
             .is_some_and(|s| s.source_column.is_none());
+        let context = self.current_context();
         let mut shape = SourceShape::default();
         let Some(weave) = self.weave_mut() else {
             return Ok(shape);
@@ -186,10 +202,7 @@ impl<'a, B: FormatterBackend> StreamingFormatter<'a, B> {
             Event::Scalar(value, style, ..)
                 if span.start == span.end || (value.is_empty() && *style == ScalarStyle::Plain) =>
             {
-                reader.empty_entry(pending, properties);
-                reader.tail(pending);
-                // The node has no text to keep them next to, so they go before its entry.
-                pending.append(properties);
+                read_textless(reader, pending, properties, context);
             }
             Event::Scalar(_, style, ..) => {
                 reader.gap(start, pending, properties);

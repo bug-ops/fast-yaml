@@ -17,3 +17,6 @@ pub mod discovery;
 pub mod error;
 /// Config-file selection of the files `fy lint` visits (`ignore`, `yaml-files`)
 pub mod file_filter;
+/// Linting of YAML embedded in Markdown
+#[cfg(feature = "linter")]
+pub mod markdown;
