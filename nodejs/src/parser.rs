@@ -9,13 +9,18 @@
 )]
 
 use crate::Schema;
-use crate::conversion::yaml_to_js;
+use crate::graph_loader::{Wanted, load_yaml};
 use crate::limits::parse_limits;
 use fast_yaml_core::limits::MaxInputBytes;
-use fast_yaml_core::limits::ParseLimits;
-use fast_yaml_core::{KeyDomain, LoadOptions as CoreLoadOptions, ParseResult, Parser, Value};
 use napi::{Env, bindgen_prelude::*};
 use napi_derive::napi;
+
+/// Whether the text holds nothing but YAML white space and line breaks; a non-breaking or
+/// ideographic space is content.
+pub fn is_blank(text: &str) -> bool {
+    text.bytes()
+        .all(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
+}
 
 /// Options for YAML parsing (js-yaml compatible).
 #[napi(object)]
@@ -61,13 +66,6 @@ impl LoadOptions {
     }
 }
 
-/// Loads every document with JavaScript object keys: keys that differ in YAML but share a
-/// property name are a positioned error.
-fn load_documents(yaml: &str, limits: &ParseLimits) -> ParseResult<Vec<Value>> {
-    let options = CoreLoadOptions::new().with_keys(KeyDomain::StringKeys);
-    Parser::parse_all_with_options(yaml, limits, options)
-}
-
 /// Return a JS `undefined` sentinel after calling `env.throw_error`.
 ///
 /// After `env.throw_error`, NAPI-RS discards the return value and propagates the pending
@@ -91,6 +89,8 @@ fn throw_and_undefined<'env>(env: &'env Env, msg: &str) -> napi::Result<Unknown<
 ///
 /// The parsed YAML document as JavaScript objects (Object, Array, string, number, boolean, null).
 /// A `!!set` loads as an object whose members are keys with `null` values, like js-yaml.
+/// Every alias is the very object of its anchor, and a recursive alias (`&a [*a]`) builds a
+/// cycle, which `JSON.stringify` rejects.
 ///
 /// # Errors
 ///
@@ -128,20 +128,14 @@ pub fn safe_load(
         return throw_and_undefined(env, &e.to_string());
     }
 
-    // Parse YAML string
-    let docs = match load_documents(&yaml_str, &limits) {
-        Ok(d) => d,
-        Err(e) => return throw_and_undefined(env, &format!("YAML parse error: {e}")),
-    };
-
-    // Convert first document to JavaScript (or null if empty)
-    let doc = if docs.is_empty() {
-        Value::Null
-    } else {
-        docs.into_iter().next().unwrap_or(Value::Null)
-    };
-
-    yaml_to_js(env, &doc).or_else(|e| throw_and_undefined(env, &e.to_string()))
+    match load_yaml(env, &yaml_str, limits, Wanted::First) {
+        // The first document, or null when there is none
+        Ok(documents) => documents
+            .into_iter()
+            .next()
+            .map_or_else(|| Null.into_unknown(env), Ok),
+        Err(e) => throw_and_undefined(env, &e.message()),
+    }
 }
 
 /// Parse a YAML string containing multiple documents.
@@ -196,32 +190,14 @@ pub fn safe_load_all(
         return Ok(Vec::new());
     }
 
-    if yaml_str.trim().is_empty() {
+    if is_blank(&yaml_str) {
         return Ok(Vec::new());
     }
 
-    // Parse YAML string
-    let docs = match load_documents(&yaml_str, &limits) {
-        Ok(d) => d,
-        Err(e) => {
-            env.throw_error(&format!("YAML parse error: {e}"), None)?;
-            return Ok(Vec::new());
-        }
-    };
-
-    // Convert all documents to JavaScript
-    let mut js_docs = Vec::with_capacity(docs.len());
-    for doc in docs {
-        match yaml_to_js(env, &doc) {
-            Ok(v) => js_docs.push(v),
-            Err(e) => {
-                env.throw_error(&e.to_string(), None)?;
-                return Ok(Vec::new());
-            }
-        }
-    }
-
-    Ok(js_docs)
+    load_yaml(env, &yaml_str, limits, Wanted::All).or_else(|e| {
+        env.throw_error(&e.message(), None)?;
+        Ok(Vec::new())
+    })
 }
 
 /// Parse a YAML string with options (js-yaml compatible).
@@ -305,6 +281,7 @@ pub fn load_all(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fast_yaml_core::{Parser, Value};
 
     #[test]
     fn test_parse_simple() {

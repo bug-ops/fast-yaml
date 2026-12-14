@@ -79,12 +79,29 @@ The alias budget is per stream, so parallel and batch runs can use up to workers
 
 `safe_dump` and `dump` raise `TypeError` for `bytes`, `bytearray` and `memoryview` instead of writing a list of integers, and `ValueError` when two mapping keys are the same YAML key (such as two `.nan` keys) instead of keeping one.
 
-Cyclic data is dumped with anchors and aliases (the loaders reject recursive aliases, so this output cannot be loaded back):
+Cyclic data is dumped with anchors and aliases, and loads back:
 
 ```python
 items = [1]
 items.append(items)
-fast_yaml.safe_dump(items)  # '&anchor1\n- 1\n- *anchor1\n'
+text = fast_yaml.safe_dump(items)  # '&anchor1\n- 1\n- *anchor1\n'
+
+loaded = fast_yaml.safe_load(text)
+print(loaded[1] is loaded)  # True
+```
+
+An anchor and its aliases load as one shared object, so copy it before changing it if the change must not show up elsewhere. A recursive alias used as a `<<` merge value raises.
+
+## Parallel Processing
+
+`parse_parallel` parses the documents of a stream on several threads and returns the same values as `safe_load_all`, including shared and cyclic objects. `dump_parallel` serializes a list of documents into one stream:
+
+```python
+from fast_yaml.parallel import dump_parallel, parse_parallel
+
+print(dump_parallel([{"a": 1}, {"b": 2}]))  # a: 1\n---\nb: 2\n
+first = parse_parallel("x: &s [1]\ny: *s\n")[0]
+print(first["x"] is first["y"])  # True
 ```
 
 ## Sets

@@ -408,8 +408,9 @@ describe('loader key order and aliases', () => {
     ]);
   });
 
-  it('rejects a recursive alias', () => {
-    expect(() => safeLoad('&a [*a]')).toThrow(/still being defined/);
+  it('loads a recursive alias as a cycle', () => {
+    const value = safeLoad('&a [*a]') as unknown[];
+    expect(value[0]).toBe(value);
   });
 });
 

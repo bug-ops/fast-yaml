@@ -42,7 +42,7 @@ Non-goals: preserving flow style (except in `format-ignore` entries), column ali
 
 A comment next to a scalar explicit key is kept, not refused: `? a # c` is written as `a: # c`.
 
-Known limitation: an own-line comment before an implicit-null explicit key (`?` with no key) moves below the key and the blank line before it is lost; data and comment are kept and the output is stable (#835).
+An own-line comment before an implicit-null explicit key (`?` with no key) stays above the entry, with its blank line, and the value stays inline (`null: v2`) (#835).
 
 ## 3. Contracts
 

@@ -261,7 +261,7 @@ THEN  "alias expansion exceeds 100 bytes" with "hint: raise with --max-alias-byt
 | 5 | JSON to YAML has no `--max-input-bytes`-independent depth control; JSON nesting is capped by `serde_json` at 128 and `--max-depth` applies to YAML input only. | document; [NEEDS CLARIFICATION: align limits] |
 | 6 | Non-JSON YAML values are flattened silently: tags dropped, binary and timestamps become strings. | [NEEDS CLARIFICATION: warn under `-v`, or accept] |
 | 7 | Integers above 2^53 in JSON output are exact in the CLI, but Node bindings lose precision. (GAP-NODE-001, X-14); the Node loader still returns integers beyond i64 as decimal strings | see Node spec |
-| 8 | A JSON object whose first key is `$serde_json::private::Number` is misread as a number or rejected (`serde_json` arbitrary precision; predates #807). | open, #823 |
+| 8 | Resolved by #823: a JSON object whose first key is `$serde_json::private::Number` stays a mapping; the key is read as a number only on `serde_json`'s own number channel. | closed |
 
 ## 10. See also
 

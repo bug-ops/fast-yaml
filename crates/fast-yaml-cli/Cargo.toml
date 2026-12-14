@@ -20,7 +20,7 @@ clap = { workspace = true, features = ["derive", "cargo", "env", "wrap_help"] }
 colored = { workspace = true, optional = true }
 fast-yaml-core = { workspace = true, features = ["json"] }
 fast-yaml-linter = { workspace = true, optional = true, features = ["json-output", "sarif-output"] }
-fast-yaml-parallel = { workspace = true, features = ["tracing"] }
+fast-yaml-parallel = { workspace = true, features = ["markdown", "tracing"] }
 glob = { workspace = true }
 globset = { workspace = true }
 ignore = { workspace = true }

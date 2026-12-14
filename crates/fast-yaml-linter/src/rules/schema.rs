@@ -29,6 +29,15 @@ use crate::{DiagnosticSink, Finding, LintConfig, LintContext, OneBased, Severity
 
 /// Largest schema file read, the root one and each referenced one.
 const MAX_SCHEMA_BYTES: u64 = 4 << 20;
+/// Most subschema applications one file may need against a confined schema.
+const MAX_FILE_APPLICATIONS: usize = 50_000_000;
+/// Most applications of an invalid file whose violations are listed: unlike a mere validity
+/// check, listing keeps an error, hundreds of bytes, for nearly every failed application.
+const MAX_REPORTED_APPLICATIONS: usize = 2_000_000;
+/// jsonschema keeps a copy of the instance, path and pattern per failed combinator branch.
+const MAX_LISTED_BYTES: usize = 1 << 30;
+/// Memory of one copied value beyond its text.
+const NODE_BYTES: usize = 64;
 const REGEX_BACKTRACK_LIMIT: usize = 1_000_000;
 /// Compiled size and DFA cache of one pattern of a confined schema.
 const CONFINED_REGEX_BYTES: usize = 1 << 20;
@@ -95,7 +104,10 @@ pub enum SchemaError {
 /// diagnostics, other files of the machine. Its patterns are matched by a linear-time engine,
 /// so that it cannot stall the linter either; look-around and backreferences are refused. So
 /// are `$dynamicRef`, `$recursiveRef`, and a schema whose `$ref`s and combinators can apply
-/// more than 10 000 subschemas to one value, as a branching recursion does.
+/// more than 10 000 subschemas to one value, as a branching recursion does. A file whose values
+/// would together need more than 50 000 000 applications is reported instead of validated, and
+/// so is one that does not match its schema and needs more than 2 000 000, or whose errors could
+/// hold more than 1 GiB.
 ///
 /// # Examples
 ///
@@ -151,7 +163,11 @@ impl SchemaFile {
 /// A `$ref` is resolved only to files inside the directory of the schema, after symlinks are
 /// followed; every other scheme is refused, so loading a schema never reaches the network or
 /// the rest of the file system.
-pub struct Schema(Validator);
+pub struct Schema {
+    validator: Validator,
+    /// Set for a confined schema only, whose work per file is budgeted.
+    per_value: Option<cost::PerValue>,
+}
 
 impl fmt::Debug for Schema {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -219,7 +235,7 @@ impl Schema {
                 PatternOptions::fancy_regex().backtrack_limit(REGEX_BACKTRACK_LIMIT),
             )
         };
-        let compiled = options.build(&schema).map(Self).map_err(|error| {
+        let validator = options.build(&schema).map_err(|error| {
             let mut message = compile_message(&schema, &error.to_string());
             if within.is_some() && message.contains("regex") {
                 message.push_str(
@@ -232,15 +248,18 @@ impl Schema {
                 message,
             }
         })?;
-        if within.is_some() {
-            cost::check(&schema, &uri, Sandbox { root }).map_err(|refusal| {
-                SchemaError::Costly {
-                    path: path.to_owned(),
-                    reason: echo(&refusal.to_string(), 4 * MESSAGE_LIMIT),
-                }
+        let per_value = within
+            .is_some()
+            .then(|| cost::check(&schema, &uri, Sandbox { root }))
+            .transpose()
+            .map_err(|refusal| SchemaError::Costly {
+                path: path.to_owned(),
+                reason: echo(&refusal.to_string(), 4 * MESSAGE_LIMIT),
             })?;
-        }
-        Ok(compiled)
+        Ok(Self {
+            validator,
+            per_value,
+        })
     }
 }
 
@@ -382,7 +401,7 @@ impl SourceRule for SchemaRule {
         let Ok(input) = NormalizedInput::new(context.source()) else {
             return;
         };
-        check_documents(&schema.0, &input, context, config.parse_limits, sink);
+        check_documents(schema, &input, context, config.parse_limits, sink);
     }
 }
 
@@ -402,7 +421,7 @@ fn path_of<'a>(error: &'a ValidationError<'_>) -> impl Iterator<Item = Cow<'a, s
 /// Suppression and the diagnostic cap are the sink's, so no error is left out before it. The
 /// documents are validated twice: to learn which nodes need a position, then to report.
 fn check_documents(
-    validator: &Validator,
+    schema: &Schema,
     input: &NormalizedInput<'_>,
     context: &LintContext,
     limits: ParseLimits,
@@ -412,6 +431,20 @@ fn check_documents(
     let documents: Vec<Value> =
         Parser::parse_normalized(input, &StreamBudget::new(limits), lint_load_options())
             .unwrap_or_default();
+    if let Some(per_value) = schema.per_value
+        && let Some(reason) = over_budget(&schema.validator, per_value, &documents)
+    {
+        let source = context.source_context();
+        let span = source.span_at(source.line_start(OneBased::FIRST), 1);
+        sink.push(Finding::new(
+            format!(
+                "schema validation refused: {reason} (discovered config); pass --config or --schema"
+            ),
+            span,
+        ));
+        return;
+    }
+    let validator = &schema.validator;
     let mut nodes = Nodes::default();
     let mut failed = false;
     for value in &documents {
@@ -458,6 +491,108 @@ fn check_documents(
             }
         }
     }
+}
+
+/// Why a confined schema does not report on `documents`, if their cost is over a budget.
+fn over_budget(
+    validator: &Validator,
+    per_value: cost::PerValue,
+    documents: &[Value],
+) -> Option<String> {
+    let exceeds = |budget| holds_more_than(documents, per_value, budget);
+    if exceeds(MAX_FILE_APPLICATIONS) {
+        return Some(format!(
+            "the file needs more than {MAX_FILE_APPLICATIONS} schema applications"
+        ));
+    }
+    let listing = if exceeds(MAX_REPORTED_APPLICATIONS) {
+        format!("{MAX_REPORTED_APPLICATIONS} schema applications")
+    } else if retains_more_than(documents, per_value, MAX_LISTED_BYTES) {
+        format!("{MAX_LISTED_BYTES} bytes of errors")
+    } else {
+        return None;
+    };
+    // A document without a JSON form is one diagnostic, whatever the schema
+    let invalid = documents
+        .iter()
+        .any(|value| value_to_json(value).is_ok_and(|json| !validator.is_valid(&json)));
+    invalid.then(|| {
+        format!("the file does not match the schema, and listing why needs more than {listing}")
+    })
+}
+
+/// Whether the errors of `documents` could hold more than `budget` bytes: applications per value
+/// times the sum over all values of the bytes of the value's subtree, its path and the longest
+/// schema string.
+fn retains_more_than(documents: &[Value], per_value: cost::PerValue, budget: usize) -> bool {
+    let limit = budget / per_value.cost().max(1);
+    // A value, its depth, the length of its path and of the key it is under
+    let mut pending: Vec<(&Value, usize, usize, usize)> =
+        documents.iter().map(|value| (value, 1, 0, 0)).collect();
+    let mut total = 0_usize;
+    while let Some((value, depth, path, key)) = pending.pop() {
+        let text = match value {
+            Value::String(text) => text.len(),
+            Value::BigInt(int) => int.canonical().len(),
+            Value::Float(float) => float.to_string().len(),
+            _ => 0,
+        };
+        // A value is part of the subtree of each of its `depth` ancestors and itself
+        let subtrees = (NODE_BYTES + key)
+            .saturating_add(text)
+            .saturating_mul(depth);
+        // Counted again for the key, which errors of `propertyNames` copy
+        let copied = subtrees
+            .saturating_add(path)
+            .saturating_add(per_value.longest());
+        total = total.saturating_add(copied.saturating_mul(per_value.per_member()));
+        if total > limit {
+            return true;
+        }
+        // `/` and, at worst, every byte of the key escaped
+        let member = |value, key: &Value| {
+            let key = key.key_text().map_or(0, |text| text.len());
+            (value, depth + 1, path + 2 * key + 1, key)
+        };
+        match value {
+            Value::Sequence(items) => {
+                pending.extend(items.iter().map(|item| (item, depth + 1, path + 21, 0)));
+            }
+            Value::Mapping(entries) => {
+                pending.extend(entries.iter().map(|(key, value)| member(value, key)));
+            }
+            Value::Set(members) => pending.extend(members.into_iter().map(|k| member(k, k))),
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Whether validating `documents` needs more than `budget` applications: one instance per
+/// document, sequence item and mapping value or set member, and per key under `propertyNames`.
+fn holds_more_than(documents: &[Value], per_value: cost::PerValue, budget: usize) -> bool {
+    let max = per_value.values_within(budget);
+    let per_member = per_value.per_member();
+    let mut pending: Vec<&Value> = documents.iter().collect();
+    let mut count = pending.len();
+    while let Some(value) = pending.pop() {
+        if count > max {
+            break;
+        }
+        match value {
+            Value::Sequence(items) => {
+                count += items.len();
+                pending.extend(items);
+            }
+            Value::Mapping(entries) => {
+                count += entries.len() * per_member;
+                pending.extend(entries.values());
+            }
+            Value::Set(members) => count += members.len() * per_member,
+            _ => {}
+        }
+    }
+    count > max
 }
 
 /// A node that a violation names, or an ancestor of one.
@@ -663,6 +798,74 @@ mod tests {
             .filter(|d| d.code.as_str() == "schema")
             .map(|d| (d.span.start.line().get(), d.span.start.column().get()))
             .collect()
+    }
+
+    #[test]
+    fn both_budgets_are_exceeded_only_beyond_their_boundary() {
+        // Each item costs 1000: its own schema and 999 required names
+        let names: Vec<String> = (0..999).map(|i| i.to_string()).collect();
+        let schema = serde_json::json!({"items": {"required": names}});
+        let validator = jsonschema::validator_for(&schema).unwrap();
+        let sandbox = Sandbox {
+            root: PathBuf::new(),
+        };
+        let per_value = cost::check(&schema, "file:///s.json", sandbox).unwrap();
+        // A sequence that holds `values` values, itself included
+        let over = |values: usize, item: Value| {
+            let documents = [Value::Sequence(vec![item; values - 1])];
+            over_budget(&validator, per_value, &documents)
+        };
+        // Only objects need the names, so strings match and empty mappings do not
+        let valid = || Value::String(String::new());
+        let invalid = || Value::Mapping(fast_yaml_core::Mapping::new());
+
+        let listed = MAX_REPORTED_APPLICATIONS / 1000;
+        assert_eq!(over(listed, invalid()), None);
+        let reason = over(listed + 1, invalid()).unwrap();
+        assert!(reason.contains("does not match the schema"), "{reason}");
+        assert_eq!(over(listed + 1, valid()), None);
+
+        let validated = MAX_FILE_APPLICATIONS / 1000;
+        assert_eq!(over(validated, valid()), None);
+        assert_eq!(
+            over(validated + 1, valid()).unwrap(),
+            format!("the file needs more than {MAX_FILE_APPLICATIONS} schema applications")
+        );
+    }
+
+    #[test]
+    fn mapping_keys_are_counted_only_under_property_names() {
+        let entries: fast_yaml_core::Mapping =
+            (0..10).map(|i| (Value::Int(i), Value::Null)).collect();
+        let documents = [Value::Mapping(entries)];
+        let per_value = |schema: &Json| {
+            let sandbox = Sandbox {
+                root: PathBuf::new(),
+            };
+            cost::check(schema, "file:///s.json", sandbox).unwrap()
+        };
+        // The mapping and its 10 values, then its 10 keys as well
+        let values = per_value(&serde_json::json!({"additionalProperties": {}}));
+        assert!(!holds_more_than(&documents, values, 11));
+        assert!(holds_more_than(&documents, values, 10));
+        let keys = per_value(&serde_json::json!({"propertyNames": {}}));
+        assert!(!holds_more_than(&documents, keys, 21));
+        assert!(holds_more_than(&documents, keys, 20));
+    }
+
+    #[test]
+    fn retained_bytes_are_exceeded_only_beyond_their_estimate() {
+        let schema = serde_json::json!({"items": {"pattern": "abcdefghij"}});
+        let sandbox = Sandbox {
+            root: PathBuf::new(),
+        };
+        let per_value = cost::check(&schema, "file:///s.json", sandbox).unwrap();
+        assert_eq!((per_value.cost(), per_value.longest()), (1, 10));
+        let documents = [Value::Sequence(vec![Value::String("x".repeat(100))])];
+        // The sequence: 64 + 10; its item: (64 + 100) * 2 + 21 + 10
+        let estimate = 74 + 359;
+        assert!(!retains_more_than(&documents, per_value, estimate));
+        assert!(retains_more_than(&documents, per_value, estimate - 1));
     }
 
     #[test]

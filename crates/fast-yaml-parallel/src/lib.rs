@@ -83,6 +83,9 @@ mod processor;
 // New modules
 mod files;
 mod io;
+#[cfg(feature = "markdown")]
+#[cfg_attr(docsrs, doc(cfg(feature = "markdown")))]
+pub mod markdown;
 mod pool;
 mod result;
 mod scan_ahead;
@@ -97,7 +100,9 @@ pub use atomic::{
 pub use config::{Config, MIN_PARALLEL_ITEMS};
 pub use error::{Error, ErrorKind, Result};
 pub use fast_yaml_core::Value;
+pub use fast_yaml_core::events::EventTape;
 pub use fast_yaml_core::limits::{MaxDocuments, MaxInputBytes};
+pub use processor::ParallelPlan;
 
 // File-level parallelism
 pub use files::{
@@ -181,6 +186,57 @@ pub fn parse_parallel(input: &str) -> Result<Vec<Value>> {
 /// ```
 pub fn parse_parallel_with_config(input: &str, config: &Config) -> Result<Vec<Value>> {
     processor::process_parallel(input, config)
+}
+
+/// Records the parser events of multi-document YAML in parallel, for a binding that builds its own
+/// values on the calling thread.
+///
+/// Replay the tapes with a [`TapeReader`](fast_yaml_core::events::TapeReader) and
+/// [`load_documents`](fast_yaml_core::host_load::load_documents). Replay raises the error a
+/// sequential load raises, at the same position: a stream that fails in any chunk is recorded
+/// again in one piece. Recursive aliases are recorded, not rejected.
+///
+/// # Errors
+///
+/// Returns error if the input size or the document count exceeds its limit, the input holds a
+/// character YAML does not allow, or the thread pool cannot be built. Parse errors are kept in
+/// the tapes.
+///
+/// # Examples
+///
+/// ```
+/// use fast_yaml_core::events::{Event, TapeReader};
+/// use fast_yaml_parallel::{Config, parse_parallel_tapes};
+///
+/// let tapes = parse_parallel_tapes("---\nfoo: 1\n---\nbar: 2", &Config::default())?;
+/// let documents = TapeReader::new(tapes)
+///     .filter(|item| matches!(item, Ok(item) if matches!(item.event, Event::DocumentStart { .. })))
+///     .count();
+/// assert_eq!(documents, 2);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+pub fn parse_parallel_tapes(input: &str, config: &Config) -> Result<Vec<EventTape>> {
+    processor::record_parallel(input, config)
+}
+
+/// Like [`parse_parallel_tapes`] for a host that can load text itself: when nothing would run in
+/// parallel it records no events and answers [`ParallelPlan::Direct`].
+///
+/// # Errors
+///
+/// Like [`parse_parallel_tapes`].
+///
+/// # Examples
+///
+/// ```
+/// use fast_yaml_parallel::{Config, ParallelPlan, plan_parallel_load};
+///
+/// let plan = plan_parallel_load("foo: 1", &Config::default())?;
+/// assert!(matches!(plan, ParallelPlan::Direct));
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+pub fn plan_parallel_load(input: &str, config: &Config) -> Result<ParallelPlan> {
+    processor::plan_parallel(input, config)
 }
 
 /// Process multiple YAML files in parallel.

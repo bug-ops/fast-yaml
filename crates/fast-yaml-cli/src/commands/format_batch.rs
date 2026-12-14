@@ -84,7 +84,8 @@ pub fn execute_batch(
         ParallelConfig::new()
             .with_workers(target.workers)
             .with_max_input_bytes(max_input)
-            .with_scan_ahead_policy(scan_ahead),
+            .with_scan_ahead_policy(scan_ahead)
+            .with_markdown(target.discovery.markdown),
     );
 
     let result = match write {

@@ -12,6 +12,7 @@ categories = ["parsing", "concurrency"]
 
 [dependencies]
 fast-yaml-core = { workspace = true }
+pulldown-cmark = { workspace = true, optional = true }
 rayon = { workspace = true }
 tempfile = { workspace = true }
 thiserror = { workspace = true }
@@ -33,6 +34,7 @@ proptest = { workspace = true }
 tempfile = { workspace = true }
 
 [features]
+markdown = ["dep:pulldown-cmark"]
 tracing = ["dep:tracing"]
 
 [[bench]]

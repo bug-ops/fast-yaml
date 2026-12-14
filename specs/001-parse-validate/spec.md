@@ -191,6 +191,7 @@ THEN  "✓ YAML is valid", blank line, "Statistics:", "  Keys: 2", "  Max depth:
 | FR-035 | WHEN a mapping carries a core `!!set` tag THE SYSTEM SHALL load a `Value::Set`; a member with a non-null value SHALL fail with `ParseError::SetValue` unless `SetValues::Ignore`. | must |
 | FR-036 | WHEN `KeyDomain::StringKeys` or `KeyDomain::Python` is selected THE SYSTEM SHALL fail with `ParseError::Key` at the later key when two keys of different types share a canonical key text (or, for `Python`, compare equal in Python). `KeyDomain::Yaml` (default) SHALL never collide. | must |
 | FR-037 | THE SYSTEM SHALL validate merge values on the event stream before duplicate keys collapse, so the first invalid merge in document order is reported from every entry point. | must |
+| FR-038 | `EventStream::linking_recursive_aliases()` (implies anchor sharing) SHALL let an alias to a collection still being defined pass through, so a consumer that builds host objects can make a cycle. Such an alias SHALL stay an error as a `<<` value or item (`ParseError::Syntax`, "still being defined") and as a `!!set` value (the set-value error); as a key it is a collection the consumer rejects. `fast_yaml_core::host_load::{EventSource, HostBuilder, load_documents}` is the shared loader that Python and Node.js build on. The CLI, the core `Value` loaders and the other event-stream modes SHALL keep rejecting recursive aliases (#830). | must |
 
 ### 3.5 API surface
 

@@ -170,6 +170,7 @@ THEN  stderr shows "YAML resource limit exceeded at line 4, column 9: nesting de
 | FR-024 | WHEN a block scalar header is followed by end of input THE SYSTEM SHALL treat its value as the empty string and write it as `|-` (`a: |` becomes `a: |-`; `saphyr-parser` 0.3.3). | SHOULD |
 | FR-025 | WHEN blank lines separate nodes THE SYSTEM SHALL write at most one per run by default; the `format.blank-lines` config key (`0`, `1`, `preserve`) changes this ([[012-comment-preservation/spec]]). | MUST |
 | FR-026 | WHEN `fy format` runs THE SYSTEM SHALL read the `format:` section of the config file (`--config FILE`, `--no-config`, or discovery from the working directory, as `fy lint` does); a config file that fails to load SHALL fail the command with exit 1, also when it is discovered and has no `format:` section. Bare `fy` (no subcommand) formats with the default style. Feature `linter` only. | MUST |
+| FR-027 | `fy format --markdown` formats the YAML embedded in Markdown files and keeps every other byte ([[016-markdown-embedded-yaml/spec]], #769). | should |
 
 ## 4. Key entities and types
 

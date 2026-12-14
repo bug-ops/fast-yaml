@@ -1171,6 +1171,8 @@ pub struct LintContext<'a> {
     full_scan: OnceLock<SourceScan<'a>>,
     /// Limits of the lazy scans a context runs itself.
     parse_limits: ParseLimits,
+    /// Line of the larger file that the first line of the source is.
+    first_line: OneBased,
     lines: OnceLock<Vec<&'a str>>,
     line_metadata: OnceLock<Vec<LineMetadata>>,
     flow_index: OnceLock<FlowIndex>,
@@ -1205,6 +1207,7 @@ impl<'a> LintContext<'a> {
             scan: OnceLock::new(),
             full_scan: OnceLock::new(),
             parse_limits: ParseLimits::default(),
+            first_line: OneBased::FIRST,
             lines: OnceLock::new(),
             line_metadata: OnceLock::new(),
             flow_index: OnceLock::new(),
@@ -1236,6 +1239,16 @@ impl<'a> LintContext<'a> {
     pub const fn with_parse_limits(mut self, limits: ParseLimits) -> Self {
         self.parse_limits = limits;
         self
+    }
+
+    pub(crate) const fn with_first_line(mut self, first_line: OneBased) -> Self {
+        self.first_line = first_line;
+        self
+    }
+
+    /// The number a message gives to `line` of the source.
+    pub(crate) const fn file_line(&self, line: OneBased) -> OneBased {
+        OneBased::from_index(line.index() + self.first_line.index())
     }
 
     /// Returns the original source text.

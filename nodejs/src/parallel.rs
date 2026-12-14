@@ -7,11 +7,15 @@
     reason = "napi hands arguments over by value, and it copies item attributes onto its glue, where a per-function expectation stays unfulfilled"
 )]
 
-use crate::conversion::yaml_to_js;
+use crate::graph_loader::{LoadError, Wanted, load_tapes, load_yaml};
 use crate::limits::{Removal, max_input_bytes, parse_limits, reject_removed_option, workers};
 use crate::options::{U32_MAX, checked_opt_uint};
-use fast_yaml_core::{KeyDomain, LimitKind, ParseError};
-use fast_yaml_parallel::{Config as RustParallelConfig, parse_parallel_with_config};
+use crate::parser::is_blank;
+use fast_yaml_core::events::EventTape;
+use fast_yaml_core::{LimitKind, ParseError};
+use fast_yaml_parallel::{
+    Config as RustParallelConfig, ParallelPlan, parse_parallel_tapes, plan_parallel_load,
+};
 use napi::{
     Env, Task,
     bindgen_prelude::{AsyncTask, Unknown, panic_to_error},
@@ -68,19 +72,39 @@ pub struct ParallelConfig {
     pub max_scan_ahead: Option<f64>,
 }
 
-/// Maps a parallel-parse failure to a JS error; the document cap is an argument error.
-fn parse_error(error: &fast_yaml_parallel::Error) -> napi::Error {
+/// Maps a load failure to a JS error, worded like the sequential loaders; the document cap is an
+/// argument error.
+fn load_error(error: &LoadError) -> napi::Error {
     match error {
-        fast_yaml_parallel::Error::Parse {
-            source:
-                ParseError::LimitExceeded {
-                    kind: LimitKind::Documents(_),
-                    ..
-                },
+        LoadError::Parse(ParseError::LimitExceeded {
+            kind: LimitKind::Documents(_),
             ..
-        } => napi::Error::new(napi::Status::InvalidArg, error.to_string()),
+        }) => napi::Error::new(napi::Status::InvalidArg, error.message()),
+        LoadError::Parse(_) => napi::Error::from_reason(error.message()),
+        LoadError::Host(host) => napi::Error::new(host.status, host.reason.clone()),
+    }
+}
+
+/// Maps a failure before any event is read.
+fn parallel_error(error: fast_yaml_parallel::Error) -> napi::Error {
+    match error {
+        fast_yaml_parallel::Error::Parse { source, .. } => load_error(&LoadError::Parse(source)),
         other => napi::Error::from_reason(other.to_string()),
     }
+}
+
+/// Records the events of every chunk; a blank stream has none, like `safeLoadAll`.
+fn record(input: &str, config: &RustParallelConfig) -> napi::Result<Vec<EventTape>> {
+    let tapes = parse_parallel_tapes(input, config).map_err(parallel_error)?;
+    Ok(if is_blank(input) { Vec::new() } else { tapes })
+}
+
+/// [`record`], unless the input can be loaded directly on this thread.
+fn plan(input: &str, config: &RustParallelConfig) -> napi::Result<ParallelPlan> {
+    if is_blank(input) {
+        return record(input, config).map(ParallelPlan::Tapes);
+    }
+    plan_parallel_load(input, config).map_err(parallel_error)
 }
 
 impl ParallelConfig {
@@ -89,9 +113,7 @@ impl ParallelConfig {
         let workers = workers("threadCount", self.thread_count)?;
         let min_chunk_size = checked_opt_uint("minChunkSize", self.min_chunk_size, 1, U32_MAX)?;
 
-        let mut config = RustParallelConfig::new()
-            .with_key_domain(KeyDomain::StringKeys)
-            .with_workers(workers);
+        let mut config = RustParallelConfig::new().with_workers(workers);
         reject_removed_option(
             "maxInputSize",
             self.max_input_size.is_some(),
@@ -178,30 +200,30 @@ pub fn parse_parallel(
         }
     };
 
-    // Parse in parallel
-    let values = match parse_parallel_with_config(&yaml_str, &rust_config) {
-        Ok(v) => v,
+    let plan = match plan(&yaml_str, &rust_config) {
+        Ok(plan) => plan,
         Err(e) => {
-            let e = parse_error(&e);
             let code = (e.status != napi::Status::GenericFailure).then(|| e.status.as_ref());
             env.throw_error(&e.reason, code)?;
             return Ok(Vec::new());
         }
     };
 
-    // Convert to JavaScript
-    let mut js_docs = Vec::with_capacity(values.len());
-    for value in &values {
-        match yaml_to_js(env, value) {
-            Ok(v) => js_docs.push(v),
-            Err(e) => {
-                env.throw_error(&e.to_string(), None)?;
-                return Ok(Vec::new());
+    let loaded = match plan {
+        ParallelPlan::Direct => load_yaml(env, &yaml_str, rust_config.parse_limits(), Wanted::All),
+        ParallelPlan::Tapes(tapes) => load_tapes(env, tapes),
+    };
+    loaded.or_else(|e| {
+        match &e {
+            LoadError::Host(host) => env.throw_error(&host.to_string(), None)?,
+            LoadError::Parse(_) => {
+                let e = load_error(&e);
+                let code = (e.status != napi::Status::GenericFailure).then(|| e.status.as_ref());
+                env.throw_error(&e.reason, code)?;
             }
         }
-    }
-
-    Ok(js_docs)
+        Ok(Vec::new())
+    })
 }
 
 // -------------------------------------------------------------------------
@@ -215,7 +237,7 @@ pub struct ParseParallelTask {
 }
 
 impl Task for ParseParallelTask {
-    type Output = Vec<fast_yaml_parallel::Value>;
+    type Output = Vec<EventTape>;
     type JsValue = Vec<Unknown<'static>>;
 
     fn compute(&mut self) -> napi::Result<Self::Output> {
@@ -223,7 +245,7 @@ impl Task for ParseParallelTask {
             // Validate config in compute phase to properly return errors to user
             let rust_config = self.config.to_rust_config()?;
 
-            parse_parallel_with_config(&self.yaml_str, &rust_config).map_err(|e| parse_error(&e))
+            record(&self.yaml_str, &rust_config)
         })
     }
 
@@ -234,14 +256,13 @@ impl Task for ParseParallelTask {
     #[allow(unsafe_code, reason = "calls to_static; SAFETY comment at the call")]
     fn resolve(&mut self, env: Env, output: Self::Output) -> napi::Result<Self::JsValue> {
         contain_panic(|| {
-            let mut js_docs = Vec::with_capacity(output.len());
-            for value in &output {
-                let js = yaml_to_js(&env, value)?;
-                // SAFETY: `js` is created and returned inside this `resolve` call, which napi-rs
-                // converts to raw values before the call's handle scope closes.
-                js_docs.push(unsafe { to_static(js) });
-            }
-            Ok(js_docs)
+            let documents = load_tapes(&env, output).map_err(|e| load_error(&e))?;
+            Ok(documents
+                .into_iter()
+                // SAFETY: each value is created and returned inside this `resolve` call, which
+                // napi-rs converts to raw values before the call's handle scope closes.
+                .map(|js| unsafe { to_static(js) })
+                .collect())
         })
     }
 }

@@ -6,6 +6,7 @@
 use std::path::PathBuf;
 
 use fast_yaml_parallel::Workers;
+use fast_yaml_parallel::markdown::MarkdownFiles;
 
 use crate::cli::BatchArgs;
 use crate::discovery::{BatchSource, DiscoveryConfig, InputPath};
@@ -23,6 +24,13 @@ pub struct BatchTarget {
 }
 
 impl BatchTarget {
+    /// Adds Markdown files to the selection when `markdown` embeds them.
+    #[must_use]
+    pub const fn with_markdown(mut self, markdown: MarkdownFiles) -> Self {
+        self.discovery.markdown = markdown;
+        self
+    }
+
     fn new(source: BatchSource, args: &BatchArgs) -> Self {
         Self {
             source,

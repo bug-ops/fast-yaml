@@ -574,15 +574,15 @@ class TestAutoTune:
 
 
 class TestParseParallelLoader:
-    """parse_parallel shares the core loader's key order and alias rules."""
+    """parse_parallel shares the sequential loader's key order and alias rules."""
 
     def test_duplicate_key_keeps_first_position_and_last_value(self):
         [doc] = core_parse_parallel("b: 1\na: 2\nb: 3\n")
         assert list(doc.items()) == [("b", 3), ("a", 2)]
 
-    def test_recursive_alias_is_an_error(self):
-        with pytest.raises(ValueError, match="still being defined"):
-            core_parse_parallel("&a [*a]")
+    def test_recursive_alias_builds_a_cycle(self):
+        [doc] = core_parse_parallel("&a [*a]")
+        assert doc[0] is doc
 
 
 def test_parse_parallel_keeps_its_docstring():

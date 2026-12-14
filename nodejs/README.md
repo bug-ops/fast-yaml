@@ -263,17 +263,25 @@ for (const d of lint('a: 1\na: 2\na: 3\na: 4\n', { maxDiagnostics: 2 })) {
 // diagnostic-limit output truncated: 1 more diagnostic not shown (1 error); limit is 2 per file
 ```
 
-Cyclic data is dumped with anchors and aliases:
+### Aliases and cycles
+
+An anchor and its aliases load as one shared object, and a recursive alias loads as a cycle. `JSON.stringify` throws on a cyclic result. Cyclic data is dumped with anchors and aliases, so it round-trips:
 
 ```typescript
-import { safeDump } from 'fastyaml-rs';
+import { safeDump, safeLoad } from 'fastyaml-rs';
 
 const list: unknown[] = [1];
 list.push(list);
-safeDump(list); // '&anchor1\n- 1\n- *anchor1\n'
+const text = safeDump(list); // '&anchor1\n- 1\n- *anchor1\n'
+
+const loaded = safeLoad(text) as unknown[];
+loaded[1] === loaded; // true
+
+const [a, b] = safeLoad('[&p {x: 1}, *p]') as object[];
+a === b; // true
 ```
 
-The loaders reject recursive aliases, so this output cannot be loaded back.
+Copy a shared object before changing it if the change must not show up under its other aliases. A recursive alias used as a `<<` merge value is an error.
 
 `rules` is the same mapping as `rules:` in the `fy lint --config` file, so option keys are
 kebab-case. An entry is a severity (`error`, `warning`, `info`, `hint`, any case), `'enable'`,
@@ -356,7 +364,18 @@ safeLoad('null'); // null
 | `{a: 1, b: 2}`         | `Object`        |
 | `!!set {a, b}`         | `{a: null, b: null}` (js-yaml form) |
 
-`safeDump` throws for binary data (`Buffer`, typed arrays, `DataView`, `ArrayBuffer`, `SharedArrayBuffer`), `RegExp` and `Error` objects, which have no YAML representation.
+`safeDump` throws for binary data (`Buffer`, typed arrays, `DataView`, `ArrayBuffer`, `SharedArrayBuffer`), `RegExp` and `Error` objects, which have no YAML representation. `WeakMap`, `WeakSet`, `Promise`, boxed symbols and async iterators throw too.
+
+Any other iterable (a generator, `map.values()`, `URLSearchParams`, an object with `Symbol.iterator`) is consumed and written as a sequence; `Set`, `Map` and binary data keep the rules above. Boxed primitives are written as their values:
+
+```typescript
+import { safeDump } from 'fastyaml-rs';
+
+safeDump({ ids: [1, 2].values(), name: new String('ab') });
+// 'ids:\n  - 1\n  - 2\nname: ab\n'
+```
+
+On Node.js 22.0 to 22.2, boxed primitives, `WeakMap`, `WeakSet` and `Promise` are recognised only when they come from the current realm (not from a `node:vm` context).
 
 Floats are written with a dot and a signed exponent so YAML 1.1 readers such as PyYAML read them as floats (`1e300` becomes `1.0e+300`). `safeDump` writes a JavaScript `Set` as a `!!set` and a `Map` as a mapping, so the round trip
 through `safeLoad` is one-way (a `!!set` loads as an object). Two `Set` members or `Map` keys that
@@ -407,6 +426,8 @@ Pre-built binaries are available for:
 | Linux (musl)  | x64          |
 | macOS         | x64, ARM64   |
 | Windows       | x64, ARM64   |
+
+npm refuses to install the package on other operating systems or CPU architectures. On an unsupported combination that npm still accepts (such as ARM64 musl), loading the package throws an error that names your platform and the supported ones.
 
 ## Development
 

@@ -36,7 +36,6 @@ use pyo3::prelude::*;
 use pyo3::types::PyList;
 
 mod batch;
-mod conversion;
 mod dump;
 pub(crate) mod event_loader;
 pub(crate) mod limits;
@@ -366,7 +365,8 @@ pub(crate) fn check_output_len(len: usize) -> PyResult<()> {
 ///     `max_documents`: Maximum documents in the stream, 1..=10M (default: 100 000); more raises `ValueError`
 ///
 /// Returns:
-///     The parsed YAML document as Python objects (dict, list, str, int, float, bool, None)
+///     The parsed YAML document as Python objects (dict, list, str, int, float, bool, None).
+///     Every alias is the very object of its anchor; a recursive alias (`&a [*a]`) builds a cycle.
 ///
 /// Raises:
 ///     `ValueError`: If the YAML is invalid or input exceeds size limit (100MB), or it holds

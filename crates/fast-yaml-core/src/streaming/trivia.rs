@@ -201,6 +201,36 @@ impl<'a> TriviaReader<'a> {
         }
     }
 
+    /// Reads the comments and blank lines above the `?` or `:` of an entry with an empty key.
+    ///
+    /// Such a key has no text to read up to, so its comments would otherwise go to the value.
+    pub(super) fn empty_key(&mut self, before: &mut Vec<Trivia<'a>>, after: &mut Vec<Trivia<'a>>) {
+        let bytes = self.source.as_bytes();
+        let mut i = self.pos;
+        // The last `:` met: an earlier one belongs to the previous entry.
+        let mut colon = None;
+        while let Some(&byte) = bytes.get(i) {
+            match byte {
+                b' ' | b'\t' | b'\r' | b'\n' => i += 1,
+                b'#' => i = line_end(self.source, i),
+                b'?' if is_blank_or_end(bytes, i + 1) => return self.gap(i, before, after),
+                b':' if is_blank_or_end(bytes, i + 1) => {
+                    colon = Some(i);
+                    i += 1;
+                }
+                b'&' | b'!' => {
+                    while !is_blank_or_end(bytes, i) {
+                        i += 1;
+                    }
+                }
+                _ => break,
+            }
+        }
+        if let Some(colon) = colon {
+            self.gap(colon, before, after);
+        }
+    }
+
     /// Reads the comment ending the line of the last content, if nothing else follows it.
     pub(super) fn tail(&mut self, out: &mut Vec<Trivia<'a>>) {
         if !self.after_content {

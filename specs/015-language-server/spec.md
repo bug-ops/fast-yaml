@@ -28,7 +28,7 @@ Non-goals: code actions, formatting, hover, completion, incremental sync, per-do
 | ID | Requirement |
 |----|-------------|
 | FR-001 | THE SYSTEM SHALL announce full text document sync only and publish diagnostics (with the document version, source `fy`, the rule code) on open and change; closing a document publishes an empty list. |
-| FR-002 | `file:` documents of this machine (empty or `localhost` authority) SHALL use the config found from the server's working directory, as `fy lint` does, including config `ignore`, per-rule `ignore` for saved paths and the schema; other documents use default settings with the default limits. |
+| FR-002 | `file:` documents of this machine (empty or `localhost` authority) SHALL use the config found from the server's working directory, as `fy lint` does, including config `ignore`, per-rule `ignore` for saved paths and the schema; other documents use default settings with the default limits. A discovered schema is subject to the per-file budget ([[014-schema-validation/spec]] FR-008). |
 | FR-003 | Positions SHALL be zero-based lines and UTF-16 columns, a byte order mark counted; lines end at `\n`, `\r\n` or `\r`. |
 | FR-004 | A syntax error is one diagnostic; a buffer over `max-input-bytes`, an unusable reloaded schema or a panic while linting is one diagnostic at 0:0 for that document, and the server keeps running. |
 | FR-005 | A schema file whose size or modification time changed SHALL be reloaded before the next publish; config files are read only at start. |

@@ -5,6 +5,7 @@ use crate::config::{Config, MIN_PARALLEL_ITEMS};
 use crate::error::{Error, Result};
 use crate::pool;
 use crate::workers::Workers;
+use fast_yaml_core::events::EventTape;
 use fast_yaml_core::limits::StreamBudget;
 use fast_yaml_core::{
     DocumentCount, LineCount, LoadOptions, NormalizedInput, ParseError, ParseResult, Parser, Value,
@@ -22,12 +23,7 @@ use rayon::prelude::*;
 /// - The chunk count, or later the parsed document count, exceeds `ParseLimits::max_documents`
 /// - Any document fails to parse
 pub fn process_parallel(input: &str, config: &Config) -> Result<Vec<Value>> {
-    config.max_input_bytes().check(input.len())?;
-
-    let normalized = NormalizedInput::new(input).map_err(|source| Error::Parse {
-        index: source.document_index().get(),
-        source,
-    })?;
+    let normalized = normalize(input, config)?;
     let chunks = chunk_documents(&normalized, Some(config.parse_limits().max_documents))?;
 
     // A BOM-only stream is one null document, like `Parser::parse_all`.
@@ -42,16 +38,121 @@ fn parse_chunks(chunks: &[Chunk<'_>], config: &Config) -> Result<Vec<Value>> {
     let budget = StreamBudget::new(config.parse_limits());
     let options = LoadOptions::new().with_keys(config.key_domain());
 
+    dispatch(
+        chunks,
+        config,
+        || parse_sequential(chunks, &budget, options),
+        || parse_chunks_parallel(chunks, &budget, options),
+    )?
+}
+
+/// How a load of one stream by [`plan_parallel_load`](crate::plan_parallel_load) proceeds.
+///
+/// # Examples
+///
+/// ```
+/// use fast_yaml_parallel::{Config, ParallelPlan, plan_parallel_load};
+///
+/// let plan = plan_parallel_load("foo: 1", &Config::default())?;
+/// assert!(matches!(plan, ParallelPlan::Direct));
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+#[derive(Debug)]
+pub enum ParallelPlan {
+    /// Nothing runs in parallel: load the whole input directly, with the parse limits of the
+    /// configuration.
+    Direct,
+    /// The recorded events of the chunks.
+    Tapes(Vec<EventTape>),
+}
+
+/// Records the events of each chunk, chunked and limited like [`process_parallel`].
+///
+/// If any chunk fails, the whole stream is recorded again as one tape, so errors equal a
+/// sequential load.
+///
+/// # Errors
+///
+/// Returns error if the input size or the chunk count exceeds its limit, the input holds a
+/// character YAML does not allow, or the thread pool cannot be built.
+pub fn record_parallel(input: &str, config: &Config) -> Result<Vec<EventTape>> {
+    let normalized = normalize(input, config)?;
+    let chunks = chunk_documents(&normalized, Some(config.parse_limits().max_documents))?;
+    record_chunks(&normalized, &chunks, config)
+}
+
+/// Like [`record_parallel`], but records nothing when the chunks would be read sequentially.
+///
+/// # Errors
+///
+/// Like [`record_parallel`].
+pub fn plan_parallel(input: &str, config: &Config) -> Result<ParallelPlan> {
+    let normalized = normalize(input, config)?;
+    let chunks = chunk_documents(&normalized, Some(config.parse_limits().max_documents))?;
+    if !chunks.is_empty() && should_use_sequential(&chunks, config) {
+        return Ok(ParallelPlan::Direct);
+    }
+    record_chunks(&normalized, &chunks, config).map(ParallelPlan::Tapes)
+}
+
+fn record_chunks(
+    normalized: &NormalizedInput<'_>,
+    chunks: &[Chunk<'_>],
+    config: &Config,
+) -> Result<Vec<EventTape>> {
+    if chunks.is_empty() && normalized.original_len() > 0 {
+        return Ok(vec![EventTape::implicit_null()]);
+    }
+
+    let budget = StreamBudget::new(config.parse_limits());
+    let record = |chunk: &Chunk<'_>| {
+        EventTape::record(&chunk.input, &budget, LineCount::new(chunk.origin.line))
+    };
+    let tapes: Vec<EventTape> = dispatch(
+        chunks,
+        config,
+        || chunks.iter().map(record).collect(),
+        || chunks.par_iter().map(record).collect(),
+    )?;
+
+    // Chunk-local errors differ from stream errors, so a failed stream is recorded again whole.
+    if tapes.iter().any(EventTape::is_failed) {
+        drop(tapes);
+        let budget = StreamBudget::new(config.parse_limits());
+        return Ok(vec![EventTape::record(
+            normalized,
+            &budget,
+            LineCount::ZERO,
+        )]);
+    }
+    Ok(tapes)
+}
+
+fn normalize<'a>(input: &'a str, config: &Config) -> Result<NormalizedInput<'a>> {
+    config.max_input_bytes().check(input.len())?;
+    NormalizedInput::new(input).map_err(|source| Error::Parse {
+        index: source.document_index().get(),
+        source,
+    })
+}
+
+/// Runs `sequential` or, when that pays off, `parallel` inside the configured thread pool.
+fn dispatch<T: Send>(
+    chunks: &[Chunk<'_>],
+    config: &Config,
+    sequential: impl FnOnce() -> T,
+    parallel: impl FnOnce() -> T + Send,
+) -> Result<T> {
     // Parallelism is not worthwhile for small inputs
     if should_use_sequential(chunks, config) {
-        return parse_sequential(chunks, &budget, options);
+        return Ok(sequential());
     }
 
     let pool = pool::for_config(config).map_err(Error::ThreadPool)?;
-    pool.map_or_else(
-        || parse_chunks_parallel(chunks, &budget, options),
-        |pool| pool.install(|| parse_chunks_parallel(chunks, &budget, options)),
-    )
+    Ok(match pool {
+        Some(pool) => pool.install(parallel),
+        None => parallel(),
+    })
 }
 
 /// Determines if sequential processing is more efficient.

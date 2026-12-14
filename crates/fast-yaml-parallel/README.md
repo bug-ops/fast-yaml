@@ -125,6 +125,14 @@ let result = process_files(&files);
 assert!(result.is_success());
 ```
 
+## YAML in Markdown
+
+The `markdown` feature (off by default) adds the `markdown` module, which finds the YAML front matter and `yaml`/`yml` fences of a Markdown file and formats them in place. It also adds the `Error::Markdown` variant.
+
+```toml
+fast-yaml-parallel = { version = "0.8", features = ["markdown"] }
+```
+
 ## Configuration
 
 | Option | Default | Description |

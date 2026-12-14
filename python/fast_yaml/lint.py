@@ -27,6 +27,7 @@ if TYPE_CHECKING:
 ContextLine = _lint_module.ContextLine
 Diagnostic = _lint_module.Diagnostic
 DiagnosticContext = _lint_module.DiagnosticContext
+JsonFormatter = _lint_module.JsonFormatter
 LintConfig = _lint_module.LintConfig
 Linter = _lint_module.Linter
 Location = _lint_module.Location
@@ -41,6 +42,7 @@ __all__ = [
     "ContextLine",
     "Diagnostic",
     "DiagnosticContext",
+    "JsonFormatter",
     "LintConfig",
     "Linter",
     "Location",

@@ -36,14 +36,15 @@ pub const MAX_CONFIG_FILE_BYTES: usize = 1 << 20;
 
 /// Top-level structure of a `.fast-yaml.yaml` config file.
 ///
-/// With `extends: default` or `extends: relaxed` the rules start from the matching yamllint
-/// preset (see [`Preset`]); without `extends` they start from the fast-yaml defaults. Any other
+/// With `extends` set to a preset name (`default`, `relaxed`, `kubernetes`, `github-actions`,
+/// `compose` or `gitlab-ci`, see [`Preset`]) the rules start from that preset, even when a file
+/// of that name exists; without `extends` they start from the fast-yaml defaults. Any other
 /// `extends` value is the path of another config file, resolved against the directory of the
 /// file that names it (yamllint resolves it against the working directory). The extended file is
 /// loaded first, recursively (at most [`MAX_EXTENDS_DEPTH`] files deep, cycles are rejected), and
 /// the rules of the extending file are applied over it like over a preset. `max-input-bytes`,
-/// `max-scan-ahead`, `max-diagnostics` and `ignore` are inherited when the extending file does not set them;
-/// `yaml-files` is not inherited, as in yamllint.
+/// `max-scan-ahead`, `max-diagnostics` and `ignore` are inherited when the extending file does not
+/// set them; `yaml-files` is not inherited, as in yamllint.
 ///
 /// `ignore` and `yaml-files` select the files `fy lint` visits and follow yamllint's semantics.
 /// `ignore-from-file` names one file or a list of files (relative to the config file's

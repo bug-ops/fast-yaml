@@ -1,4 +1,4 @@
-//! Built-in presets mirroring yamllint's `default` and `relaxed` configurations.
+//! Built-in presets: yamllint's `default` and `relaxed`, and ecosystem overlays on `default`.
 
 use std::fmt;
 use std::str::FromStr;
@@ -17,13 +17,17 @@ use crate::rules::{FloatValuesOptions, IndentationOptions, QuotedStringsOptions,
 /// Error returned when a string is not a preset name.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
-#[error("unknown preset '{}', expected 'default' or 'relaxed'", echo(.name, KEY_LIMIT))]
+#[error(
+    "unknown preset '{}', expected 'default', 'relaxed', 'kubernetes', 'github-actions', \
+     'compose' or 'gitlab-ci'",
+    echo(.name, KEY_LIMIT)
+)]
 pub struct UnknownPresetError {
     /// The rejected preset name.
     pub name: String,
 }
 
-/// A yamllint configuration that `extends` can start from.
+/// A built-in configuration that `extends` can start from.
 ///
 /// Every preset spells out all yamllint rules, enabled or not, with yamllint's option
 /// defaults, so a rule that a preset disables behaves like yamllint once it is re-enabled.
@@ -66,6 +70,14 @@ pub struct UnknownPresetError {
 ///
 /// Rules that only fast-yaml has (`lint-directive`) keep their fast-yaml defaults.
 ///
+/// # Ecosystem presets
+///
+/// `kubernetes`, `github-actions`, `compose` and `gitlab-ci` are `default` with the rule
+/// overrides of the preset of the same name in
+/// [ryl v0.30.1](https://github.com/owenlamont/ryl/tree/v0.30.1/src/config/init/presets).
+/// Their settings for rules and options that only ryl has (`merge-keys`, `tags`,
+/// `extra-required-flow` and the `format` table) are left out.
+///
 /// # Examples
 ///
 /// ```
@@ -75,6 +87,10 @@ pub struct UnknownPresetError {
 /// let default = "default".parse::<Preset>().unwrap().rules();
 /// assert!(default.document_start.enabled);
 /// assert!(!default.quoted_strings.enabled);
+///
+/// let actions = Preset::GithubActions.rules();
+/// assert!(!actions.truthy.options.check_keys);
+/// assert!(!actions.line_length.enabled);
 ///
 /// let relaxed = Preset::Relaxed.rules();
 /// assert!(!relaxed.document_start.enabled);
@@ -86,6 +102,14 @@ pub enum Preset {
     Default,
     /// yamllint's `relaxed` configuration.
     Relaxed,
+    /// Kubernetes and Kustomize manifests: no `---`, any sequence indentation, no `.nan`/`.inf`.
+    Kubernetes,
+    /// GitHub Actions workflows: `on:` is not a truthy value and lines may be long.
+    GithubActions,
+    /// Docker Compose files, which omit `---`.
+    Compose,
+    /// GitLab CI pipelines: no `---`, lines may be long.
+    GitlabCi,
 }
 
 impl Preset {
@@ -95,6 +119,10 @@ impl Preset {
         match self {
             Self::Default => "default",
             Self::Relaxed => "relaxed",
+            Self::Kubernetes => "kubernetes",
+            Self::GithubActions => "github-actions",
+            Self::Compose => "compose",
+            Self::GitlabCi => "gitlab-ci",
         }
     }
 
@@ -104,6 +132,10 @@ impl Preset {
         match self {
             Self::Default => default_rules(),
             Self::Relaxed => relaxed_rules(),
+            Self::Kubernetes => kubernetes_rules(),
+            Self::GithubActions => github_actions_rules(),
+            Self::Compose => compose_rules(),
+            Self::GitlabCi => gitlab_ci_rules(),
         }
     }
 }
@@ -121,6 +153,10 @@ impl FromStr for Preset {
         match s {
             "default" => Ok(Self::Default),
             "relaxed" => Ok(Self::Relaxed),
+            "kubernetes" => Ok(Self::Kubernetes),
+            "github-actions" => Ok(Self::GithubActions),
+            "compose" => Ok(Self::Compose),
+            "gitlab-ci" => Ok(Self::GitlabCi),
             _ => Err(UnknownPresetError { name: s.to_owned() }),
         }
     }
@@ -248,6 +284,35 @@ fn relaxed_rules() -> RulesConfig {
     rules
 }
 
+fn compose_rules() -> RulesConfig {
+    let mut rules = default_rules();
+    disable(&mut rules.document_start);
+    rules
+}
+
+fn kubernetes_rules() -> RulesConfig {
+    let mut rules = compose_rules();
+    rules.indentation.options.indent_sequences = IndentSequences::Whatever;
+    rules.float_values.enabled = true;
+    rules.float_values.options.forbid_nan = true;
+    rules.float_values.options.forbid_inf = true;
+    rules
+}
+
+fn gitlab_ci_rules() -> RulesConfig {
+    let mut rules = compose_rules();
+    disable(&mut rules.line_length);
+    rules
+}
+
+fn github_actions_rules() -> RulesConfig {
+    let mut rules = gitlab_ci_rules();
+    rules.brackets.options.max_spaces_inside = Limit::Max(1);
+    rules.indentation.options.indent_sequences = IndentSequences::Whatever;
+    rules.truthy.options.check_keys = false;
+    rules
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -270,13 +335,21 @@ mod tests {
 
     #[test]
     fn names_round_trip() {
-        for preset in [Preset::Default, Preset::Relaxed] {
+        for preset in [
+            Preset::Default,
+            Preset::Relaxed,
+            Preset::Kubernetes,
+            Preset::GithubActions,
+            Preset::Compose,
+            Preset::GitlabCi,
+        ] {
             assert_eq!(preset.as_str().parse::<Preset>(), Ok(preset));
             assert_eq!(preset.to_string(), preset.as_str());
         }
         assert_eq!(
             "strict".parse::<Preset>().unwrap_err().to_string(),
-            "unknown preset 'strict', expected 'default' or 'relaxed'"
+            "unknown preset 'strict', expected 'default', 'relaxed', 'kubernetes', \
+             'github-actions', 'compose' or 'gitlab-ci'"
         );
     }
 
@@ -384,5 +457,101 @@ mod tests {
             assert_eq!(relaxed.severity(name), default.severity(name), "{name}");
         }
         assert_eq!(relaxed.truthy.options, default.truthy.options);
+    }
+
+    #[test]
+    fn ecosystem_presets_overlay_default() {
+        let default = Preset::Default.rules();
+        for (preset, changed) in [
+            (Preset::Compose, &[RuleName::DocumentStart][..]),
+            (
+                Preset::Kubernetes,
+                &[
+                    RuleName::DocumentStart,
+                    RuleName::FloatValues,
+                    RuleName::Indentation,
+                ],
+            ),
+            (
+                Preset::GitlabCi,
+                &[RuleName::DocumentStart, RuleName::LineLength],
+            ),
+            (
+                Preset::GithubActions,
+                &[
+                    RuleName::DocumentStart,
+                    RuleName::LineLength,
+                    RuleName::Brackets,
+                    RuleName::Indentation,
+                    RuleName::Truthy,
+                ],
+            ),
+        ] {
+            let mut rules = preset.rules();
+            assert!(!rules.is_enabled(RuleName::DocumentStart), "{preset}");
+            for &name in changed {
+                match name {
+                    RuleName::DocumentStart => {
+                        rules.document_start = default.document_start.clone();
+                    }
+                    RuleName::FloatValues => rules.float_values = default.float_values.clone(),
+                    RuleName::Indentation => rules.indentation = default.indentation.clone(),
+                    RuleName::LineLength => rules.line_length = default.line_length.clone(),
+                    RuleName::Brackets => rules.brackets = default.brackets.clone(),
+                    RuleName::Truthy => rules.truthy = default.truthy.clone(),
+                    other => panic!("unexpected override of {other}"),
+                }
+            }
+            assert_eq!(rules, default, "{preset}");
+        }
+    }
+
+    #[test]
+    fn compose_only_drops_the_document_marker() {
+        let rules = Preset::Compose.rules();
+        assert!(!rules.document_start.enabled);
+        assert!(rules.line_length.enabled);
+    }
+
+    /// ryl keeps `line-length` at its default of 80 here.
+    #[test]
+    fn kubernetes_overrides() {
+        let rules = Preset::Kubernetes.rules();
+        assert!(!rules.document_start.enabled);
+        assert_eq!(
+            rules.indentation.options.indent_sequences,
+            IndentSequences::Whatever
+        );
+        assert!(rules.float_values.enabled);
+        assert!(rules.float_values.options.forbid_nan);
+        assert!(rules.float_values.options.forbid_inf);
+        assert!(!rules.float_values.options.require_numeral_before_decimal);
+        assert!(rules.line_length.enabled);
+        assert_eq!(
+            rules.line_length.options.max.map(std::num::NonZero::get),
+            Some(80)
+        );
+    }
+
+    #[test]
+    fn gitlab_ci_overrides() {
+        let rules = Preset::GitlabCi.rules();
+        assert!(!rules.document_start.enabled);
+        assert!(!rules.line_length.enabled);
+        assert!(rules.truthy.options.check_keys);
+    }
+
+    #[test]
+    fn github_actions_overrides() {
+        let rules = Preset::GithubActions.rules();
+        assert!(!rules.document_start.enabled);
+        assert!(!rules.line_length.enabled);
+        assert_eq!(rules.brackets.options.max_spaces_inside, Limit::Max(1));
+        assert_eq!(
+            rules.indentation.options.indent_sequences,
+            IndentSequences::Whatever
+        );
+        assert!(rules.truthy.enabled);
+        assert!(!rules.truthy.options.check_keys);
     }
 }

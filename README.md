@@ -135,6 +135,8 @@ fy lint --format github .      # CI output: github, sarif or parsable
 fy lint --diff config.yaml     # Preview mechanical fixes
 fy lint --fix config.yaml      # Apply them
 fy lint --schema schema.json config.yaml  # Validate against a JSON Schema
+fy lint --markdown docs/       # Lint YAML front matter and fenced blocks in Markdown
+fy format --markdown -i docs/  # Format them, leaving the prose alone
 fy lsp                         # Language server for editors (stdio)
 
 # Batch mode (directories, globs, multiple files)
@@ -147,7 +149,7 @@ fy lint --max-input-bytes 10MiB big.yaml  # Reject inputs over 10 MiB (KiB/MiB/G
 
 Every `fy` command rejects inputs over 100 MiB by default, like the library and bindings; `--max-input-bytes` (alias `--max-input-size`) raises or lowers it. `fy lint` also reads the limit from `max-input-bytes: <integer bytes>` in `.fast-yaml.yaml` (fast-yaml-only key, no size suffixes; leave it out of files shared with yamllint); the flag overrides the config key. A config file that `fy lint` discovers on its own can only lower `max-input-bytes`, `max-scan-ahead` and `max-diagnostics`; raise them with `--config <FILE>` or the flag.
 
-`fy lint` reads yamllint-style configuration: `extends: default|relaxed|<file>`, yamllint rule names (`trailing-spaces`, `key-duplicates`, `anchors`), per-rule `ignore`/`ignore-from-file`, `locale: C` and the `indentation` options `spaces`, `indent-sequences` and `check-multi-line-strings`. `indentation`, `quoted-strings`, `key-ordering` and `empty-values` are checked against yamllint 1.38 output; remaining differences are listed in `specs/003-lint/spec.md`.
+`fy lint` reads yamllint-style configuration: `extends: default|relaxed|kubernetes|github-actions|compose|gitlab-ci|<file>` (a preset name wins over a file of the same name), yamllint rule names (`trailing-spaces`, `key-duplicates`, `anchors`), per-rule `ignore`/`ignore-from-file`, `locale: C` and the `indentation` options `spaces`, `indent-sequences` and `check-multi-line-strings`. `indentation`, `quoted-strings`, `key-ordering` and `empty-values` are checked against yamllint 1.38 output; remaining differences are listed in `specs/003-lint/spec.md`.
 
 > [!TIP]
 > Batch mode activates automatically for directories, globs, or multiple files. Supports parallel processing, include/exclude patterns, and respects `.gitignore`. A run that finds no YAML files exits 1.
@@ -187,6 +189,8 @@ printf '{"properties": {"port": {"maximum": 65535}}}\n' > schema.json
 fy lint --format parsable --schema schema.json config.yaml
 # .../config.yaml:1:7: [error] 99999 is greater than the maximum of 65535 (schema)
 ```
+
+`--markdown` applies `lint` and `format` to the YAML front matter and `yaml`/`yml` fences of `.md` files. See the [CLI README](crates/fast-yaml-cli/README.md#yaml-in-markdown).
 
 `fy lsp` publishes the same diagnostics to an editor over stdio. See the [CLI README](crates/fast-yaml-cli/README.md#lint-yaml).
 

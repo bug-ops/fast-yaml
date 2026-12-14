@@ -72,12 +72,7 @@ impl super::SourceRule for InvalidAnchorsRule {
         config: &LintConfig,
         sink: &mut DiagnosticSink<'_>,
     ) {
-        scan_anchors(
-            context.source(),
-            context.source_context(),
-            config.rules.invalid_anchor.options,
-            sink,
-        );
+        scan_anchors(context, config.rules.invalid_anchor.options, sink);
     }
 }
 
@@ -123,13 +118,13 @@ impl ScanState {
 // ── Main scan function ─────────────────────────────────────────────────────
 
 fn scan_anchors(
-    source: &str,
-    source_context: &SourceContext<'_>,
+    context: &LintContext,
     options: InvalidAnchorsOptions,
     sink: &mut DiagnosticSink<'_>,
 ) {
+    let source = context.source();
     let mut scan = AnchorScan {
-        source_context,
+        source_context: context.source_context(),
         options,
         state: ScanState::new(),
         seen: HashMap::new(),
@@ -137,7 +132,7 @@ fn scan_anchors(
     };
 
     for (line_idx, (line_start_offset, line)) in source_lines(source).enumerate() {
-        let line_number = OneBased::from_index(line_idx);
+        let line_number = context.file_line(OneBased::from_index(line_idx));
         let state = &mut scan.state;
 
         // ── Document boundary: reset anchor map ──────────────────────────

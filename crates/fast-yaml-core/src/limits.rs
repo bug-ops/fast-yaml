@@ -953,6 +953,18 @@ struct Frame {
     children: Subtree,
 }
 
+/// What the loader behind the guard does with an alias, which decides the limits that apply.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum AnchorUse {
+    /// Clones the anchored node; an alias to a node still being defined is an error.
+    #[default]
+    Copied,
+    /// Shares the anchored node; an alias to a node still being defined is an error.
+    Shared,
+    /// Shares the anchored node, and an alias to a node still being defined makes a cycle.
+    Linked,
+}
+
 /// Streaming enforcer of [`ParseLimits`] over parser events.
 ///
 /// Feed every event, in order, to [`observe`](Self::observe) before handing it to a
@@ -970,8 +982,8 @@ pub(crate) struct LimitGuard {
     doc_start: usize,
     /// Estimated memory of the copies of anchored collections holding anchors in the document.
     anchor_copies: usize,
-    /// Whether the loader clones anchored nodes, so nested anchors multiply memory.
-    clones_anchors: bool,
+    /// What the loader does with aliases; only clones make nested anchors multiply memory.
+    anchor_use: AnchorUse,
     // Anchors below this id belong to earlier documents and are out of scope.
     doc_anchor_floor: usize,
     cursor: DocumentCursor,
@@ -1026,7 +1038,7 @@ impl LimitGuard {
             max_anchor_seen: 0,
             doc_start: 0,
             anchor_copies: 0,
-            clones_anchors: true,
+            anchor_use: AnchorUse::Copied,
             doc_anchor_floor: 0,
             cursor: DocumentCursor::default(),
         }
@@ -1044,7 +1056,17 @@ impl LimitGuard {
     /// [`LimitKind::AnchorCopies`] check that only bounds copies.
     #[must_use]
     pub const fn sharing_anchors(mut self) -> Self {
-        self.clones_anchors = false;
+        if matches!(self.anchor_use, AnchorUse::Copied) {
+            self.anchor_use = AnchorUse::Shared;
+        }
+        self
+    }
+
+    /// Declares that the loader shares anchored nodes and builds cycles, so an alias may refer to
+    /// a node that is still being defined.
+    #[must_use]
+    pub const fn linking_recursive_aliases(mut self) -> Self {
+        self.anchor_use = AnchorUse::Linked;
         self
     }
 
@@ -1135,12 +1157,20 @@ impl LimitGuard {
             ));
         }
         // Absent means the anchor's collection is still open (`&a [*a]`).
-        let subtree = self.completed.get(&id).copied().ok_or_else(|| {
-            ParseError::Syntax(SyntaxError::recursive_alias(
-                SourcePosition::from_span(span),
-                self.document(),
-            ))
-        })?;
+        let subtree = match (self.completed.get(&id), self.anchor_use) {
+            (Some(subtree), _) => *subtree,
+            // A link costs one node: nothing is expanded.
+            (None, AnchorUse::Linked) => Subtree {
+                bytes: NODE_BYTES,
+                ..Subtree::default()
+            },
+            (None, AnchorUse::Copied | AnchorUse::Shared) => {
+                return Err(ParseError::Syntax(SyntaxError::recursive_alias(
+                    SourcePosition::from_span(span),
+                    self.document(),
+                )));
+            }
+        };
         self.budget
             .charge_alias(subtree.bytes)
             .map_err(|kind| self.exceeded(kind, span))?;
@@ -1162,7 +1192,7 @@ impl LimitGuard {
     /// runs on the subtree's closing event, before any loader clones it.
     fn complete(&mut self, anchor: usize, subtree: Subtree, span: Span) -> ParseResult<()> {
         if anchor > 0 {
-            if subtree.anchored && self.clones_anchors {
+            if subtree.anchored && self.anchor_use == AnchorUse::Copied {
                 self.anchor_copies = self.anchor_copies.saturating_add(subtree.copy);
                 let limit = self.budget.limits.max_alias_bytes;
                 let source = source_end(span).saturating_sub(self.doc_start);

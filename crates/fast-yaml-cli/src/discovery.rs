@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use fast_yaml_core::fs::{DisplayPath, EscapedText};
+use fast_yaml_parallel::markdown::MarkdownFiles;
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 
 use crate::error::{DiscoveryError, PathError, StdinLineCause};
@@ -77,6 +78,8 @@ pub struct DiscoveryConfig {
     pub follow_symlinks: bool,
     /// File selection from a lint config file (`ignore`, `yaml-files`)
     pub file_filter: FileFilter,
+    /// Whether Markdown files are selected as well, unless `--include` names the patterns
+    pub markdown: MarkdownFiles,
 }
 
 impl Default for DiscoveryConfig {
@@ -89,6 +92,7 @@ impl Default for DiscoveryConfig {
             respect_gitignore: true,
             follow_symlinks: false,
             file_filter: FileFilter::default(),
+            markdown: MarkdownFiles::AsYaml,
         }
     }
 }
@@ -118,6 +122,13 @@ impl DiscoveryConfig {
     )]
     pub fn with_file_filter(mut self, filter: FileFilter) -> Self {
         self.file_filter = filter;
+        self
+    }
+
+    /// Set whether Markdown files are selected (builder pattern).
+    #[must_use]
+    pub const fn with_markdown(mut self, markdown: MarkdownFiles) -> Self {
+        self.markdown = markdown;
         self
     }
 
@@ -451,6 +462,11 @@ impl FileDiscovery {
             path.file_name()
                 .is_some_and(|file_name| self.include_matcher.is_match(file_name))
         };
+        if !matches!(self.config.include, IncludePatterns::User(_))
+            && self.config.markdown.embeds(path)
+        {
+            return true;
+        }
         match (&self.config.include, self.config.file_filter.selects(path)) {
             (IncludePatterns::Default | IncludePatterns::DefaultWithYamllint, Some(selected)) => {
                 selected || (explicit && by_name())

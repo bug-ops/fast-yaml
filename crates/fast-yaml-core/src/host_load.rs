@@ -1,0 +1,464 @@
+//! The loading driver shared by the language bindings: the twin of [`walk_host`](crate::walk_host).
+//!
+//! [`load_documents`] reads parser events from an [`EventSource`] and builds host values through
+//! a [`HostBuilder`]. It owns every structural loading rule (anchors, aliases and cycles, pending
+//! and `<<` keys, `!!set` members, the implicit null document), so a binding only says how its
+//! own scalars and containers are made.
+//!
+//! A container is created empty at its start event and filled at its end event, so an alias
+//! inside it refers to the very object that will be filled: recursive aliases build cycles.
+
+use std::collections::HashMap;
+
+use crate::events::{AnchorId, Event, EventItem, EventStream, ScalarStyle, Tag, TapeReader};
+use crate::merge::{NodeRole, is_set_tag};
+use crate::{DocumentIndex, ParseError, ParseResult, SourcePosition, SyntaxError};
+
+/// Parser events a [`load_documents`] call reads: a live [`EventStream`] or the recorded
+/// [`TapeReader`].
+pub trait EventSource<'a> {
+    /// The next event, `None` at the end of the source.
+    fn next_item(&mut self) -> Option<ParseResult<EventItem<'a>>>;
+
+    /// Zero-based index of the document the next event belongs to.
+    fn document(&self) -> DocumentIndex;
+
+    /// Whether a source that holds no document still stands for one null document.
+    fn null_when_empty(&self) -> bool;
+}
+
+impl<'a> EventSource<'a> for EventStream<'a> {
+    fn next_item(&mut self) -> Option<ParseResult<EventItem<'a>>> {
+        self.next()
+    }
+
+    fn document(&self) -> DocumentIndex {
+        Self::document(self)
+    }
+
+    fn null_when_empty(&self) -> bool {
+        self.has_text()
+    }
+}
+
+impl<'a> EventSource<'a> for TapeReader {
+    fn next_item(&mut self) -> Option<ParseResult<EventItem<'a>>> {
+        self.next()
+    }
+
+    fn document(&self) -> DocumentIndex {
+        Self::document(self)
+    }
+
+    fn null_when_empty(&self) -> bool {
+        // Each tape already records its own null document.
+        false
+    }
+}
+
+/// Which container a [`HostBuilder::open`] call creates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContainerKind {
+    /// A sequence.
+    Sequence,
+    /// A mapping.
+    Mapping,
+    /// A `!!set` mapping, of which only the keys are kept.
+    Set,
+}
+
+/// An explicit mapping pair with the position of its key.
+#[derive(Debug)]
+pub struct Pair<N> {
+    /// The key.
+    pub key: N,
+    /// The value.
+    pub value: N,
+    /// Where the key starts.
+    pub at: SourcePosition,
+}
+
+/// The value of a mapping's `<<` key with the position of that key.
+#[derive(Debug)]
+pub struct Merge<N> {
+    /// The value to merge; already validated to be a mapping or a sequence of mappings.
+    pub value: N,
+    /// Where the `<<` key starts.
+    pub at: SourcePosition,
+}
+
+/// Creates a binding's values for [`load_documents`].
+///
+/// Implementors may assume that every container passed to a `close_*` method was returned by
+/// [`open`](Self::open) for the matching [`ContainerKind`] and is closed exactly once, that the
+/// children handed over are complete except for containers that hold them (cycles), and that a
+/// `<<` value never is such a container. They must guarantee that [`share`](Self::share) yields
+/// a handle to the same host value, never a copy.
+pub trait HostBuilder {
+    /// Handle to a host value.
+    type Node;
+    /// Failure of the binding; parse errors convert into it.
+    type Error: From<ParseError>;
+
+    /// Another handle to the value of `node`, for an alias.
+    fn share(&mut self, node: &Self::Node) -> Self::Node;
+
+    /// The null value.
+    ///
+    /// # Errors
+    ///
+    /// Returns the binding's error when the host cannot create it.
+    fn null(&mut self) -> Result<Self::Node, Self::Error>;
+
+    /// The value of a scalar.
+    ///
+    /// # Errors
+    ///
+    /// Returns the binding's error when the host cannot create it.
+    fn scalar(
+        &mut self,
+        value: &str,
+        style: ScalarStyle,
+        tag: Option<&Tag<'_>>,
+    ) -> Result<Self::Node, Self::Error>;
+
+    /// An empty container, filled by the matching `close_*` call.
+    ///
+    /// # Errors
+    ///
+    /// Returns the binding's error when the host cannot create it.
+    fn open(&mut self, kind: ContainerKind) -> Result<Self::Node, Self::Error>;
+
+    /// Rejects a node that cannot be a mapping key or set member.
+    ///
+    /// # Errors
+    ///
+    /// Returns the binding's error for a key the host cannot hold.
+    fn check_key(&mut self, key: &Self::Node) -> Result<(), Self::Error>;
+
+    /// Called when the value of a key arrives, before anything after it is read, so a binding
+    /// whose keys can collide reports the collision in document order.
+    ///
+    /// # Errors
+    ///
+    /// Returns the binding's error for a colliding key.
+    fn check_pair(
+        &mut self,
+        mapping: &Self::Node,
+        key: &Self::Node,
+        at: SourcePosition,
+        document: DocumentIndex,
+    ) -> Result<(), Self::Error> {
+        let _ = (mapping, key, at, document);
+        Ok(())
+    }
+
+    /// Fills a sequence.
+    ///
+    /// # Errors
+    ///
+    /// Returns the binding's error when the host cannot store the items.
+    fn close_sequence(
+        &mut self,
+        sequence: &Self::Node,
+        items: Vec<Self::Node>,
+    ) -> Result<(), Self::Error>;
+
+    /// Fills a mapping; `pairs` are in document order and `merge` is the last `<<` value.
+    ///
+    /// # Errors
+    ///
+    /// Returns the binding's error for keys it cannot tell apart or values it cannot store.
+    fn close_mapping(
+        &mut self,
+        mapping: &Self::Node,
+        merge: Option<Merge<Self::Node>>,
+        pairs: Vec<Pair<Self::Node>>,
+        document: DocumentIndex,
+    ) -> Result<(), Self::Error>;
+
+    /// Fills a set with its members and their positions.
+    ///
+    /// # Errors
+    ///
+    /// Returns the binding's error for members it cannot tell apart or store.
+    fn close_set(
+        &mut self,
+        set: &Self::Node,
+        members: Vec<(Self::Node, SourcePosition)>,
+        document: DocumentIndex,
+    ) -> Result<(), Self::Error>;
+}
+
+/// A mapping key whose value has not arrived yet.
+enum PendingKey<N> {
+    Merge(SourcePosition),
+    Key(N, SourcePosition),
+}
+
+/// What an open container collects as its children arrive.
+enum Children<N> {
+    Sequence(Vec<N>),
+    Mapping {
+        merge: Option<Merge<N>>,
+        pairs: Vec<Pair<N>>,
+        key: Option<PendingKey<N>>,
+    },
+    Set {
+        members: Vec<(N, SourcePosition)>,
+        key: Option<(N, SourcePosition)>,
+    },
+}
+
+struct OpenNode<N> {
+    node: N,
+    children: Children<N>,
+}
+
+impl<N> OpenNode<N> {
+    const fn new(node: N, kind: ContainerKind) -> Self {
+        let children = match kind {
+            ContainerKind::Sequence => Children::Sequence(Vec::new()),
+            ContainerKind::Mapping => Children::Mapping {
+                merge: None,
+                pairs: Vec::new(),
+                key: None,
+            },
+            ContainerKind::Set => Children::Set {
+                members: Vec::new(),
+                key: None,
+            },
+        };
+        Self { node, children }
+    }
+
+    fn accept<B: HostBuilder<Node = N>>(
+        &mut self,
+        builder: &mut B,
+        value: N,
+        merge_key: bool,
+        at: SourcePosition,
+        document: DocumentIndex,
+    ) -> Result<(), B::Error> {
+        match &mut self.children {
+            Children::Sequence(items) => items.push(value),
+            Children::Mapping { merge, pairs, key } => match key.take() {
+                None if merge_key => *key = Some(PendingKey::Merge(at)),
+                None => {
+                    builder.check_key(&value)?;
+                    *key = Some(PendingKey::Key(value, at));
+                }
+                // A repeated `<<` keeps only the last value; the validator checked every one.
+                Some(PendingKey::Merge(at)) => *merge = Some(Merge { value, at }),
+                Some(PendingKey::Key(key, at)) => {
+                    builder.check_pair(&self.node, &key, at, document)?;
+                    pairs.push(Pair { key, value, at });
+                }
+            },
+            Children::Set { members, key } => match key.take() {
+                None => {
+                    builder.check_key(&value)?;
+                    *key = Some((value, at));
+                }
+                Some((member, at)) => {
+                    builder.check_pair(&self.node, &member, at, document)?;
+                    members.push((member, at));
+                }
+            },
+        }
+        Ok(())
+    }
+
+    fn close<B: HostBuilder<Node = N>>(
+        self,
+        builder: &mut B,
+        document: DocumentIndex,
+    ) -> Result<N, B::Error> {
+        let Self { node, children } = self;
+        match children {
+            Children::Sequence(items) => builder.close_sequence(&node, items)?,
+            Children::Mapping { merge, pairs, .. } => {
+                builder.close_mapping(&node, merge, pairs, document)?;
+            }
+            Children::Set { members, .. } => builder.close_set(&node, members, document)?,
+        }
+        Ok(node)
+    }
+}
+
+/// Builds the root value of every document of `source`, without recursion: open containers live
+/// on a heap stack, so nesting depth (bounded by the limits of the source) costs no thread stack.
+///
+/// # Examples
+///
+/// A host that only counts the children of each container:
+///
+/// ```
+/// use fast_yaml_core::events::{EventStream, ScalarStyle, Tag};
+/// use fast_yaml_core::host_load::{ContainerKind, HostBuilder, Merge, Pair, load_documents};
+/// use fast_yaml_core::{DocumentIndex, NormalizedInput, ParseError, ParseLimits, SourcePosition};
+///
+/// #[derive(Default)]
+/// struct Counter(Vec<usize>);
+///
+/// impl HostBuilder for Counter {
+///     type Node = usize;
+///     type Error = ParseError;
+///
+///     fn share(&mut self, node: &usize) -> usize {
+///         *node
+///     }
+///     fn null(&mut self) -> Result<usize, ParseError> {
+///         self.open(ContainerKind::Sequence)
+///     }
+///     fn scalar(&mut self, _: &str, _: ScalarStyle, _: Option<&Tag<'_>>) -> Result<usize, ParseError> {
+///         self.null()
+///     }
+///     fn open(&mut self, _: ContainerKind) -> Result<usize, ParseError> {
+///         self.0.push(0);
+///         Ok(self.0.len() - 1)
+///     }
+///     fn check_key(&mut self, _: &usize) -> Result<(), ParseError> {
+///         Ok(())
+///     }
+///     fn close_sequence(&mut self, node: &usize, items: Vec<usize>) -> Result<(), ParseError> {
+///         self.0[*node] = items.len();
+///         Ok(())
+///     }
+///     fn close_mapping(
+///         &mut self,
+///         node: &usize,
+///         _: Option<Merge<usize>>,
+///         pairs: Vec<Pair<usize>>,
+///         _: DocumentIndex,
+///     ) -> Result<(), ParseError> {
+///         self.0[*node] = pairs.len();
+///         Ok(())
+///     }
+///     fn close_set(
+///         &mut self,
+///         node: &usize,
+///         members: Vec<(usize, SourcePosition)>,
+///         _: DocumentIndex,
+///     ) -> Result<(), ParseError> {
+///         self.0[*node] = members.len();
+///         Ok(())
+///     }
+/// }
+///
+/// let input = NormalizedInput::new("&a [1, *a]")?;
+/// let mut source = EventStream::new(&input, ParseLimits::default()).linking_recursive_aliases();
+/// let mut counter = Counter::default();
+/// let roots = load_documents(&mut counter, &mut source)?;
+/// assert_eq!(counter.0[roots[0]], 2);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+///
+/// # Errors
+///
+/// Returns the first parse error of the source or failure of the builder, in document order.
+pub fn load_documents<'a, B: HostBuilder>(
+    builder: &mut B,
+    source: &mut impl EventSource<'a>,
+) -> Result<Vec<B::Node>, B::Error> {
+    let mut documents = Vec::new();
+    while let Some(item) = source.next_item() {
+        match item?.event {
+            Event::DocumentStart { .. } => documents.push(load_document(builder, source)?),
+            Event::StreamEnd => break,
+            _ => {}
+        }
+    }
+    if documents.is_empty() && source.null_when_empty() {
+        documents.push(builder.null()?);
+    }
+    Ok(documents)
+}
+
+fn load_document<'a, B: HostBuilder>(
+    builder: &mut B,
+    source: &mut impl EventSource<'a>,
+) -> Result<B::Node, B::Error> {
+    // Anchors never cross documents, and ids restart in every recorded chunk.
+    let mut anchors: HashMap<AnchorId, B::Node> = HashMap::new();
+    let mut stack: Vec<OpenNode<B::Node>> = Vec::new();
+    while let Some(item) = source.next_item() {
+        let EventItem {
+            event, at, role, ..
+        } = item?;
+        let finished = match event {
+            Event::Scalar {
+                value,
+                style,
+                anchor,
+                tag,
+            } => {
+                let node = builder.scalar(&value, style, tag.as_ref())?;
+                if let Some(id) = anchor {
+                    anchors.insert(id, builder.share(&node));
+                }
+                node
+            }
+            Event::Alias(id) => {
+                // The source rejects an alias to an unknown anchor, and every anchored container
+                // is registered at its start, so a miss cannot come from a valid stream.
+                let node = anchors.get(&id).ok_or_else(|| {
+                    ParseError::Syntax(SyntaxError::recursive_alias(at, source.document()))
+                })?;
+                builder.share(node)
+            }
+            Event::SequenceStart { anchor, .. } => {
+                open(
+                    builder,
+                    &mut stack,
+                    &mut anchors,
+                    ContainerKind::Sequence,
+                    anchor,
+                )?;
+                continue;
+            }
+            Event::MappingStart { anchor, tag } => {
+                let kind = if tag.as_ref().is_some_and(is_set_tag) {
+                    ContainerKind::Set
+                } else {
+                    ContainerKind::Mapping
+                };
+                open(builder, &mut stack, &mut anchors, kind, anchor)?;
+                continue;
+            }
+            Event::SequenceEnd | Event::MappingEnd => {
+                let Some(node) = stack.pop() else {
+                    break;
+                };
+                node.close(builder, source.document())?
+            }
+            Event::DocumentEnd | Event::StreamEnd => break,
+            Event::DocumentStart { .. } | Event::StreamStart => continue,
+        };
+        // The role of a closing event is `None`; the merge key role belongs to scalars and
+        // aliases, which arrive here directly.
+        let merge_key = role == Some(NodeRole::MergeKey);
+        match stack.last_mut() {
+            Some(parent) => {
+                parent.accept(builder, finished, merge_key, at, source.document())?;
+            }
+            None => return Ok(finished),
+        }
+    }
+    builder.null()
+}
+
+fn open<B: HostBuilder>(
+    builder: &mut B,
+    stack: &mut Vec<OpenNode<B::Node>>,
+    anchors: &mut HashMap<AnchorId, B::Node>,
+    kind: ContainerKind,
+    anchor: Option<AnchorId>,
+) -> Result<(), B::Error> {
+    let node = builder.open(kind)?;
+    if let Some(id) = anchor {
+        anchors.insert(id, builder.share(&node));
+    }
+    stack.push(OpenNode::new(node, kind));
+    Ok(())
+}

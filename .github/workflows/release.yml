@@ -151,14 +151,14 @@ jobs:
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
           target: ${{ matrix.target }}
-          args: --release --out dist --manifest-path python/Cargo.toml -i python3.11
+          args: --release --locked --out dist --manifest-path python/Cargo.toml -i python3.11
           manylinux: auto
 
       - name: Build free-threaded wheel
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
           target: ${{ matrix.target }}
-          args: --release --out dist --manifest-path python/Cargo.toml -i python3.14t
+          args: --release --locked --out dist --manifest-path python/Cargo.toml -i python3.14t
           manylinux: auto
 
       - name: Upload wheels
@@ -202,14 +202,14 @@ jobs:
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
           target: ${{ matrix.target }}
-          args: --release --out dist --manifest-path python/Cargo.toml -i python3.11
+          args: --release --locked --out dist --manifest-path python/Cargo.toml -i python3.11
           manylinux: musllinux_1_2
 
       - name: Build free-threaded wheel
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
           target: ${{ matrix.target }}
-          args: --release --out dist --manifest-path python/Cargo.toml -i python3.14t
+          args: --release --locked --out dist --manifest-path python/Cargo.toml -i python3.14t
           manylinux: musllinux_1_2
 
       - name: Upload wheels
@@ -255,13 +255,13 @@ jobs:
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
           target: ${{ matrix.target }}
-          args: --release --out dist --manifest-path python/Cargo.toml -i python3.11
+          args: --release --locked --out dist --manifest-path python/Cargo.toml -i python3.11
 
       - name: Build free-threaded wheel
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
           target: ${{ matrix.target }}
-          args: --release --out dist --manifest-path python/Cargo.toml -i python3.14t
+          args: --release --locked --out dist --manifest-path python/Cargo.toml -i python3.14t
 
       - name: Upload wheels
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -304,7 +304,7 @@ jobs:
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
           target: ${{ matrix.target }}
-          args: --release --out dist --manifest-path python/Cargo.toml -i python3.11
+          args: --release --locked --out dist --manifest-path python/Cargo.toml -i python3.11
 
       - name: Upload wheels
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -329,10 +329,19 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+
       - name: Install uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: false
+
+      # maturin sdist has no --locked, so a stale Cargo.lock is rejected here
+      - name: Verify Cargo.lock is up to date
+        run: cargo metadata --locked --format-version 1 > /dev/null
 
       - name: Build sdist
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
@@ -493,7 +502,7 @@ jobs:
           sudo apt-get install -y musl-tools
 
       - name: Build fy
-        run: cargo build -p fast-yaml-cli --release --target ${{ matrix.settings.target }}
+        run: cargo build -p fast-yaml-cli --release --locked --target ${{ matrix.settings.target }}
 
       - name: Package archive (Unix)
         if: matrix.settings.archive == 'tar.gz'
@@ -606,6 +615,11 @@ jobs:
 
       - name: Install dependencies
         run: cd nodejs && pnpm install --frozen-lockfile
+
+      # napi build does not forward --locked, so a stale Cargo.lock is rejected here
+      - name: Verify Cargo.lock is up to date
+        run: cargo metadata --locked --format-version 1 > /dev/null
+        shell: bash
 
       - name: Build
         run: cd nodejs && pnpm run build --target ${{ matrix.settings.target }}

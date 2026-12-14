@@ -49,6 +49,7 @@ napi = { version = "3.17" }
 napi-build = { version = "2.7" }
 napi-derive = { version = "3.8" }
 pyo3 = { version = "0.30" }
+pulldown-cmark = { version = "0.13.6", default-features = false }
 rayon = { version = "1.12" }
 referencing = { version = "0.65", default-features = false }
 regex = { version = "1.13" }

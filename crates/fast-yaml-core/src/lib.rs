@@ -52,6 +52,7 @@ pub mod error;
 /// Guarded parser event stream for language bindings.
 pub mod events;
 pub mod fs;
+pub mod host_load;
 /// Validated, BOM-normalized parser input.
 pub mod input;
 /// Conversion of [`Value`] to the JSON data model.
@@ -99,7 +100,7 @@ pub use input::NormalizedInput;
 #[cfg(feature = "json")]
 #[cfg_attr(docsrs, doc(cfg(feature = "json")))]
 pub use json::{JsonError, value_to_json};
-pub use keys::{KeyError, KeyKind};
+pub use keys::{KeyError, KeyGuard, KeyKind};
 pub use limits::{
     DumpBudget, Indent, InputTooLarge, LimitKind, LimitRangeError, MaxAliasBytes, MaxDepth,
     MaxDocuments, MaxDumpNodes, MaxInputBytes, MaxOutputBytes, MaxScanAhead, MaxTagBytes,

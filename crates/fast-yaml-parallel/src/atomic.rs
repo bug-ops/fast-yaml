@@ -157,6 +157,7 @@ pub fn stat_identified(path: &Path) -> io::Result<(fs::Metadata, Option<FileId>)
 /// # Examples
 ///
 /// ```
+/// # use std::assert_matches;
 /// use fast_yaml_parallel::{AtomicWriteError, FileId, HardLinkPolicy, write_atomic_bound};
 ///
 /// let dir = tempfile::tempdir()?;
@@ -168,7 +169,7 @@ pub fn stat_identified(path: &Path) -> io::Result<(fs::Metadata, Option<FileId>)
 /// # if id.is_some() {
 /// let err = write_atomic_bound(&path, b"a: 2\n", HardLinkPolicy::WriteInPlace, id).unwrap_err();
 /// let payload = err.get_ref().and_then(|e| e.downcast_ref::<AtomicWriteError>());
-/// assert!(matches!(payload, Some(AtomicWriteError::TargetChanged(_))));
+/// assert_matches!(payload, Some(AtomicWriteError::TargetChanged(_)));
 /// # }
 /// # Ok::<(), std::io::Error>(())
 /// ```

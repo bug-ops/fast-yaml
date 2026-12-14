@@ -7,6 +7,7 @@
 //! the worker interleaving.
 
 use fast_yaml_cli::color::ColorMode;
+use fast_yaml_cli::markdown::{block_config, lint_blocks};
 use std::collections::HashMap;
 use std::fmt;
 use std::io::Write;
@@ -20,15 +21,16 @@ use anyhow::{Context, Result};
 use fast_yaml_core::fs::DisplayPath;
 use fast_yaml_core::limits::{MaxInputBytes, ParseLimits};
 use fast_yaml_core::{LimitKind, ParseError};
-use fast_yaml_linter::config::{CanonicalPath, MaxLintNodes};
+use fast_yaml_linter::config::{CanonicalPath, MaxDiagnostics, MaxLintNodes};
 use fast_yaml_linter::formatter::{
     FileReport as ReportedFile, Findings, JsonDiagnostic, ReportFormat, input_error_diagnostic,
     syntax_diagnostic,
 };
 use fast_yaml_linter::{
     Coloring, Diagnostic, DiagnosticContext, Formatter, LintConfig, LintError, LintSource, Linter,
-    TextFormatter,
+    SourceContext, TextFormatter,
 };
+use fast_yaml_parallel::markdown::MarkdownFiles;
 use fast_yaml_parallel::{
     Error as ParallelError, ScanAheadLane, ScanAheadPolicy, WorkerCount, read_file, shared_pool,
 };
@@ -107,7 +109,7 @@ struct Failed<X> {
 
 struct FileReport<P, X = ()> {
     path: PathBuf,
-    outcome: Result<Linted<P>, Failed<X>>,
+    outcome: Result<Linted<P>, Box<Failed<X>>>,
 }
 
 /// An output format: what a worker keeps of a file's diagnostics, and how the reports are
@@ -118,7 +120,7 @@ trait OutputFormat: Sync {
     type Salvage: Send;
 
     /// Reduces the diagnostics of a file with this `content` to what the emitter needs.
-    fn payload(&self, diagnostics: Vec<Diagnostic>, source: &LintSource<'_>) -> Self::Payload;
+    fn payload(&self, diagnostics: Vec<Diagnostic>, source: &SourceContext<'_>) -> Self::Payload;
 
     /// Reduces a failure to what the emitter needs; `content` is known when linting failed
     /// after reading.
@@ -151,17 +153,25 @@ struct ReportOutput {
 /// rejects for scan-ahead is linted again, one at a time, under the full limit.
 struct Linters {
     lane: ScanAheadLane,
-    first: Linter,
-    full: Linter,
+    files: LanePair,
+    /// The linters of the blocks of Markdown files.
+    blocks: LanePair,
+    markdown: MarkdownFiles,
+    max_diagnostics: MaxDiagnostics,
     /// Held while a file that may take more than its worker's share of the lint budget is
     /// linted, so the batch never holds two of them at once.
     heavy: Mutex<()>,
     share: usize,
 }
 
-impl Linters {
-    fn new(config: &LintConfig, policy: ScanAheadPolicy, workers: WorkerCount) -> Self {
-        let lane = ScanAheadLane::for_policy(policy, workers);
+/// One configuration at the two scan-ahead limits of the lane.
+struct LanePair {
+    first: Linter,
+    full: Linter,
+}
+
+impl LanePair {
+    fn new(config: &LintConfig, lane: &ScanAheadLane) -> Self {
         let first_limits = ParseLimits {
             max_scan_ahead: lane.first_limit(),
             ..config.parse_limits
@@ -169,6 +179,23 @@ impl Linters {
         Self {
             first: Linter::with_config(config.clone().with_parse_limits(first_limits)),
             full: Linter::with_config(config.clone()),
+        }
+    }
+}
+
+impl Linters {
+    fn new(
+        config: &LintConfig,
+        markdown: MarkdownFiles,
+        policy: ScanAheadPolicy,
+        workers: WorkerCount,
+    ) -> Self {
+        let lane = ScanAheadLane::for_policy(policy, workers);
+        Self {
+            files: LanePair::new(config, &lane),
+            blocks: LanePair::new(&block_config(config), &lane),
+            markdown,
+            max_diagnostics: config.max_diagnostics,
             heavy: Mutex::new(()),
             share: config.max_nodes.get() / workers.get(),
             lane,
@@ -176,15 +203,16 @@ impl Linters {
     }
 
     const fn max_input_bytes(&self) -> MaxInputBytes {
-        self.full.config().max_input_bytes
+        self.files.full.config().max_input_bytes
     }
 
     fn source<'a>(&self, content: &'a str) -> Result<LintSource<'a>, LintError> {
-        self.full.source(content)
+        self.files.full.source(content)
     }
 
     fn lint(
         &self,
+        pair: &LanePair,
         source: &LintSource<'_>,
         len: usize,
         path: &CanonicalPath,
@@ -196,9 +224,9 @@ impl Linters {
         self.lane.run(
             |limit| {
                 let linter = if limit == first {
-                    &self.first
+                    &pair.first
                 } else {
-                    &self.full
+                    &pair.full
                 };
                 linter.lint_source_file(source, path)
             },
@@ -230,10 +258,12 @@ fn lint_content<F: OutputFormat>(
     path: &Path,
     linter: &Linters,
     format: &F,
-) -> Result<Linted<F::Payload>, Failed<F::Salvage>> {
-    let failed = |failure: FileFailure, content: Option<&str>| Failed {
-        salvage: format.salvage(&failure, content),
-        failure,
+) -> Result<Linted<F::Payload>, Box<Failed<F::Salvage>>> {
+    let failed = |failure: FileFailure, content: Option<&str>| {
+        Box::new(Failed {
+            salvage: format.salvage(&failure, content),
+            failure,
+        })
     };
     let content = read_file(path, linter.max_input_bytes()).map_err(|source| {
         failed(
@@ -254,16 +284,25 @@ fn lint_content<F: OutputFormat>(
             Some(&content),
         )
     };
-    let source = linter.source(&content).map_err(lint_failed)?;
     // discovery yields canonical paths
     let canonical = CanonicalPath::assume_canonical(path.to_path_buf());
-    let diagnostics = linter
-        .lint(&source, content.len(), &canonical)
-        .map_err(lint_failed)?;
-    Ok(Linted {
+    let linted = |diagnostics: Vec<Diagnostic>, source: &SourceContext<'_>| Linted {
         has_errors: Verdict::of(&diagnostics) == Verdict::Fail,
-        payload: format.payload(diagnostics, &source),
-    })
+        payload: format.payload(diagnostics, source),
+    };
+
+    if linter.markdown.embeds(path) {
+        let diagnostics = lint_blocks(&content, linter.max_diagnostics, |source| {
+            linter.lint(&linter.blocks, source, source.as_str().len(), &canonical)
+        })
+        .map_err(lint_failed)?;
+        return Ok(linted(diagnostics, &SourceContext::new(&content)));
+    }
+    let source = linter.source(&content).map_err(lint_failed)?;
+    let diagnostics = linter
+        .lint(&linter.files, &source, content.len(), &canonical)
+        .map_err(lint_failed)?;
+    Ok(linted(diagnostics, &source.context()))
 }
 
 /// Execute batch linting on multiple files.
@@ -275,6 +314,7 @@ pub fn execute_lint_batch(
     common: &CommonConfig,
     target: &BatchTarget,
     lint_config: &LintConfig,
+    markdown: MarkdownFiles,
     format: LintFormat,
     scan_ahead: ScanAheadPolicy,
     output: &OutputWriter,
@@ -296,7 +336,7 @@ pub fn execute_lint_batch(
 
     let file_paths: Vec<PathBuf> = files.iter().map(|f| f.path.clone()).collect();
     output.ensure_not_inputs(file_paths.iter().map(PathBuf::as_path))?;
-    let linter = Linters::new(lint_config, scan_ahead, workers);
+    let linter = Linters::new(lint_config, markdown, scan_ahead, workers);
     let mut sink = output.sink()?;
 
     let any_errors = match format.output() {
@@ -457,15 +497,14 @@ impl OutputFormat for TextOutput {
 
     fn salvage(&self, _failure: &FileFailure, _content: Option<&str>) {}
 
-    fn payload(&self, diagnostics: Vec<Diagnostic>, source: &LintSource<'_>) -> String {
+    fn payload(&self, diagnostics: Vec<Diagnostic>, source: &SourceContext<'_>) -> String {
         if diagnostics.is_empty() {
             return String::new();
         }
         let formatter = TextFormatter::new().with_color(Coloring::from(self.color));
-        let context = source.context();
         formatter.format(Findings::FromSource {
             diagnostics: &diagnostics,
-            source: &context,
+            source,
         })
     }
 
@@ -478,7 +517,8 @@ impl OutputFormat for TextOutput {
         let mut any_errors = false;
         for FileReport { path, outcome } in reports {
             match outcome {
-                Err(Failed { failure, .. }) => {
+                Err(failed) => {
+                    let Failed { failure, .. } = *failed;
                     any_errors = true;
                     writeln!(err, "{failure}").context("Failed to write to stderr")?;
                 }
@@ -513,7 +553,11 @@ impl OutputFormat for ReportOutput {
     /// The `syntax` or input-error diagnostic that stands for the file in the report.
     type Salvage = Diagnostic;
 
-    fn payload(&self, diagnostics: Vec<Diagnostic>, _source: &LintSource<'_>) -> Vec<Diagnostic> {
+    fn payload(
+        &self,
+        diagnostics: Vec<Diagnostic>,
+        _source: &SourceContext<'_>,
+    ) -> Vec<Diagnostic> {
         diagnostics
     }
 
@@ -533,7 +577,8 @@ impl OutputFormat for ReportOutput {
         let mut files: Vec<(PathBuf, Vec<Diagnostic>)> = Vec::new();
         for FileReport { path, outcome } in reports {
             match outcome {
-                Err(Failed { failure, salvage }) => {
+                Err(failed) => {
+                    let Failed { failure, salvage } = *failed;
                     any_errors = true;
                     writeln!(err, "{failure}").context("Failed to write to stderr")?;
                     files.push((path, vec![salvage]));
@@ -582,8 +627,8 @@ impl OutputFormat for JsonOutput {
         failure_diagnostic(failure, content)
     }
 
-    fn payload(&self, diagnostics: Vec<Diagnostic>, source: &LintSource<'_>) -> Self::Payload {
-        Findings::cut(diagnostics, &source.context())
+    fn payload(&self, diagnostics: Vec<Diagnostic>, source: &SourceContext<'_>) -> Self::Payload {
+        Findings::cut(diagnostics, source)
     }
 
     /// Streams the array in the layout of `serde_json::to_string_pretty` (`[]` when there are
@@ -604,7 +649,8 @@ impl OutputFormat for JsonOutput {
 
         for FileReport { path, outcome } in reports {
             match outcome {
-                Err(Failed { failure, salvage }) => {
+                Err(failed) => {
+                    let Failed { failure, salvage } = *failed;
                     any_errors = true;
                     writeln!(err, "{failure}").context("Failed to write to stderr")?;
                     let file = path.display().to_string();
@@ -685,13 +731,13 @@ mod tests {
     fn failed_with<P, X>(path: &str, salvage: X) -> FileReport<P, X> {
         FileReport {
             path: PathBuf::from(path),
-            outcome: Err(Failed {
+            outcome: Err(Box::new(Failed {
                 failure: FileFailure::Lint {
                     path: PathBuf::from(path),
                     source: Linter::default().lint("a: [").unwrap_err(),
                 },
                 salvage,
-            }),
+            })),
         }
     }
 
@@ -957,7 +1003,7 @@ mod tests {
     fn json_places_context_after_span_and_file_last() {
         let source = LintSource::new("a:   1\n").unwrap();
         let diagnostics = Linter::default().lint_source(&source).unwrap();
-        let payload = JsonOutput.payload(diagnostics, &source);
+        let payload = JsonOutput.payload(diagnostics, &source.context());
         assert!(payload.iter().all(|(_, context)| context.is_some()));
 
         let (out, _, _) = json_of(vec![linted("a.yaml", payload, false)]);

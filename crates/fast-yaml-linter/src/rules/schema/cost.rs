@@ -6,7 +6,7 @@
 //! instance, and refuses a schema when a set or the walk grows past a limit. References are
 //! resolved by the resolver the validator uses.
 
-use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use jsonschema::{Draft, Registry, Retrieve};
 use referencing::Resolver;
@@ -16,6 +16,39 @@ use serde_json::{Map, Value as Json};
 const MAX_APPLICATIONS: usize = 10_000;
 /// Most applications the whole walk may look at.
 const MAX_WALK: usize = 1_000_000;
+
+/// Most work the walk found for any one value: one unit per subschema applied, plus one per
+/// error its `required` lists can raise and per node of an `enum` or `const` compared deeply.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct PerValue {
+    cost: usize,
+    /// The longest `pattern` or property name of an applied subschema.
+    longest: usize,
+    /// Whether mapping keys are validated too, by `propertyNames`.
+    names_keys: bool,
+}
+
+impl PerValue {
+    /// How many values a budget of `applications` covers.
+    pub(super) fn values_within(self, applications: usize) -> usize {
+        applications / self.cost.max(1)
+    }
+
+    /// How many instances one mapping entry or set member is: its value, and its key when
+    /// keys are validated.
+    pub(super) const fn per_member(self) -> usize {
+        if self.names_keys { 2 } else { 1 }
+    }
+
+    /// Applications to one value, at most.
+    pub(super) const fn cost(self) -> usize {
+        self.cost
+    }
+
+    pub(super) const fn longest(self) -> usize {
+        self.longest
+    }
+}
 
 /// Why a schema is refused.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
@@ -63,12 +96,95 @@ fn unresolved(error: impl std::fmt::Display) -> Refusal {
     Refusal::Unresolved(error.to_string())
 }
 
+/// What applying `schema` to one value costs beyond its subschemas.
+fn weight(schema: &Json) -> usize {
+    let Some(object) = schema.as_object() else {
+        return 1;
+    };
+    let names = |value: &Json| value.as_array().map_or(0, Vec::len);
+    let required = object.get("required").map_or(0, names);
+    let dependent: usize = ["dependentRequired", "dependencies"]
+        .into_iter()
+        .filter_map(|keyword| object.get(keyword)?.as_object())
+        .flat_map(Map::values)
+        .map(names)
+        .sum();
+    // An `enum` of strings only is looked up, not scanned
+    let options = object
+        .get("enum")
+        .filter(|options| {
+            options
+                .as_array()
+                .is_some_and(|options| !options.iter().all(Json::is_string))
+        })
+        .map_or(0, nodes);
+    let expected = object
+        .get("const")
+        .filter(|expected| !expected.is_string())
+        .map_or(0, nodes);
+    [required, dependent, options, expected]
+        .into_iter()
+        .fold(1, usize::saturating_add)
+}
+
+/// The longest text of `schema` that a validation error copies: its `pattern` and the names of
+/// its properties.
+fn longest_string(schema: &Json) -> usize {
+    let Some(object) = schema.as_object() else {
+        return 0;
+    };
+    let pattern = object.get("pattern").and_then(Json::as_str);
+    let required = object
+        .get("required")
+        .and_then(Json::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Json::as_str);
+    let names = [
+        "properties",
+        "patternProperties",
+        "dependentRequired",
+        "dependencies",
+    ]
+    .into_iter()
+    .filter_map(|keyword| object.get(keyword)?.as_object())
+    .flat_map(Map::keys)
+    .map(String::as_str);
+    pattern
+        .into_iter()
+        .chain(required)
+        .chain(names)
+        .map(str::len)
+        .max()
+        .unwrap_or_default()
+}
+
+/// The values held by `value`, itself included.
+fn nodes(value: &Json) -> usize {
+    let mut pending = vec![value];
+    let mut count = 0;
+    while let Some(value) = pending.pop() {
+        count += 1;
+        match value {
+            Json::Array(items) => pending.extend(items),
+            Json::Object(members) => pending.extend(members.values()),
+            _ => {}
+        }
+    }
+    count
+}
+
 /// The walk over the sets of schemas that apply to one value.
 #[derive(Default)]
 struct Walk<'r> {
     seen: HashSet<Vec<usize>>,
     queue: VecDeque<Vec<Node<'r>>>,
     spent: usize,
+    widest: usize,
+    longest: usize,
+    names_keys: bool,
+    /// [`weight`] of each subschema applied so far.
+    weights: HashMap<usize, usize>,
 }
 
 impl<'r> Walk<'r> {
@@ -97,8 +213,13 @@ impl<'r> Walk<'r> {
     fn applied(&mut self, mut set: Vec<Node<'r>>) -> Result<Vec<Node<'r>>, Refusal> {
         let mut applied = Vec::new();
         let mut count = 0;
+        let mut cost = 0_usize;
         while let Some(node) = set.pop() {
             count += 1;
+            cost = cost.saturating_add(*self.weights.entry(node.id()).or_insert_with(|| {
+                self.longest = self.longest.max(longest_string(node.schema));
+                weight(node.schema)
+            }));
             self.charge(1)?;
             let Some(object) = node.object() else {
                 continue;
@@ -143,6 +264,7 @@ impl<'r> Walk<'r> {
             }
             applied.push(node);
         }
+        self.widest = self.widest.max(cost);
         Ok(applied)
     }
 
@@ -178,6 +300,7 @@ impl<'r> Walk<'r> {
             }
             if let Some(schema) = object.get("propertyNames") {
                 let key = node.child(schema)?;
+                self.names_keys = true;
                 self.visit(vec![key])?;
             }
         }
@@ -244,12 +367,13 @@ impl<'r> Walk<'r> {
     }
 }
 
-/// Refuses `schema`, the document at `uri`, if validating against it can cost too much.
+/// Refuses `schema`, the document at `uri`, if validating one value against it can cost too much,
+/// and reports that cost otherwise.
 pub(super) fn check(
     schema: &Json,
     uri: &str,
     retriever: impl Retrieve + 'static,
-) -> Result<(), Refusal> {
+) -> Result<PerValue, Refusal> {
     let draft = Draft::default().detect(schema);
     let registry = Registry::new()
         .draft(draft)
@@ -274,5 +398,9 @@ pub(super) fn check(
         walk.members(&applied)?;
         walk.items(&applied)?;
     }
-    Ok(())
+    Ok(PerValue {
+        cost: walk.widest,
+        longest: walk.longest,
+        names_keys: walk.names_keys,
+    })
 }
