@@ -109,7 +109,7 @@ struct Failed<X> {
 
 struct FileReport<P, X = ()> {
     path: PathBuf,
-    outcome: Result<Linted<P>, Failed<X>>,
+    outcome: Result<Linted<P>, Box<Failed<X>>>,
 }
 
 /// An output format: what a worker keeps of a file's diagnostics, and how the reports are
@@ -258,10 +258,12 @@ fn lint_content<F: OutputFormat>(
     path: &Path,
     linter: &Linters,
     format: &F,
-) -> Result<Linted<F::Payload>, Failed<F::Salvage>> {
-    let failed = |failure: FileFailure, content: Option<&str>| Failed {
-        salvage: format.salvage(&failure, content),
-        failure,
+) -> Result<Linted<F::Payload>, Box<Failed<F::Salvage>>> {
+    let failed = |failure: FileFailure, content: Option<&str>| {
+        Box::new(Failed {
+            salvage: format.salvage(&failure, content),
+            failure,
+        })
     };
     let content = read_file(path, linter.max_input_bytes()).map_err(|source| {
         failed(
@@ -515,7 +517,8 @@ impl OutputFormat for TextOutput {
         let mut any_errors = false;
         for FileReport { path, outcome } in reports {
             match outcome {
-                Err(Failed { failure, .. }) => {
+                Err(failed) => {
+                    let Failed { failure, .. } = *failed;
                     any_errors = true;
                     writeln!(err, "{failure}").context("Failed to write to stderr")?;
                 }
@@ -574,7 +577,8 @@ impl OutputFormat for ReportOutput {
         let mut files: Vec<(PathBuf, Vec<Diagnostic>)> = Vec::new();
         for FileReport { path, outcome } in reports {
             match outcome {
-                Err(Failed { failure, salvage }) => {
+                Err(failed) => {
+                    let Failed { failure, salvage } = *failed;
                     any_errors = true;
                     writeln!(err, "{failure}").context("Failed to write to stderr")?;
                     files.push((path, vec![salvage]));
@@ -645,7 +649,8 @@ impl OutputFormat for JsonOutput {
 
         for FileReport { path, outcome } in reports {
             match outcome {
-                Err(Failed { failure, salvage }) => {
+                Err(failed) => {
+                    let Failed { failure, salvage } = *failed;
                     any_errors = true;
                     writeln!(err, "{failure}").context("Failed to write to stderr")?;
                     let file = path.display().to_string();
@@ -726,13 +731,13 @@ mod tests {
     fn failed_with<P, X>(path: &str, salvage: X) -> FileReport<P, X> {
         FileReport {
             path: PathBuf::from(path),
-            outcome: Err(Failed {
+            outcome: Err(Box::new(Failed {
                 failure: FileFailure::Lint {
                     path: PathBuf::from(path),
                     source: Linter::default().lint("a: [").unwrap_err(),
                 },
                 salvage,
-            }),
+            })),
         }
     }
 
