@@ -1,6 +1,7 @@
 //! CI-oriented report formats that name the file each diagnostic belongs to.
 
 use std::fmt::{self, Write as _};
+use std::io;
 use std::path::{Path, PathBuf};
 
 use fast_yaml_core::fs::DisplayPath;
@@ -228,6 +229,51 @@ impl ReportFormat {
             #[cfg(feature = "sarif-output")]
             Self::Sarif => super::sarif::render(files),
         }
+    }
+
+    /// Starts a report that is written to `out` one file at a time.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of `out`.
+    #[expect(
+        unused_variables,
+        clippy::needless_pass_by_value,
+        reason = "stub until #853 is implemented"
+    )]
+    pub fn writer<W: io::Write>(self, out: W) -> io::Result<ReportWriter<W>> {
+        todo!()
+    }
+}
+
+/// A report being streamed to a writer, created by [`ReportFormat::writer`].
+///
+/// Only [`ReportWriter::finish`] completes the report; dropping it earlier leaves a truncated
+/// document.
+#[derive(Debug)]
+pub struct ReportWriter<W: io::Write> {
+    #[expect(dead_code, reason = "stub until #853 is implemented")]
+    out: W,
+}
+
+impl<W: io::Write> ReportWriter<W> {
+    /// Appends the diagnostics of one input.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of the underlying writer.
+    #[expect(unused_variables, reason = "stub until #853 is implemented")]
+    pub fn write_file(&mut self, file: FileReport<'_>) -> io::Result<()> {
+        todo!()
+    }
+
+    /// Completes the report and returns the underlying writer.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of the underlying writer.
+    pub fn finish(self) -> io::Result<W> {
+        todo!()
     }
 }
 
