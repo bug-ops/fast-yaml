@@ -9,10 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Breaking Changes
 
-- Core/Python/Node.js/CLI: blank, BOM-only, comment-only and `...`-only streams load as zero documents; `fy convert` rejects them, `fy parse --stats` prints nothing, and the schema rule and custom `DocumentRule`s skip them (#844)
-- Rust core: `EventSource::null_when_empty` and `EventTape::implicit_null` are removed, `EventTape::is_empty` is added (#844)
-- Node.js: `safeDump` writes `Date` as an ISO 8601 string and throws for an invalid `Date`, `WeakRef` and async iterables (#843)
-- CLI/Linter: SARIF lists `results` before `tool`, and batch report formats print failure lines in path order (#853)
+- Core/Python/Node.js/CLI: blank, BOM-only, comment-only and `...`-only streams load as zero documents; `fy convert` rejects them, `fy parse --stats` prints nothing, and the schema rule and custom `DocumentRule`s skip them (#844) (#859)
+- Rust core: `EventSource::null_when_empty` and `EventTape::implicit_null` are removed, `EventTape::is_empty` is added (#844) (#859)
+- Node.js: `safeDump` writes `Date` as an ISO 8601 string and throws for an invalid `Date`, `WeakRef` and async iterables (#843) (#859)
+- CLI/Linter: SARIF lists `results` before `tool`, and batch report formats print failure lines in path order (#853) (#859)
 - Node.js: `parseParallel` of a whitespace-only stream returns `[]` instead of `[null]` (#830) (#845)
 - Python/Node.js: `parse_parallel`/`parseParallel` errors no longer start with `failed to parse YAML: ` (#830) (#845)
 - Python/Node.js: dumping one one-shot iterator twice raises instead of writing an empty sequence, with a new `DumpError::ConsumedIterator` variant in core (#834) (#845)
@@ -51,8 +51,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Python: public `fast_yaml.batch` module (#841)
-- Linter: `ReportFormat::writer` and `ReportWriter` for file-by-file reports (#853)
+- Python: public `fast_yaml.batch` module (#841) (#859)
+- Linter: `ReportFormat::writer` and `ReportWriter` for file-by-file reports (#853) (#859)
 - CLI: `fy lint --markdown` and `fy format --markdown` handle YAML front matter and fenced blocks in Markdown (#769) (#845)
 - Linter: `kubernetes`, `github-actions`, `compose` and `gitlab-ci` presets (#770) (#845)
 - Linter: `LintSource::starting_at_line` for YAML embedded in a larger file (#769) (#845)
@@ -73,10 +73,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- CLI: `fy lint --fix/--diff` processes batches in parallel with `--jobs` (#852)
-- CLI/Linter: github, parsable and SARIF batch reports are written file by file (#853)
-- Linter: discovered-schema budgets use per-value costs, per-document memory accounting and about 512 B per error; some pathological documents are now refused (#839)
-- Python/Node.js: lower parallel-load footprint and load overhead (#840)
+- CLI: `fy lint --fix/--diff` processes batches in parallel with `--jobs` (#852) (#859)
+- CLI/Linter: github, parsable and SARIF batch reports are written file by file (#853) (#859)
+- Linter: discovered-schema budgets use per-value costs, per-document memory accounting and about 512 B per error; some pathological documents are now refused (#839) (#859)
+- Python/Node.js: lower parallel-load footprint and load overhead (#840) (#859)
 - Node.js: tooling configs match the pinned Biome and Vite versions (#801) (#845)
 - CI: test Node.js 26 and Python 3.11 (#789) (#837)
 - Core/Bindings: both bindings share one dump walker (#792) (#837)
@@ -95,9 +95,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- CLI: batch `fy lint --format json` output is buffered (#850)
-- Linter: `fy lint --fix` applies all safe fixes in linear time, without the 100,000 fixes-per-pass cap; peak memory can be up to ~1.5x on some inputs (#851)
-- Node.js: synchronous loader errors drop the `GenericFailure` prefix (#842)
+- CLI: batch `fy lint --format json` output is buffered (#850) (#859)
+- Linter: `fy lint --fix` applies all safe fixes in linear time, without the 100,000 fixes-per-pass cap; peak memory can be up to ~1.5x on some inputs (#851) (#859)
+- Node.js: synchronous loader errors drop the `GenericFailure` prefix (#842) (#859)
 - Node.js: `safeLoadAll` returns a document made only of a non-breaking or ideographic space instead of `[]` (#830) (#845)
 - Python/Node.js: cyclic data dumped with anchors loads back (#830) (#845)
 - Node.js: `safeDump` writes generators and iterators as sequences and boxed primitives as their values (#834) (#824) (#845)
@@ -121,8 +121,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-- Linter: schema violation messages are truncated while they are built (#846)
-- CI: the release workflow no longer references `NPM_TOKEN` (#838)
+- Linter: schema violation messages are truncated while they are built (#846) (#859)
+- CI: the release workflow no longer references `NPM_TOKEN` (#838) (#859)
 - CI: release builds use the committed lockfile (`--locked`) (#828) (#845)
 - CI: coverage is uploaded to Codecov through OIDC instead of a repository token (#825) (#845)
 - Linter: lint memory use is bounded for large and diagnostic-heavy input (#804) (#805) (#837)
