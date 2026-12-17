@@ -134,6 +134,7 @@ fy lint config.yaml            # Lint with diagnostics
 fy lint --format github .      # CI output: github, sarif or parsable
 fy lint --diff config.yaml     # Preview mechanical fixes
 fy lint --fix config.yaml      # Apply them
+fy lint --fix -j 8 project/    # Fix a whole tree in parallel (--diff takes -j too)
 fy lint --schema schema.json config.yaml  # Validate against a JSON Schema
 fy lint --markdown docs/       # Lint YAML front matter and fenced blocks in Markdown
 fy format --markdown -i docs/  # Format them, leaving the prose alone
@@ -259,7 +260,7 @@ a: 3
 ### Parallel Processing (Document-Level)
 
 ```python
-from fast_yaml._core import parallel
+from fast_yaml import parallel
 
 # Parse ONE file with MULTIPLE documents in parallel
 multi_doc_yaml = "---\nfoo: 1\n---\nbar: 2\n---\nbaz: 3"

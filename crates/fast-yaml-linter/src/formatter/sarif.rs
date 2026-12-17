@@ -3,6 +3,7 @@
 //! Rules carry only their `id`; consumers that need descriptions resolve them by code.
 
 use std::collections::BTreeSet;
+use std::io;
 
 use serde::Serialize;
 
@@ -12,20 +13,6 @@ use super::report::{FileReport, ReportSource};
 
 const SCHEMA: &str =
     "https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/sarif-schema-2.1.0.json";
-
-#[derive(Serialize)]
-struct SarifLog<'a> {
-    version: &'static str,
-    #[serde(rename = "$schema")]
-    schema: &'static str,
-    runs: [Run<'a>; 1],
-}
-
-#[derive(Serialize)]
-struct Run<'a> {
-    tool: Tool<'a>,
-    results: Vec<SarifResult<'a>>,
-}
 
 #[derive(Serialize)]
 struct Tool<'a> {
@@ -126,13 +113,69 @@ fn uri_of(source: &ReportSource) -> String {
     }
 }
 
-pub(super) fn render(files: &[FileReport<'_>]) -> String {
-    let mut results = Vec::new();
-    let mut codes = BTreeSet::new();
-    for file in files {
+/// Indent of a member of `results` in the pretty layout.
+const RESULT_INDENT: &[u8] = b"        ";
+/// Indent of the lines of `tool` after its first.
+const TOOL_INDENT: &[u8] = b"      ";
+
+/// Writes the pretty JSON of `value` with `indent` before every line after the first, using
+/// `buffer` to hold it.
+///
+/// The JSON of a string holds no line break, so only the layout is indented.
+fn write_nested(
+    out: &mut impl io::Write,
+    value: &impl Serialize,
+    indent: &[u8],
+    buffer: &mut Vec<u8>,
+) -> io::Result<()> {
+    buffer.clear();
+    serde_json::to_writer_pretty(&mut *buffer, value)?;
+    let json = buffer;
+    for (index, line) in json.split(|&b| b == b'\n').enumerate() {
+        if index > 0 {
+            out.write_all(b"\n")?;
+            out.write_all(indent)?;
+        }
+        out.write_all(line)?;
+    }
+    Ok(())
+}
+
+/// What a SARIF log still needs after the results written so far.
+///
+/// The layout is that of `serde_json::to_string_pretty`. `results` comes before `tool`, so that
+/// results are written as they arrive and the rules they name are listed at the end.
+#[derive(Debug, Default)]
+pub(super) struct Log {
+    codes: BTreeSet<String>,
+    has_results: bool,
+    /// Reused for the JSON of one result at a time.
+    buffer: Vec<u8>,
+}
+
+impl Log {
+    pub(super) fn begin(out: &mut impl io::Write) -> io::Result<Self> {
+        write!(
+            out,
+            "{{\n  \"version\": \"2.1.0\",\n  \"$schema\": \"{SCHEMA}\",\n  \"runs\": [\n    {{\n      \
+             \"results\": ["
+        )?;
+        Ok(Self::default())
+    }
+
+    pub(super) fn write_file(
+        &mut self,
+        out: &mut impl io::Write,
+        file: FileReport<'_>,
+    ) -> io::Result<()> {
         for d in file.diagnostics {
-            codes.insert(d.code.as_str());
-            results.push(SarifResult {
+            if !self.codes.contains(d.code.as_str()) {
+                self.codes.insert(d.code.as_str().to_owned());
+            }
+            out.write_all(if self.has_results { b",\n" } else { b"\n" })?;
+            self.has_results = true;
+            out.write_all(RESULT_INDENT)?;
+            let result = SarifResult {
                 rule_id: d.code.as_str(),
                 level: d.severity.into(),
                 message: Message { text: &d.message },
@@ -144,37 +187,32 @@ pub(super) fn render(files: &[FileReport<'_>]) -> String {
                         region: Region::of(d),
                     },
                 }],
-            });
+            };
+            write_nested(out, &result, RESULT_INDENT, &mut self.buffer)?;
         }
+        Ok(())
     }
 
-    let log = SarifLog {
-        version: "2.1.0",
-        schema: SCHEMA,
-        runs: [Run {
-            tool: Tool {
-                driver: Driver {
-                    name: "fast-yaml-linter",
-                    information_uri: env!("CARGO_PKG_REPOSITORY"),
-                    version: env!("CARGO_PKG_VERSION"),
-                    rules: codes.into_iter().map(|id| RuleDescriptor { id }).collect(),
-                },
+    pub(super) fn end(&mut self, out: &mut impl io::Write) -> io::Result<()> {
+        out.write_all(if self.has_results { b"\n      ]" } else { b"]" })?;
+        out.write_all(b",\n      \"tool\": ")?;
+        let tool = Tool {
+            driver: Driver {
+                name: "fast-yaml-linter",
+                information_uri: env!("CARGO_PKG_REPOSITORY"),
+                version: env!("CARGO_PKG_VERSION"),
+                rules: self.codes.iter().map(|id| RuleDescriptor { id }).collect(),
             },
-            results,
-        }],
-    };
-    #[expect(
-        clippy::expect_used,
-        reason = "derived Serialize on string-keyed data cannot fail"
-    )]
-    let mut out = serde_json::to_string_pretty(&log).expect("SARIF log serializes");
-    out.push('\n');
-    out
+        };
+        write_nested(out, &tool, TOOL_INDENT, &mut self.buffer)?;
+        out.write_all(b"\n    }\n  ]\n}\n")
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::formatter::ReportFormat;
     #[cfg(unix)]
     use crate::{DiagnosticBuilder, Location as Loc, Span, config::RuleName};
     #[cfg(unix)]
@@ -184,6 +222,90 @@ mod tests {
     fn diagnostic(span: Span) -> Diagnostic {
         DiagnosticBuilder::new(RuleName::LineLength, Severity::Info, "test", span)
             .build_without_excerpt()
+    }
+
+    fn render(files: &[FileReport<'_>]) -> String {
+        ReportFormat::Sarif.render(files)
+    }
+
+    /// The streamed layout against serde's own, with the members in the order they are written.
+    #[cfg(unix)]
+    #[test]
+    fn streamed_layout_is_the_pretty_layout_of_the_whole_log() {
+        #[derive(Serialize)]
+        struct Whole<'a> {
+            version: &'static str,
+            #[serde(rename = "$schema")]
+            schema: &'static str,
+            runs: [Run<'a>; 1],
+        }
+        #[derive(Serialize)]
+        struct Run<'a> {
+            results: Vec<serde_json::Value>,
+            tool: Tool<'a>,
+        }
+
+        let span = Span::new(
+            Loc::try_new(1, 1, 0).unwrap(),
+            Loc::try_new(1, 2, 1).unwrap(),
+        );
+        let source = ReportSource::File(ReportPath::from_absolute(Path::new("/w/a.yaml")).unwrap());
+        for count in 0..3 {
+            let diagnostics = vec![diagnostic(span); count];
+            let out = render(&[FileReport {
+                source: &source,
+                diagnostics: &diagnostics,
+            }]);
+            let whole: serde_json::Value = serde_json::from_str(&out).unwrap();
+            let results: Vec<SarifResult<'_>> = diagnostics
+                .iter()
+                .map(|d| SarifResult {
+                    rule_id: d.code.as_str(),
+                    level: d.severity.into(),
+                    message: Message { text: &d.message },
+                    locations: [Location {
+                        physical_location: PhysicalLocation {
+                            artifact_location: ArtifactLocation {
+                                uri: uri_of(&source),
+                            },
+                            region: Region::of(d),
+                        },
+                    }],
+                })
+                .collect();
+            let rules = if count == 0 {
+                Vec::new()
+            } else {
+                vec![RuleDescriptor { id: "line-length" }]
+            };
+            let log = Whole {
+                version: "2.1.0",
+                schema: SCHEMA,
+                runs: [Run {
+                    results: Vec::new(),
+                    tool: Tool {
+                        driver: Driver {
+                            name: "fast-yaml-linter",
+                            information_uri: env!("CARGO_PKG_REPOSITORY"),
+                            version: env!("CARGO_PKG_VERSION"),
+                            rules,
+                        },
+                    },
+                }],
+            };
+            let tool = serde_json::to_string_pretty(&log.runs[0].tool).unwrap();
+            let results = serde_json::to_string_pretty(&results).unwrap();
+            let expected = format!(
+                "{{\n  \"version\": \"{}\",\n  \"$schema\": \"{}\",\n  \"runs\": [\n    {{\n      \
+                 \"results\": {},\n      \"tool\": {}\n    }}\n  ]\n}}\n",
+                log.version,
+                log.schema,
+                results.replace('\n', "\n      "),
+                tool.replace('\n', "\n      "),
+            );
+            assert_eq!(out, expected, "{count}");
+            assert_eq!(whole["runs"][0]["results"].as_array().unwrap().len(), count);
+        }
     }
 
     #[test]

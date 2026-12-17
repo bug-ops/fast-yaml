@@ -1,12 +1,17 @@
-//! A static bound on what validating one value against a schema can cost.
+//! A static bound on what validating each value against a schema can cost.
 //!
 //! The validator evaluates every subschema that applies to a value, however often it was
 //! reached, so a short chain of `$ref` and combinators, or a recursion that branches, costs
 //! exponential time. This walks the sets of schemas that can apply to one value, whatever the
 //! instance, and refuses a schema when a set or the walk grows past a limit. References are
 //! resolved by the resolver the validator uses.
+//!
+//! Each set met is a state of an automaton, so that a document is charged by the schemas that can
+//! apply at each of its paths rather than by the costliest set of the schema.
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::hash_map::Entry;
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::sync::Arc;
 
 use jsonschema::{Draft, Registry, Retrieve};
 use referencing::Resolver;
@@ -17,36 +22,94 @@ const MAX_APPLICATIONS: usize = 10_000;
 /// Most applications the whole walk may look at.
 const MAX_WALK: usize = 1_000_000;
 
-/// Most work the walk found for any one value: one unit per subschema applied, plus one per
-/// error its `required` lists can raise and per node of an `enum` or `const` compared deeply.
+/// Identifies a [`State`] of a [`CostModel`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct PerValue {
-    cost: usize,
-    /// The longest `pattern` or property name of an applied subschema.
-    longest: usize,
-    /// Whether mapping keys are validated too, by `propertyNames`.
-    names_keys: bool,
+pub(super) struct StateId(usize);
+
+impl StateId {
+    /// The state of a value no subschema applies to.
+    const FREE: Self = Self(0);
+
+    #[cfg(test)]
+    pub(super) const fn new(index: usize) -> Self {
+        Self(index)
+    }
 }
 
-impl PerValue {
-    /// How many values a budget of `applications` covers.
-    pub(super) fn values_within(self, applications: usize) -> usize {
-        applications / self.cost.max(1)
-    }
+/// The set of subschemas that can apply to a value, and the states of what it holds.
+#[derive(Debug)]
+pub(super) struct State {
+    cost: usize,
+    longest: usize,
+    named: BTreeMap<Arc<str>, StateId>,
+    other: StateId,
+    /// Positional items first; the last one stands for every later item.
+    items: Vec<StateId>,
+    keys: Option<StateId>,
+}
 
-    /// How many instances one mapping entry or set member is: its value, and its key when
-    /// keys are validated.
-    pub(super) const fn per_member(self) -> usize {
-        if self.names_keys { 2 } else { 1 }
-    }
+impl State {
+    const FREE: Self = Self {
+        cost: 1,
+        longest: 0,
+        named: BTreeMap::new(),
+        other: StateId::FREE,
+        items: Vec::new(),
+        keys: None,
+    };
 
-    /// Applications to one value, at most.
-    pub(super) const fn cost(self) -> usize {
+    /// Work of one value, at least 1: one unit per subschema applied, plus one per error its
+    /// `required` lists can raise and per node of an `enum` or `const` compared deeply.
+    pub(super) const fn cost(&self) -> usize {
         self.cost
     }
 
-    pub(super) const fn longest(self) -> usize {
+    /// The longest `pattern` or property name of an applied subschema.
+    pub(super) const fn longest(&self) -> usize {
         self.longest
+    }
+
+    /// The state of the value under the mapping key or set member `name`.
+    pub(super) fn member(&self, name: &str) -> StateId {
+        self.named.get(name).copied().unwrap_or(self.other)
+    }
+
+    /// The state of the sequence item at `index`.
+    pub(super) fn item(&self, index: usize) -> StateId {
+        self.items
+            .get(index)
+            .or_else(|| self.items.last())
+            .copied()
+            .unwrap_or(StateId::FREE)
+    }
+
+    /// The state of the mapping keys, if `propertyNames` validates them.
+    pub(super) const fn keys(&self) -> Option<StateId> {
+        self.keys
+    }
+}
+
+/// What validating the values of a document against a schema can cost, path by path.
+#[derive(Debug)]
+pub(super) struct CostModel {
+    states: Vec<State>,
+    root: StateId,
+}
+
+impl CostModel {
+    /// The state of a document.
+    pub(super) const fn root(&self) -> StateId {
+        self.root
+    }
+
+    #[cfg(test)]
+    pub(super) const fn len(&self) -> usize {
+        self.states.len()
+    }
+
+    pub(super) fn state(&self, id: StateId) -> &State {
+        static UNKNOWN: State = State::FREE;
+        self.states.get(id.0).unwrap_or(&UNKNOWN)
     }
 }
 
@@ -174,20 +237,44 @@ fn nodes(value: &Json) -> usize {
     count
 }
 
-/// The walk over the sets of schemas that apply to one value.
-#[derive(Default)]
-struct Walk<'r> {
-    seen: HashSet<Vec<usize>>,
-    queue: VecDeque<Vec<Node<'r>>>,
-    spent: usize,
-    widest: usize,
+/// The schemas that apply to one value, with what they cost.
+struct Applied<'r> {
+    nodes: Vec<Node<'r>>,
+    cost: usize,
     longest: usize,
-    names_keys: bool,
-    /// [`weight`] of each subschema applied so far.
-    weights: HashMap<usize, usize>,
+}
+
+/// The states of what an object holds.
+struct Members {
+    named: BTreeMap<Arc<str>, StateId>,
+    other: StateId,
+    keys: Option<StateId>,
+}
+
+/// The walk over the sets of schemas that apply to one value.
+struct Walk<'r> {
+    seen: HashMap<Vec<usize>, StateId>,
+    queue: VecDeque<(StateId, Vec<Node<'r>>)>,
+    states: Vec<State>,
+    spent: usize,
+    /// Property names, shared by the states that name them.
+    names: HashMap<&'r str, Arc<str>>,
+    /// [`weight`] and [`longest_string`] of each subschema applied so far.
+    weights: HashMap<usize, (usize, usize)>,
 }
 
 impl<'r> Walk<'r> {
+    fn new() -> Self {
+        Self {
+            seen: HashMap::new(),
+            queue: VecDeque::new(),
+            states: vec![State::FREE],
+            spent: 0,
+            names: HashMap::new(),
+            weights: HashMap::new(),
+        }
+    }
+
     const fn charge(&mut self, amount: usize) -> Result<(), Refusal> {
         self.spent = self.spent.saturating_add(amount);
         if self.spent > MAX_WALK {
@@ -196,30 +283,39 @@ impl<'r> Walk<'r> {
         Ok(())
     }
 
-    fn visit(&mut self, set: Vec<Node<'r>>) -> Result<(), Refusal> {
+    /// The state of the values the schemas of `set` apply to.
+    fn visit(&mut self, set: Vec<Node<'r>>) -> Result<StateId, Refusal> {
         if set.is_empty() {
-            return Ok(());
+            return Ok(StateId::FREE);
         }
         self.charge(set.len())?;
         let mut key: Vec<usize> = set.iter().map(Node::id).collect();
         key.sort_unstable();
-        if self.seen.insert(key) {
-            self.queue.push_back(set);
-        }
-        Ok(())
+        Ok(match self.seen.entry(key) {
+            Entry::Occupied(seen) => *seen.get(),
+            Entry::Vacant(entry) => {
+                let id = StateId(self.states.len());
+                self.states.push(State::FREE);
+                self.queue.push_back((id, set));
+                *entry.insert(id)
+            }
+        })
     }
 
     /// Every schema object applied to a value that `set` applies to, the in-place ones included.
-    fn applied(&mut self, mut set: Vec<Node<'r>>) -> Result<Vec<Node<'r>>, Refusal> {
+    fn applied(&mut self, mut set: Vec<Node<'r>>) -> Result<Applied<'r>, Refusal> {
         let mut applied = Vec::new();
         let mut count = 0;
         let mut cost = 0_usize;
+        let mut longest = 0;
         while let Some(node) = set.pop() {
             count += 1;
-            cost = cost.saturating_add(*self.weights.entry(node.id()).or_insert_with(|| {
-                self.longest = self.longest.max(longest_string(node.schema));
-                weight(node.schema)
-            }));
+            let (weight, text) = *self
+                .weights
+                .entry(node.id())
+                .or_insert_with(|| (weight(node.schema), longest_string(node.schema)));
+            cost = cost.saturating_add(weight);
+            longest = longest.max(text);
             self.charge(1)?;
             let Some(object) = node.object() else {
                 continue;
@@ -264,17 +360,21 @@ impl<'r> Walk<'r> {
             }
             applied.push(node);
         }
-        self.widest = self.widest.max(cost);
-        Ok(applied)
+        Ok(Applied {
+            nodes: applied,
+            cost: cost.max(1),
+            longest,
+        })
     }
 
     /// Queues what applies to the members of an object the schemas of `applied` apply to.
-    fn members(&mut self, applied: &[Node<'r>]) -> Result<(), Refusal> {
+    fn members(&mut self, applied: &[Node<'r>]) -> Result<Members, Refusal> {
         let mut named: BTreeMap<&str, Vec<Node<'r>>> = BTreeMap::new();
         let mut defaults = Vec::new();
         // Apply to members whatever their names; `patternProperties` is assumed to match all
         let mut any = Vec::new();
         let mut other = Vec::new();
+        let mut keys = Vec::new();
         for node in applied {
             let Some(object) = node.object() else {
                 continue;
@@ -299,9 +399,7 @@ impl<'r> Walk<'r> {
                 defaults.push((object.get("properties"), additional));
             }
             if let Some(schema) = object.get("propertyNames") {
-                let key = node.child(schema)?;
-                self.names_keys = true;
-                self.visit(vec![key])?;
+                keys.push(node.child(schema)?);
             }
         }
         for (properties, additional) in &defaults {
@@ -312,16 +410,28 @@ impl<'r> Walk<'r> {
                 }
             }
         }
-        for mut set in named.into_values() {
+        let keys = if keys.is_empty() {
+            None
+        } else {
+            Some(self.visit(keys)?)
+        };
+        let mut states = BTreeMap::new();
+        for (name, mut set) in named {
             set.extend(any.iter().cloned());
-            self.visit(set)?;
+            let state = self.visit(set)?;
+            let name = self.names.entry(name).or_insert_with(|| name.into());
+            states.insert(Arc::clone(name), state);
         }
         other.extend(any);
-        self.visit(other)
+        Ok(Members {
+            named: states,
+            other: self.visit(other)?,
+            keys,
+        })
     }
 
     /// Queues what applies to the items of an array the schemas of `applied` apply to.
-    fn items(&mut self, applied: &[Node<'r>]) -> Result<(), Refusal> {
+    fn items(&mut self, applied: &[Node<'r>]) -> Result<Vec<StateId>, Refusal> {
         let mut tuples = Vec::new();
         let mut any = Vec::new();
         for node in applied {
@@ -352,6 +462,7 @@ impl<'r> Walk<'r> {
             .map(|(p, _)| p.len())
             .max()
             .unwrap_or_default();
+        let mut states = Vec::new();
         // One past the longest tuple stands for every later item
         for index in 0..=longest {
             self.charge(tuples.len())?;
@@ -361,19 +472,19 @@ impl<'r> Walk<'r> {
                 .cloned()
                 .collect();
             set.extend(any.iter().cloned());
-            self.visit(set)?;
+            states.push(self.visit(set)?);
         }
-        Ok(())
+        Ok(states)
     }
 }
 
 /// Refuses `schema`, the document at `uri`, if validating one value against it can cost too much,
-/// and reports that cost otherwise.
+/// and reports the cost of each state otherwise.
 pub(super) fn check(
     schema: &Json,
     uri: &str,
     retriever: impl Retrieve + 'static,
-) -> Result<PerValue, Refusal> {
+) -> Result<CostModel, Refusal> {
     let draft = Draft::default().detect(schema);
     let registry = Registry::new()
         .draft(draft)
@@ -387,20 +498,29 @@ pub(super) fn check(
         .lookup("")
         .map_err(unresolved)?
         .into_inner();
-    let mut walk = Walk::default();
-    walk.visit(vec![Node {
+    let mut walk = Walk::new();
+    let root = walk.visit(vec![Node {
         schema,
         resolver,
         draft,
     }])?;
-    while let Some(set) = walk.queue.pop_front() {
+    while let Some((id, set)) = walk.queue.pop_front() {
         let applied = walk.applied(set)?;
-        walk.members(&applied)?;
-        walk.items(&applied)?;
+        let members = walk.members(&applied.nodes)?;
+        let items = walk.items(&applied.nodes)?;
+        if let Some(state) = walk.states.get_mut(id.0) {
+            *state = State {
+                cost: applied.cost,
+                longest: applied.longest,
+                named: members.named,
+                other: members.other,
+                items,
+                keys: members.keys,
+            };
+        }
     }
-    Ok(PerValue {
-        cost: walk.widest,
-        longest: walk.longest,
-        names_keys: walk.names_keys,
+    Ok(CostModel {
+        states: walk.states,
+        root,
     })
 }

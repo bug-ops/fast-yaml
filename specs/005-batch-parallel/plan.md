@@ -49,7 +49,8 @@ graph TD
 | In-place binding | `read_file_identified` returns the content with the `FileId` of the opened file; `write_atomic_bound` fails with `TargetChanged` when the target is another file; same-`FileId` targets run in turn on one worker | A swapped file or a second name of one file cannot be clobbered or raced | Check by path only |
 | Pool | One cached `Arc<ThreadPool>` keyed by worker count (`pool.rs`) | Thread spawn is costly; `-j N` means N threads | A pool per call (previous), global pool only |
 | Scan-ahead | `ScanAheadPolicy::{Fixed, Scaled}`; `Scaled` = `max(default / workers, 1 MiB)` with a per-run retry lane at the full limit | Bounds worst-case look-ahead memory (about 190 B per char per worker) while keeping every file's outcome equal to a single-file run | Per-worker fixed 4 Mi (workers x 760 MB worst case) |
-| Lint report | Collect per-file results, sort by path, render once | Deterministic output for any `-j` | Stream as completed |
+| Lint report | Paths sorted before the run; per-file results consumed in that order and written file by file (`github`, `parsable`, `sarif` through `ReportWriter`) | Deterministic output for any `-j`, memory does not grow with the report (#853) | Collect all results, sort, render one string |
+| `--fix` / `--diff` batch | A stat pre-pass routes each path: large files and files reachable under several names run on the consumer in order, the rest on workers through the same ordered pipeline (`commands/ordered.rs`) | Output, exit code and file contents equal `-j 1`, hard links included (#852) | Runtime claims on file identities between workers |
 | Discovery | `ignore::WalkBuilder` + `globset` + `glob` | gitignore and hidden handling for free | Hand-rolled walk |
 | Path trust | Caller validates (library), CLI canonicalises and de-dups | Library stays primitive | Sandbox in library |
 

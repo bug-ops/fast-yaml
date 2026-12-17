@@ -272,10 +272,13 @@ impl FileProcessor {
                 .map_err(|source| Error::Parse {
                     index: source.document_index().get(),
                     source,
-                })?
-                .ok_or_else(|| Error::EmptyDocument {
-                    path: path.to_path_buf(),
                 })?;
+            // Only a file without any text is empty; a blank or comment-only one is valid.
+            if content.is_empty() {
+                return Err(Error::EmptyDocument {
+                    path: path.to_path_buf(),
+                });
+            }
             Ok(())
         })
     }
@@ -1002,6 +1005,22 @@ mod tests {
         let result = processor.parse_files(&paths);
 
         assert!(result.is_success());
+    }
+
+    #[test]
+    fn test_parse_files_without_documents() {
+        let dir = TempDir::new().unwrap();
+        for (content, succeeds) in [
+            ("", false),
+            ("  \n", true),
+            ("# only a comment\n", true),
+            ("...\n", true),
+            ("\u{FEFF}", true),
+        ] {
+            let path = create_test_file(&dir, "test.yaml", content);
+            let result = FileProcessor::new().parse_files(&[path]);
+            assert_eq!(result.is_success(), succeeds, "{content:?}");
+        }
     }
 
     #[test]

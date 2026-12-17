@@ -10,7 +10,6 @@
 use crate::graph_loader::{LoadError, Wanted, load_tapes, load_yaml};
 use crate::limits::{Removal, max_input_bytes, parse_limits, reject_removed_option, workers};
 use crate::options::{U32_MAX, checked_opt_uint};
-use crate::parser::is_blank;
 use fast_yaml_core::events::EventTape;
 use fast_yaml_core::{LimitKind, ParseError};
 use fast_yaml_parallel::{
@@ -91,20 +90,6 @@ fn parallel_error(error: fast_yaml_parallel::Error) -> napi::Error {
         fast_yaml_parallel::Error::Parse { source, .. } => load_error(&LoadError::Parse(source)),
         other => napi::Error::from_reason(other.to_string()),
     }
-}
-
-/// Records the events of every chunk; a blank stream has none, like `safeLoadAll`.
-fn record(input: &str, config: &RustParallelConfig) -> napi::Result<Vec<EventTape>> {
-    let tapes = parse_parallel_tapes(input, config).map_err(parallel_error)?;
-    Ok(if is_blank(input) { Vec::new() } else { tapes })
-}
-
-/// [`record`], unless the input can be loaded directly on this thread.
-fn plan(input: &str, config: &RustParallelConfig) -> napi::Result<ParallelPlan> {
-    if is_blank(input) {
-        return record(input, config).map(ParallelPlan::Tapes);
-    }
-    plan_parallel_load(input, config).map_err(parallel_error)
 }
 
 impl ParallelConfig {
@@ -200,7 +185,7 @@ pub fn parse_parallel(
         }
     };
 
-    let plan = match plan(&yaml_str, &rust_config) {
+    let plan = match plan_parallel_load(&yaml_str, &rust_config).map_err(parallel_error) {
         Ok(plan) => plan,
         Err(e) => {
             let code = (e.status != napi::Status::GenericFailure).then(|| e.status.as_ref());
@@ -214,14 +199,9 @@ pub fn parse_parallel(
         ParallelPlan::Tapes(tapes) => load_tapes(env, tapes),
     };
     loaded.or_else(|e| {
-        match &e {
-            LoadError::Host(host) => env.throw_error(&host.to_string(), None)?,
-            LoadError::Parse(_) => {
-                let e = load_error(&e);
-                let code = (e.status != napi::Status::GenericFailure).then(|| e.status.as_ref());
-                env.throw_error(&e.reason, code)?;
-            }
-        }
+        let e = load_error(&e);
+        let code = (e.status != napi::Status::GenericFailure).then(|| e.status.as_ref());
+        env.throw_error(&e.reason, code)?;
         Ok(Vec::new())
     })
 }
@@ -245,7 +225,7 @@ impl Task for ParseParallelTask {
             // Validate config in compute phase to properly return errors to user
             let rust_config = self.config.to_rust_config()?;
 
-            record(&self.yaml_str, &rust_config)
+            parse_parallel_tapes(&self.yaml_str, &rust_config).map_err(parallel_error)
         })
     }
 

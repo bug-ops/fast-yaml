@@ -723,8 +723,6 @@ jobs:
       - name: Publish to npm
         run: npm publish "$NODE_PACKAGE" --access public --provenance --ignore-scripts
         working-directory: nodejs
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
   # Create GitHub Release with all artifacts
   create-github-release:

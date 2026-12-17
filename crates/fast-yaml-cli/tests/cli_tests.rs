@@ -417,14 +417,14 @@ fn test_bom_lint_stdin_reports_bom_free_offsets() {
 }
 
 #[test]
-fn test_bom_only_convert_json_yields_null() {
+fn test_bom_only_convert_json_is_empty_input() {
     cargo_bin_cmd!("fy")
         .arg("convert")
         .arg("json")
         .write_stdin("\u{FEFF}")
         .assert()
-        .success()
-        .stdout(predicate::str::contains("null"));
+        .failure()
+        .stderr(predicate::str::contains("Empty YAML document"));
 }
 
 #[test]

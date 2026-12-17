@@ -23,7 +23,7 @@ from __future__ import annotations
 import inspect
 from typing import IO, TYPE_CHECKING, overload
 
-from . import lint, parallel
+from . import batch, lint, parallel
 
 # Loader classes
 # Dumper classes
@@ -85,6 +85,7 @@ __all__ = [
     "YamlScalar",
     "YamlValue",
     "__version__",
+    "batch",
     "dump",
     "dump_all",
     # Submodules

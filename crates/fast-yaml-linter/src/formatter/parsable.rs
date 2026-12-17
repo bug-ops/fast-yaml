@@ -2,33 +2,30 @@
 //!
 //! yamllint knows only `error` and `warning`, so `info` and `hint` diagnostics print as `warning`.
 
-use std::fmt::Write as _;
+use std::io;
 
 use crate::Severity;
 
 use super::report::{FileReport, ReportSource};
 
-pub(super) fn render(files: &[FileReport<'_>]) -> String {
-    let mut out = String::new();
-    for file in files {
-        for d in file.diagnostics {
-            let _ = match file.source {
-                ReportSource::Stdin => write!(out, "stdin"),
-                ReportSource::File(path) => write!(out, "{}", flatten(&path.to_string())),
-            };
-            let message = flatten(&d.message);
-            let _ = writeln!(
-                out,
-                ":{}:{}: [{}] {} ({})",
-                d.span.start.line(),
-                d.span.start.column(),
-                level(d.severity),
-                message,
-                d.code.as_str()
-            );
-        }
+pub(super) fn write_file(out: &mut impl io::Write, file: FileReport<'_>) -> io::Result<()> {
+    for d in file.diagnostics {
+        match file.source {
+            ReportSource::Stdin => write!(out, "stdin"),
+            ReportSource::File(path) => write!(out, "{}", flatten(&path.to_string())),
+        }?;
+        let message = flatten(&d.message);
+        writeln!(
+            out,
+            ":{}:{}: [{}] {} ({})",
+            d.span.start.line(),
+            d.span.start.column(),
+            level(d.severity),
+            message,
+            d.code.as_str()
+        )?;
     }
-    out
+    Ok(())
 }
 
 const fn level(severity: Severity) -> &'static str {
@@ -45,6 +42,10 @@ fn flatten(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn render(files: &[FileReport<'_>]) -> String {
+        crate::formatter::ReportFormat::Parsable.render(files)
+    }
     use crate::{DiagnosticBuilder, Location, Severity, Span, config::RuleName};
 
     #[cfg(unix)]

@@ -8,20 +8,16 @@
 
 use fast_yaml_cli::color::ColorMode;
 use fast_yaml_cli::markdown::{block_config, lint_blocks};
-use std::collections::HashMap;
 use std::fmt;
-use std::io::Write;
-use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Mutex, PoisonError};
 
 use anyhow::{Context, Result};
 use fast_yaml_core::fs::DisplayPath;
 use fast_yaml_core::limits::{MaxInputBytes, ParseLimits};
 use fast_yaml_core::{LimitKind, ParseError};
-use fast_yaml_linter::config::{CanonicalPath, MaxDiagnostics, MaxLintNodes};
+use fast_yaml_linter::config::{CanonicalPath, MaxDiagnostics};
 use fast_yaml_linter::formatter::{
     FileReport as ReportedFile, Findings, JsonDiagnostic, ReportFormat, input_error_diagnostic,
     syntax_diagnostic,
@@ -34,12 +30,13 @@ use fast_yaml_parallel::markdown::MarkdownFiles;
 use fast_yaml_parallel::{
     Error as ParallelError, ScanAheadLane, ScanAheadPolicy, WorkerCount, read_file, shared_pool,
 };
-use rayon::{Scope, ThreadPool};
+use rayon::ThreadPool;
 use serde::ser::{SerializeSeq, Serializer};
 use serde_json::ser::PrettyFormatter;
 
 use crate::cli::{LintFormat, LintOutput};
 use crate::commands::lint::{Verdict, report_source};
+use crate::commands::ordered::{NodeShare, run_ordered};
 use crate::config::CommonConfig;
 use crate::discovery::FileDiscovery;
 use crate::error::{ExitCode, RaiseHint};
@@ -161,7 +158,7 @@ struct Linters {
     /// Held while a file that may take more than its worker's share of the lint budget is
     /// linted, so the batch never holds two of them at once.
     heavy: Mutex<()>,
-    share: usize,
+    share: NodeShare,
 }
 
 /// One configuration at the two scan-ahead limits of the lane.
@@ -197,7 +194,7 @@ impl Linters {
             markdown,
             max_diagnostics: config.max_diagnostics,
             heavy: Mutex::new(()),
-            share: config.max_nodes.get() / workers.get(),
+            share: NodeShare::of(config.max_nodes, workers),
             lane,
         }
     }
@@ -218,7 +215,9 @@ impl Linters {
         path: &CanonicalPath,
     ) -> Result<Vec<Diagnostic>, LintError> {
         // A poisoned lock guards no data
-        let _turn = (MaxLintNodes::units_upper(len) > self.share)
+        let _turn = self
+            .share
+            .is_heavy(len)
             .then(|| self.heavy.lock().unwrap_or_else(PoisonError::into_inner));
         let first = self.lane.first_limit();
         self.lane.run(
@@ -334,7 +333,11 @@ pub fn execute_lint_batch(
     );
     let pool = shared_pool(workers).context("Failed to build thread pool")?;
 
-    let file_paths: Vec<PathBuf> = files.iter().map(|f| f.path.clone()).collect();
+    let mut file_paths: Vec<PathBuf> = files.iter().map(|f| f.path.clone()).collect();
+    // The reports list files in path order and are written file by file
+    if matches!(format.output(), LintOutput::Report(_)) {
+        file_paths.sort();
+    }
     output.ensure_not_inputs(file_paths.iter().map(PathBuf::as_path))?;
     let linter = Linters::new(lint_config, markdown, scan_ahead, workers);
     let mut sink = output.sink()?;
@@ -367,6 +370,9 @@ pub fn execute_lint_batch(
     }
 }
 
+/// Size of the buffer between the many small writes of the JSON serializer and the sink.
+const OUTPUT_BUFFER: usize = 64 * 1024;
+
 /// Lints `file_paths` on the pool, writing the reports of `format` to `sink` and failures to
 /// stderr.
 fn run_batch<F: OutputFormat>(
@@ -385,110 +391,6 @@ fn run_batch<F: OutputFormat>(
     run_ordered(pool, file_paths.len(), window, &lint_nth, |reports| {
         format.emit(sink, stderr_sink(), reports)
     })
-}
-
-/// Runs `work(0..count)` on the pool and hands the results to `consume` in index order.
-///
-/// At most `window` indices are started but not yet consumed. The calling thread consumes, so
-/// `consume` may block on output without stalling the workers, and it stops the remaining
-/// work when it returns early.
-fn run_ordered<T: Send, R>(
-    pool: &ThreadPool,
-    count: usize,
-    window: usize,
-    work: &(impl Fn(usize) -> T + Sync),
-    consume: impl FnOnce(&mut dyn Iterator<Item = T>) -> R,
-) -> R {
-    let cancelled = AtomicBool::new(false);
-    pool.in_place_scope(|scope| {
-        // Dropped before the scope joins its jobs, on return and on unwind (a re-raised panic),
-        // so the queued work is skipped instead of run
-        let _cancel = CancelOnDrop(&cancelled);
-        let (sender, receiver) = mpsc::channel::<(usize, std::thread::Result<T>)>();
-        let mut ordered = Ordered {
-            scope,
-            sender,
-            receiver,
-            work,
-            cancelled: &cancelled,
-            count,
-            window,
-            launched: 0,
-            consumed: 0,
-            finished: HashMap::new(),
-        };
-        consume(&mut ordered)
-    })
-}
-
-/// Sets the flag when dropped.
-struct CancelOnDrop<'a>(&'a AtomicBool);
-
-impl Drop for CancelOnDrop<'_> {
-    fn drop(&mut self) {
-        self.0.store(true, Ordering::Relaxed);
-    }
-}
-
-/// Iterator over the results of a [`run_ordered`] call, in index order.
-struct Ordered<'a, 'scope, T, W> {
-    scope: &'a Scope<'scope>,
-    sender: Sender<(usize, std::thread::Result<T>)>,
-    receiver: Receiver<(usize, std::thread::Result<T>)>,
-    work: &'scope W,
-    cancelled: &'scope AtomicBool,
-    count: usize,
-    window: usize,
-    launched: usize,
-    consumed: usize,
-    finished: HashMap<usize, std::thread::Result<T>>,
-}
-
-impl<'scope, T: Send + 'scope, W: Fn(usize) -> T + Sync> Ordered<'_, 'scope, T, W> {
-    /// Starts work until the window of unconsumed indices is full.
-    fn top_up(&mut self) {
-        while self.launched < self.count && self.launched - self.consumed < self.window {
-            let index = self.launched;
-            self.launched += 1;
-            let sender = self.sender.clone();
-            let (work, cancelled) = (self.work, self.cancelled);
-            self.scope.spawn(move |_| {
-                if !cancelled.load(Ordering::Relaxed) {
-                    // A panic is carried to the consumer, which re-raises it at this index;
-                    // the sender is never dropped before then, so waiting would hang
-                    let outcome = catch_unwind(AssertUnwindSafe(|| work(index)));
-                    // The consumer may be gone after an early return
-                    let _ = sender.send((index, outcome));
-                }
-            });
-        }
-    }
-}
-
-impl<'scope, T: Send + 'scope, W: Fn(usize) -> T + Sync> Iterator for Ordered<'_, 'scope, T, W> {
-    type Item = T;
-
-    fn next(&mut self) -> Option<T> {
-        if self.consumed == self.count {
-            return None;
-        }
-        self.top_up();
-        let item = loop {
-            if let Some(item) = self.finished.remove(&self.consumed) {
-                break item;
-            }
-            let (index, item) = self.receiver.recv().ok()?;
-            self.finished.insert(index, item);
-        };
-        self.consumed += 1;
-        match item {
-            Ok(item) => {
-                self.top_up();
-                Some(item)
-            }
-            Err(payload) => resume_unwind(payload),
-        }
-    }
 }
 
 impl OutputFormat for TextOutput {
@@ -565,55 +467,48 @@ impl OutputFormat for ReportOutput {
         failure_diagnostic(failure, content)
     }
 
-    /// Renders one report of all files, sorted by path (the formats list files in path order,
-    /// so the reports are collected before anything is written).
+    /// Streams the report file by file; `reports` arrive in path order.
     fn emit<W: Write, E: Write>(
         &self,
-        mut out: W,
+        out: W,
         mut err: E,
         reports: impl Iterator<Item = FileReport<Vec<Diagnostic>, Diagnostic>>,
     ) -> Result<bool> {
+        let mut writer = self
+            .format
+            .writer(out)
+            .context("Failed to write lint output")?;
         let mut any_errors = false;
-        let mut files: Vec<(PathBuf, Vec<Diagnostic>)> = Vec::new();
         for FileReport { path, outcome } in reports {
-            match outcome {
+            let diagnostics = match outcome {
                 Err(failed) => {
                     let Failed { failure, salvage } = *failed;
                     any_errors = true;
                     writeln!(err, "{failure}").context("Failed to write to stderr")?;
-                    files.push((path, vec![salvage]));
+                    vec![salvage]
                 }
                 Ok(Linted {
                     has_errors,
                     payload,
                 }) => {
                     any_errors |= has_errors;
-                    files.push((path, payload));
+                    payload
                 }
-            }
-        }
-        files.sort_by(|a, b| a.0.cmp(&b.0));
-
-        let mut resolved = Vec::with_capacity(files.len());
-        for (path, diagnostics) in &files {
-            match report_source(Some(path)) {
-                Ok(source) => resolved.push((source, diagnostics)),
+            };
+            match report_source(Some(&path)) {
+                Ok(source) => writer
+                    .write_file(ReportedFile {
+                        source: &source,
+                        diagnostics: &diagnostics,
+                    })
+                    .context("Failed to write lint output")?,
                 Err(error) => {
                     any_errors = true;
                     writeln!(err, "error: {error:#}").context("Failed to write to stderr")?;
                 }
             }
         }
-        let reports: Vec<ReportedFile<'_>> = resolved
-            .iter()
-            .map(|(source, diagnostics)| ReportedFile {
-                source,
-                diagnostics,
-            })
-            .collect();
-        write!(out, "{}", self.format.render(&reports))
-            .and_then(|()| out.flush())
-            .context("Failed to write lint output")?;
+        writer.finish().context("Failed to write lint output")?;
         Ok(any_errors)
     }
 }
@@ -641,6 +536,7 @@ impl OutputFormat for JsonOutput {
             Item = FileReport<Vec<(Diagnostic, Option<DiagnosticContext>)>, Diagnostic>,
         >,
     ) -> Result<bool> {
+        let out = BufWriter::with_capacity(OUTPUT_BUFFER, out);
         let mut serializer = serde_json::Serializer::with_formatter(out, PrettyFormatter::new());
         let mut array = (&mut serializer)
             .serialize_seq(None)
@@ -691,7 +587,6 @@ mod tests {
     use fast_yaml_linter::config::RuleName;
     use fast_yaml_linter::{DiagnosticBuilder, Location, Severity, Span};
     use std::io;
-    use std::sync::atomic::AtomicUsize;
 
     fn diagnostic(line: usize, severity: Severity) -> Diagnostic {
         let span = Span::new(
@@ -904,99 +799,6 @@ mod tests {
         }
         .emit(BrokenPipe, Vec::new(), reports.into_iter());
         assert!(result.is_err());
-    }
-
-    fn pool(threads: usize) -> ThreadPool {
-        rayon::ThreadPoolBuilder::new()
-            .num_threads(threads)
-            .build()
-            .unwrap()
-    }
-
-    #[test]
-    fn run_ordered_yields_results_in_index_order_whatever_the_finish_order() {
-        let started = AtomicUsize::new(0);
-        let work = |index: usize| {
-            started.fetch_add(1, Ordering::SeqCst);
-            // Early indices finish last
-            std::thread::sleep(std::time::Duration::from_millis(
-                (40 - index.min(40)) as u64,
-            ));
-            index
-        };
-        let all = run_ordered(&pool(4), 40, 8, &work, |items| items.collect::<Vec<_>>());
-        assert_eq!(all, (0..40).collect::<Vec<_>>());
-        assert_eq!(started.load(Ordering::SeqCst), 40);
-    }
-
-    #[test]
-    fn run_ordered_never_has_more_than_a_window_in_flight() {
-        let (consumed, max_ahead) = (AtomicUsize::new(0), AtomicUsize::new(0));
-        let started = AtomicUsize::new(0);
-        let work = |_: usize| {
-            let ahead =
-                started.fetch_add(1, Ordering::SeqCst) + 1 - consumed.load(Ordering::SeqCst);
-            max_ahead.fetch_max(ahead, Ordering::SeqCst);
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        };
-        run_ordered(&pool(4), 200, 6, &work, |items| {
-            for () in items {
-                consumed.fetch_add(1, Ordering::SeqCst);
-            }
-        });
-        // The consumer counts an item after `next` has already topped the window up
-        assert!(max_ahead.load(Ordering::SeqCst) <= 6 + 1);
-    }
-
-    #[test]
-    fn run_ordered_handles_no_work_and_an_early_stop() {
-        let work = |index: usize| index;
-        assert!(run_ordered(&pool(2), 0, 4, &work, |items| items.next()).is_none());
-        let first = run_ordered(&pool(2), 1000, 4, &work, |items| items.next());
-        assert_eq!(first, Some(0));
-    }
-
-    #[test]
-    fn run_ordered_re_raises_a_worker_panic_instead_of_hanging() {
-        let (done, finished) = mpsc::channel();
-        std::thread::spawn(move || {
-            let work = |index: usize| {
-                assert!(index != 3, "worker failed");
-                index
-            };
-            let result = catch_unwind(AssertUnwindSafe(|| {
-                run_ordered(&pool(2), 20, 4, &work, |items| items.collect::<Vec<_>>())
-            }));
-            let _ = done.send(result.is_err());
-        });
-        let panicked = finished
-            .recv_timeout(std::time::Duration::from_secs(30))
-            .expect("run_ordered hung after a worker panic");
-        assert!(panicked);
-    }
-
-    #[test]
-    fn run_ordered_skips_queued_work_when_the_consumer_stops_or_panics() {
-        for panics in [false, true] {
-            let executed = AtomicUsize::new(0);
-            let work = |index: usize| {
-                executed.fetch_add(1, Ordering::SeqCst);
-                std::thread::sleep(std::time::Duration::from_millis(10));
-                index
-            };
-            let stop = |items: &mut dyn Iterator<Item = usize>| {
-                assert_eq!(items.next(), Some(0));
-                if panics {
-                    // Skips the panic hook, whose backtrace capture is slow enough to let the worker run ahead
-                    resume_unwind(Box::new("consumer failed"));
-                }
-            };
-            let outcome = catch_unwind(AssertUnwindSafe(|| {
-                run_ordered(&pool(1), 1000, 64, &work, stop);
-            }));
-            assert_eq!(outcome.is_err(), panics);
-            assert!(executed.load(Ordering::SeqCst) < 50, "{panics}");
-        }
     }
 
     #[test]

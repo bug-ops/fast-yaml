@@ -79,13 +79,18 @@ fn format_is_idempotent_and_preserves_data_and_comments() {
         "# Deployment\napiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web # name\n  annotations:\n    url: \"http://x.test/a # b\"\nspec:\n  replicas: 3\n  # template\n  template: {}\n# trailing\n",
         "services:\n  db: &db # anchor\n    image: postgres\n    environment: # env\n      - A=1\n  # second\n  web:\n    <<: *db\n",
         "# values\nreplicaCount: 1\n---\n# second document\nimage:\n  tag: 'v1#2' # tag\n...\n# end\n",
-        "# only a comment\n",
     ] {
         let once = formatted(&[], source);
         assert_eq!(formatted(&[], &once), once, "{source:?}");
         assert_eq!(comments(&once), comments(source), "{source:?} -> {once:?}");
         assert_eq!(json(&once), json(source), "{source:?} -> {once:?}");
     }
+}
+
+// A comment-only stream holds no document, so it has no data to compare (#844).
+#[test]
+fn format_keeps_a_comment_only_stream() {
+    assert_eq!(formatted(&[], "# only a comment\n"), "# only a comment\n");
 }
 
 #[test]

@@ -18,9 +18,6 @@ use crate::{
 /// Combined passes after which fixing stops, whatever is left.
 const MAX_PASSES: usize = 10;
 
-/// Most fixes of one pass. Independent of the cap on reported diagnostics.
-const MAX_FIXES_PER_PASS: usize = 100_000;
-
 /// A region of the original text and what replaces it, as byte ranges of both texts.
 ///
 /// Changes are sorted and disjoint.
@@ -73,9 +70,17 @@ struct Edit<'d> {
 /// # Ok::<(), fast_yaml_linter::LintError>(())
 /// ```
 pub fn apply_fixes(source: &str, diagnostics: &[Diagnostic]) -> Result<Edited, LintError> {
+    edit(source, diagnostics)
+}
+
+/// [`apply_fixes`] over any selection of diagnostics, so a caller need not clone the chosen ones.
+fn edit<'d>(
+    source: &str,
+    diagnostics: impl IntoIterator<Item = &'d Diagnostic>,
+) -> Result<Edited, LintError> {
     let input = NormalizedInput::new(source)?;
-    let mut edits: Vec<Edit<'_>> = diagnostics
-        .iter()
+    let mut edits: Vec<Edit<'d>> = diagnostics
+        .into_iter()
         .filter_map(|diagnostic| {
             let Suggestion {
                 span, replacement, ..
@@ -234,9 +239,9 @@ struct Fixer<'l> {
 impl Fixer<'_> {
     fn lint(&self, text: String) -> Result<State, LintError> {
         let source = LintSource::new(&text)?;
-        // Every severity is fixable, and unfixable findings must not fill the cap
-        let sink = DiagnosticSink::new(MAX_FIXES_PER_PASS, Severity::Hint)
-            .retaining(Retention::SafeFixes(self.rejected.clone()));
+        // Every severity is fixable, and unfixable findings need not be kept
+        let sink =
+            DiagnosticSink::unbounded().retaining(Retention::SafeFixes(self.rejected.clone()));
         let (diagnostics, totals) = self.linter.run_into(&source, self.path, sink)?;
         Ok(State {
             text,
@@ -245,12 +250,18 @@ impl Fixer<'_> {
         })
     }
 
+    /// The documents a fix must keep. A text that holds bytes but no document counts as one
+    /// null, so that no fix empties a file of blank lines.
     fn documents(&self, text: &str) -> Result<Vec<Value>, LintError> {
-        Ok(Parser::parse_normalized(
+        let mut documents = Parser::parse_normalized(
             &NormalizedInput::new(text)?,
             &StreamBudget::new(self.linter.config().parse_limits),
             lint_load_options(),
-        )?)
+        )?;
+        if documents.is_empty() && !text.is_empty() {
+            documents.push(Value::Null);
+        }
+        Ok(documents)
     }
 
     /// Applies the fixes of the diagnostics `wanted` and returns the new state if it passes:
@@ -260,13 +271,11 @@ impl Fixer<'_> {
         state: &State,
         wanted: impl Fn(&DiagnosticCode) -> bool,
     ) -> Result<Attempt, LintError> {
-        let chosen: Vec<Diagnostic> = state
+        let chosen = state
             .diagnostics
             .iter()
-            .filter(|d| wanted(&d.code) && !self.rejected.contains(&d.code))
-            .cloned()
-            .collect();
-        let edited = apply_fixes(&state.text, &chosen)?;
+            .filter(|d| wanted(&d.code) && !self.rejected.contains(&d.code));
+        let edited = edit(&state.text, chosen)?;
         if edited.text == state.text {
             return Ok(Attempt::Nothing);
         }
@@ -325,8 +334,8 @@ enum Attempt {
 /// the offending ones are reported in the outcome.
 ///
 /// [`LintConfig::max_diagnostics`](crate::LintConfig::max_diagnostics) does not limit what is
-/// fixed; a pass fixes at most 100 000 diagnostics, and [`Fixed::incomplete`] says when fixes
-/// are left.
+/// fixed; every safe fix of a pass is applied, and [`Fixed::incomplete`] says when fixes are
+/// left after the last pass.
 ///
 /// # Errors
 ///
@@ -469,6 +478,28 @@ mod tests {
     }
 
     #[test]
+    fn a_file_without_documents_is_never_emptied() {
+        let rejected = vec![DiagnosticCode::from(RuleName::EmptyLines)];
+        assert_eq!(
+            fix_source(&Linter::default(), "\n", None).unwrap(),
+            FixOutcome::Rejected {
+                rejected_rules: rejected.clone()
+            }
+        );
+        // The trailing whitespace goes, the line breaks stay
+        let outcome = fix_source(&Linter::default(), "  \n\n", None).unwrap();
+        let FixOutcome::Fixed(fixed) = outcome else {
+            panic!("{outcome:?}");
+        };
+        assert_eq!(fixed.text, "\n\n");
+        assert_eq!(fixed.rejected_rules, rejected);
+        for (source, expected) in [("# c   \n", "# c\n"), ("...   \n", "...\n")] {
+            let outcome = fix_source(&Linter::default(), source, None).unwrap();
+            assert_eq!(text_of(outcome), expected);
+        }
+    }
+
+    #[test]
     fn boms_are_kept() {
         let outcome = fix_source(&Linter::default(), "\u{FEFF}a: 1  \n", None).unwrap();
         assert_eq!(text_of(outcome), "\u{FEFF}a: 1\n");
@@ -554,6 +585,45 @@ mod tests {
         assert_eq!(fixed.text, format!("a: 1{}\n", " ".repeat(5)));
         assert_eq!(fixed.applied, MAX_PASSES);
         assert!(fixed.incomplete);
+    }
+
+    /// Opens a text that has no `---` with one. No built-in rule does so without a document.
+    struct StartMarker(crate::config::CustomRuleCode);
+
+    impl crate::rules::LintRule for StartMarker {
+        fn id(&self) -> RuleId<'_> {
+            RuleId::Custom(&self.0)
+        }
+
+        fn default_severity(&self) -> Severity {
+            Severity::Warning
+        }
+    }
+
+    impl crate::rules::SourceRule for StartMarker {
+        fn check_into(&self, context: &LintContext, _: &LintConfig, sink: &mut DiagnosticSink<'_>) {
+            if context.source().starts_with("---") {
+                return;
+            }
+            let start = context.source_context().offset_to_location(0);
+            let span = Span::new(start, start);
+            sink.push(Finding::new("no marker", span).with_fix(
+                "add it",
+                span,
+                Some("---\n".to_owned()),
+            ));
+        }
+    }
+
+    #[test]
+    fn a_text_without_documents_may_become_one_null_document() {
+        let mut linter = Linter::empty(LintConfig::new());
+        let code = crate::config::CustomRuleCode::new("start-marker").unwrap();
+        linter
+            .add_rule(Rule::Source(Box::new(StartMarker(code))))
+            .unwrap();
+        let outcome = fix_source(&linter, "# c\n", None).unwrap();
+        assert_eq!(text_of(outcome), "---\n# c\n");
     }
 
     #[test]

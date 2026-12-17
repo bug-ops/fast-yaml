@@ -9,3 +9,7 @@ deployment-apps-v1.json
     Kubernetes JSON Schema, https://github.com/yannh/kubernetes-json-schema
     Copyright (C) 2017 Gareth Rushgrove, Copyright (C) 2017 Yanh Hamon
     v1.34.0-standalone/deployment-apps-v1.json at 8f3a9bddccbbf525cf0ec3580f752659011e1fa8
+
+oas30.json
+    OpenAPI Specification, https://github.com/OAI/OpenAPI-Specification
+    https://spec.openapis.org/oas/3.0/schema/2024-10-18

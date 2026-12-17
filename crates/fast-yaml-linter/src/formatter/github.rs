@@ -3,50 +3,46 @@
 //! GitHub shows at most 10 error, 10 warning and 10 notice annotations per step, so large
 //! reports are truncated by the runner, not by this formatter.
 
-use std::fmt::Write as _;
+use std::io;
 
 use crate::Severity;
 
 use super::report::{FileReport, ReportSource};
 
-pub(super) fn render(files: &[FileReport<'_>]) -> String {
-    let mut out = String::new();
-    for file in files {
-        for d in file.diagnostics {
-            let level = match d.severity {
-                Severity::Error => "error",
-                Severity::Warning => "warning",
-                Severity::Info | Severity::Hint => "notice",
-            };
-            let _ = write!(out, "::{level} ");
-            if let ReportSource::File(path) = file.source {
-                let _ = write!(out, "file={},", escape_property(&path.to_string()));
-            }
-            let _ = write!(
-                out,
-                "line={},col={}",
-                d.span.start.line(),
-                d.span.start.column()
-            );
-            let _ = write!(
-                out,
-                ",endLine={}",
-                d.span.end.line().max(d.span.start.line())
-            );
-            if d.span.end.line() == d.span.start.line()
-                && d.span.end.column() >= d.span.start.column()
-            {
-                let _ = write!(out, ",endColumn={}", d.span.end.column());
-            }
-            let _ = writeln!(
-                out,
-                ",title={}::{}",
-                escape_property(d.code.as_str()),
-                escape_data(&d.message)
-            );
+pub(super) fn write_file(out: &mut impl io::Write, file: FileReport<'_>) -> io::Result<()> {
+    for d in file.diagnostics {
+        let level = match d.severity {
+            Severity::Error => "error",
+            Severity::Warning => "warning",
+            Severity::Info | Severity::Hint => "notice",
+        };
+        write!(out, "::{level} ")?;
+        if let ReportSource::File(path) = file.source {
+            write!(out, "file={},", escape_property(&path.to_string()))?;
         }
+        write!(
+            out,
+            "line={},col={}",
+            d.span.start.line(),
+            d.span.start.column()
+        )?;
+        write!(
+            out,
+            ",endLine={}",
+            d.span.end.line().max(d.span.start.line())
+        )?;
+        if d.span.end.line() == d.span.start.line() && d.span.end.column() >= d.span.start.column()
+        {
+            write!(out, ",endColumn={}", d.span.end.column())?;
+        }
+        writeln!(
+            out,
+            ",title={}::{}",
+            escape_property(d.code.as_str()),
+            escape_data(&d.message)
+        )?;
     }
-    out
+    Ok(())
 }
 
 fn escape_data(s: &str) -> String {
@@ -62,6 +58,10 @@ fn escape_property(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn render(files: &[FileReport<'_>]) -> String {
+        crate::formatter::ReportFormat::Github.render(files)
+    }
     use crate::{DiagnosticBuilder, Location, Span, config::RuleName};
     #[cfg(unix)]
     use {crate::formatter::ReportPath, std::path::Path};

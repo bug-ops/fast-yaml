@@ -30,7 +30,7 @@ impl LoadError {
     pub fn message(&self) -> String {
         match self {
             Self::Parse(error) => format!("YAML parse error: {error}"),
-            Self::Host(error) => error.to_string(),
+            Self::Host(error) => error.reason.clone(),
         }
     }
 }
@@ -163,6 +163,8 @@ enum Node<'env> {
 struct JsBuilder<'env> {
     env: &'env Env,
     nodes: Vec<Node<'env>>,
+    /// Emptied key lists of closed containers, reused by the next ones.
+    spare_keys: Vec<Vec<Handle>>,
     /// Containers an alias can reach again, which keep their merge data.
     anchored: HashSet<NodeId>,
     /// The first document with a sequence or mapping as a key. Raised once the whole stream is
@@ -175,6 +177,7 @@ impl<'env> JsBuilder<'env> {
         Self {
             env,
             nodes: Vec::new(),
+            spare_keys: Vec::new(),
             anchored: HashSet::new(),
             complex_key: None,
         }
@@ -220,6 +223,65 @@ impl<'env> JsBuilder<'env> {
         }
     }
 
+    fn open_keys(&mut self) -> OpenKeys {
+        OpenKeys {
+            guard: KeyGuard::new(KeyDomain::StringKeys),
+            seen: self.spare_keys.pop().unwrap_or_default(),
+        }
+    }
+
+    fn recycle(&mut self, mut seen: Vec<Handle>) {
+        seen.clear();
+        self.spare_keys.push(seen);
+    }
+
+    /// Sets the properties of a closed mapping or set and keeps `entries` for a later `<<`.
+    fn fill_mapping(
+        &mut self,
+        id: NodeId,
+        entries: Vec<(Handle, Handle)>,
+    ) -> std::result::Result<(), LoadError> {
+        let Node::Mapping { object, .. } = &self.nodes[id.0] else {
+            return Err(unexpected_node());
+        };
+        let mut object = *object;
+        for (key, value) in &entries {
+            let value = self.js(value)?;
+            set_own(*self.env, &mut object, &property_name(key), value)?;
+        }
+        let Node::Mapping {
+            entries: stored,
+            keys,
+            ..
+        } = &mut self.nodes[id.0]
+        else {
+            return Err(unexpected_node());
+        };
+        *stored = entries;
+        let seen = std::mem::take(&mut keys.seen);
+        self.recycle(seen);
+        Ok(())
+    }
+
+    /// [`release`](Self::release) on every value of a mapping.
+    fn release_values(&mut self, id: NodeId) -> std::result::Result<(), LoadError> {
+        let Node::Mapping { entries, .. } = &mut self.nodes[id.0] else {
+            return Err(unexpected_node());
+        };
+        let entries = std::mem::take(entries);
+        for (_, value) in &entries {
+            self.release(value);
+        }
+        let Node::Mapping {
+            entries: stored, ..
+        } = &mut self.nodes[id.0]
+        else {
+            return Err(unexpected_node());
+        };
+        *stored = entries;
+        Ok(())
+    }
+
     fn documents(
         &self,
         roots: &[Handle],
@@ -256,11 +318,29 @@ fn key_value(key: &Handle) -> Cow<'_, Value> {
 }
 
 /// The property name of a key.
-fn property_name(key: &Handle) -> String {
-    key_value(key)
-        .key_text()
-        .unwrap_or_else(|| unreachable!("a scalar key has text"))
-        .into_owned()
+fn property_name(key: &Handle) -> Cow<'_, str> {
+    let text = match key_value(key) {
+        Cow::Borrowed(value) => value.key_text(),
+        Cow::Owned(value) => value.key_text().map(|text| Cow::Owned(text.into_owned())),
+    };
+    text.unwrap_or_else(|| unreachable!("a scalar key has text"))
+}
+
+/// `pairs` with one entry per property name: the last value at the first position, as setting
+/// them in order on an object leaves them.
+fn unique_entries(pairs: &[(Handle, Handle)]) -> Vec<(Handle, Handle)> {
+    let mut index: HashMap<Cow<'_, str>, usize> = HashMap::with_capacity(pairs.len());
+    let mut unique: Vec<(Handle, Handle)> = Vec::with_capacity(pairs.len());
+    for (key, value) in pairs {
+        match index.entry(property_name(key)) {
+            Entry::Occupied(at) => unique[*at.get()].1 = value.clone(),
+            Entry::Vacant(slot) => {
+                slot.insert(unique.len());
+                unique.push((key.clone(), value.clone()));
+            }
+        }
+    }
+    unique
 }
 
 /// Why a mapping could not be built.
@@ -298,7 +378,7 @@ impl Entries<'_, '_> {
                 self.pairs.iter().map(|(seen, _)| key_value(seen)),
             )
             .map_err(MergeFailure::Clash)?;
-        match self.index.entry(property_name(&key)) {
+        match self.index.entry(property_name(&key).into_owned()) {
             Entry::Occupied(at) if replace => self.pairs[*at.get()].1 = value,
             Entry::Occupied(_) => {}
             Entry::Vacant(slot) => {
@@ -324,7 +404,7 @@ impl MergeTarget for Entries<'_, '_> {
             return Ok(MergeSource::Other);
         };
         Ok(match &self.nodes[id.0] {
-            Node::Mapping { entries, .. } => MergeSource::Mapping(entries.clone()),
+            Node::Mapping { entries, .. } => MergeSource::Mapping(unique_entries(entries)),
             Node::Sequence {
                 items, has_scalar, ..
             } => MergeSource::Sequence(
@@ -348,13 +428,6 @@ impl MergeTarget for Entries<'_, '_> {
 
     fn set(&mut self, key: Handle, value: Handle) -> std::result::Result<(), MergeFailure> {
         self.insert(key, value, true)
-    }
-}
-
-const fn open_keys() -> OpenKeys {
-    OpenKeys {
-        guard: KeyGuard::new(KeyDomain::StringKeys),
-        seen: Vec::new(),
     }
 }
 
@@ -394,12 +467,12 @@ impl HostBuilder for JsBuilder<'_> {
             },
             ContainerKind::Mapping => Node::Mapping {
                 object: Object::new(self.env)?,
-                keys: open_keys(),
+                keys: self.open_keys(),
                 entries: Vec::new(),
             },
             ContainerKind::Set => Node::Set {
                 object: Object::new(self.env)?,
-                keys: open_keys(),
+                keys: self.open_keys(),
             },
         };
         self.nodes.push(node);
@@ -496,19 +569,30 @@ impl HostBuilder for JsBuilder<'_> {
         let &Handle::Container(id) = mapping else {
             return Err(unexpected_node());
         };
-        let merge_at = merge.as_ref().map(|merge| merge.at);
-        let merge = merge.map(|merge| merge.value);
-        let children: Vec<Handle> = pairs
-            .iter()
-            .map(|pair| &pair.value)
-            .chain(merge.as_ref())
-            .filter(|child| !child.is_scalar())
-            .cloned()
-            .collect();
-        let explicit: Vec<_> = pairs
+        let explicit = pairs
             .into_iter()
             .filter(|pair| pair.key.is_scalar())
-            .map(|pair| (pair.key, pair.value))
+            .map(|pair| (pair.key, pair.value));
+
+        // Without a `<<`, setting the keys in order is all there is: `check_pair` refused those
+        // that share a property name.
+        let Some(Merge {
+            value: merge,
+            at: merge_at,
+        }) = merge
+        else {
+            let explicit: Vec<_> = explicit.collect();
+            self.fill_mapping(id, explicit)?;
+            return self.release_values(id);
+        };
+
+        let explicit: Vec<_> = explicit.collect();
+        let children: Vec<Handle> = explicit
+            .iter()
+            .map(|(_, value)| value)
+            .chain([&merge])
+            .filter(|child| !child.is_scalar())
+            .cloned()
             .collect();
         let mut entries = Entries {
             nodes: &self.nodes,
@@ -516,44 +600,23 @@ impl HostBuilder for JsBuilder<'_> {
             index: HashMap::with_capacity(explicit.len()),
             guard: KeyGuard::new(KeyDomain::StringKeys),
         };
-        merge_into(&mut entries, merge, explicit).map_err(|failure| {
-            // Without a `<<` every key was already checked, so a failure comes from the merge.
-            let at = merge_at.unwrap_or(SourcePosition::START);
-            match failure {
-                MergeFailure::Rejected(error) => ParseError::Merge {
-                    error,
-                    at,
-                    document,
-                },
-                MergeFailure::Clash(error) => ParseError::Key {
-                    error: error.through_merge(),
-                    at,
-                    document,
-                },
-            }
+        merge_into(&mut entries, Some(merge), explicit).map_err(|failure| match failure {
+            MergeFailure::Rejected(error) => ParseError::Merge {
+                error,
+                at: merge_at,
+                document,
+            },
+            MergeFailure::Clash(error) => ParseError::Key {
+                error: error.through_merge(),
+                at: merge_at,
+                document,
+            },
         })?;
-
         let merged = entries.pairs;
-        let properties = merged
-            .iter()
-            .map(|(key, value)| Ok((property_name(key), self.js(value)?)))
-            .collect::<napi::Result<Vec<_>>>()?;
+        self.fill_mapping(id, merged)?;
         for child in &children {
             self.release(child);
         }
-        let Node::Mapping {
-            object,
-            entries,
-            keys,
-        } = &mut self.nodes[id.0]
-        else {
-            return Err(unexpected_node());
-        };
-        for (name, value) in properties {
-            set_own(*self.env, object, &name, value)?;
-        }
-        keys.seen = Vec::new();
-        *entries = merged;
         Ok(())
     }
 
@@ -569,15 +632,16 @@ impl HostBuilder for JsBuilder<'_> {
         let names: Vec<_> = members
             .iter()
             .filter(|(member, _)| member.is_scalar())
-            .map(|(member, _)| property_name(member))
+            .map(|(member, _)| property_name(member).into_owned())
             .collect();
         let Node::Set { object, keys } = &mut self.nodes[id.0] else {
             return Err(unexpected_node());
         };
-        keys.seen = Vec::new();
+        let seen = std::mem::take(&mut keys.seen);
         for name in names {
             set_own(*self.env, object, &name, Null.into_unknown(self.env)?)?;
         }
+        self.recycle(seen);
         Ok(())
     }
 }

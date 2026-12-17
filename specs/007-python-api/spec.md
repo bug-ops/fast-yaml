@@ -33,7 +33,7 @@ Public surface:
 | `fast_yaml` | `safe_load`, `safe_load_all`, `safe_dump`, `safe_dump_all`, `safe_dump_to`, `load`, `load_all`, `dump`, `dump_all`, loader/dumper classes, exception classes, `Mark`, `__version__` |
 | `fast_yaml.lint` | `lint()`, `format_diagnostics()`, `Linter`, `LintConfig`, `Diagnostic`, `Severity`, `Location`, `Span`, `ContextLine`, `DiagnosticContext`, `Suggestion`, `TextFormatter`, `JsonFormatter` |
 | `fast_yaml.parallel` | `parse_parallel()`, `dump_parallel()`, `ParallelConfig` (#833) |
-| `fast_yaml._core.batch` | `process_files()`, `format_files()`, `format_files_in_place()`, `BatchConfig`, `BatchResult`, `FormatResult`, `FileError`, `FileErrorKind` (no public wrapper module; see open questions) |
+| `fast_yaml.batch` | Public re-export of `fast_yaml._core.batch`: `process_files()`, `format_files()`, `format_files_in_place()`, `BatchConfig`, `BatchResult`, `FormatResult`, `FileError`, `FileErrorKind` |
 
 ## 2. User stories
 
@@ -202,6 +202,8 @@ AS A typed-Python user I WANT the package to ship `py.typed` and stubs SO THAT m
 | FR-030 | Loaders and `parse_parallel` SHALL be typed to return `YamlValue` (exported with `YamlScalar` from `fast_yaml`), and lint rule configuration SHALL be typed with `RulesConfig`, `RuleName` and `SeverityName` (`fast_yaml.lint`); a test fails when they drift from the linter registry (#785, #786). | should |
 | FR-031 | `LintConfig` SHALL accept `max_diagnostics` (positive int, default 10000, also `with_max_diagnostics`); lint input over the 16 Mi lint-unit budget raises `ValueError` ([[003-lint/spec]] FR-093). The `schema` rule is not offered by the bindings. | must |
 | FR-032 | `safe_load*`, `load*` and `parse_parallel` SHALL share one object between an anchor and its aliases and SHALL load an alias to a collection still being defined as a cycle (`x = safe_load('&a [*a]')` gives `x[0] is x`). `<<` on such an alias and a `!!set` member value SHALL fail, a key SHALL fail as a complex key ([[001-parse-validate/spec]] FR-038). Every non-recursive alias is still charged its expanded size against `max_alias_bytes` and its height against `max_depth`; the anchor-copy refusal no longer applies (#830). | must |
+| FR-033 | WHEN a stream holds no document (empty, or only white space, comments, `...` markers or a byte order mark) THE SYSTEM SHALL return `None` from `safe_load` and `load` and no documents from `safe_load_all`, `load_all` and `parse_parallel`; a lone `---` is one `None` document (#844). | must |
+| FR-034 | THE SYSTEM SHALL expose batch processing as the public module `fast_yaml.batch`, so documented examples import only public names (#841). | must |
 | FR-023 | `safe_dump*` SHALL escape U+0085, U+2028 and U+2029 in double-quoted output (`"a\x85b"`), write a flow-style key longer than 1024 characters as `? key`, quote a scalar containing `?` in flow context (`{a: ["x?y", "?"]}`) and dump `-0.0` as `-0.0`; the output SHALL load back to the same data. | must |
 
 ## 4. Key entities
@@ -222,7 +224,7 @@ Python version policy: `requires-python >=3.11` (the supported-versions policy i
 | Scenario | Expected behavior |
 |----------|-------------------|
 | Empty string | `safe_load("")` returns `None`; `safe_load_all("")` yields nothing |
-| Comment-only source | `safe_load("# c")` returns `None`; `safe_load_all("# c")` yields one `None` |
+| Comment-only source | `safe_load("# c")` returns `None`; `safe_load_all("# c")` yields nothing |
 | UTF-8 BOM in text | stripped before parsing |
 | NUL character | `ValueError` (not valid YAML) |
 | `bytes` input in UTF-16/32 | `UnicodeDecodeError` (wrapper decodes UTF-8 only) |
@@ -282,8 +284,6 @@ Python version policy: `requires-python >=3.11` (the supported-versions policy i
 | `max_documents` on dump paths | `dump`, `dump_all`, `safe_dump*` take no `max_documents`; `dump_parallel` honors `ParallelConfig.max_documents` ("cannot serialize to YAML: document count exceeds N") | [NEEDS CLARIFICATION: add to the dump functions?] |
 | `dump`/`dump_all` wrappers (GAP-PY-005) | Lack `default_flow_style`; stub positional order disagrees with native signature | Fix wrappers and add stubtest |
 | Lint formats (GAP-PY-013) | Only `text`/`json`; CLI also has github, sarif, parsable | Expose the CI formats? |
-| Public batch module (GAP-PY-008) | Only reachable via `fast_yaml._core.batch` (`dump_parallel` is exported since #833) | Add `fast_yaml.batch`? (#841) |
-| Blank stream | `parse_parallel` and `safe_load_all` give `[None]` for a whitespace-only stream; Node.js gives `[]` | open, #844 |
 | Unhashable value types (GAP-PY-010) | `Location`/`Span` define `__eq__` without `__hash__` | Make hashable/frozen |
 | Duplicate keys and `%YAML` (GAP-core-parse-004/005) | `safe_load` accepts duplicate keys (first position, last value) and `%YAML 2.0` silently | [NEEDS CLARIFICATION: strict option for loaders?] **Proposed:** opt-in strict loader; keep lint as the default reporter. |
 | Non-UTF-8 bytes (GAP-PY-012) | UTF-16 bytes raise `UnicodeDecodeError` | Document or sniff BOM |

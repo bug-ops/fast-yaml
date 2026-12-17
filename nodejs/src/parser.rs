@@ -15,13 +15,6 @@ use fast_yaml_core::limits::MaxInputBytes;
 use napi::{Env, bindgen_prelude::*};
 use napi_derive::napi;
 
-/// Whether the text holds nothing but YAML white space and line breaks; a non-breaking or
-/// ideographic space is content.
-pub fn is_blank(text: &str) -> bool {
-    text.bytes()
-        .all(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
-}
-
 /// Options for YAML parsing (js-yaml compatible).
 #[napi(object)]
 #[derive(Debug, Clone, Default)]
@@ -187,10 +180,6 @@ pub fn safe_load_all(
     // Validate input size to prevent DoS attacks
     if let Err(e) = MaxInputBytes::DEFAULT.check(yaml_str.len()) {
         env.throw_error(&e.to_string(), None)?;
-        return Ok(Vec::new());
-    }
-
-    if is_blank(&yaml_str) {
         return Ok(Vec::new());
     }
 

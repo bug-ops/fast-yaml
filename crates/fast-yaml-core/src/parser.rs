@@ -23,7 +23,9 @@ pub struct Parser;
 impl Parser {
     /// Parse a single YAML document from a string.
     ///
-    /// Returns the first document if multiple are present, or None if the input is empty.
+    /// Returns the first document if multiple are present, or `None` if the stream holds no
+    /// document: the input is empty or only white space, comments, `...` markers or a byte order
+    /// mark. A lone `---` is a `null` document.
     ///
     /// # Errors
     ///
@@ -70,7 +72,8 @@ impl Parser {
 
     /// Parse all YAML documents from a string.
     ///
-    /// Returns a vector of all documents found in the input.
+    /// Returns a vector of all documents found in the input. A stream without a document (empty,
+    /// or only white space, comments, `...` markers or a byte order mark) gives an empty vector.
     ///
     /// # Errors
     ///
@@ -84,6 +87,9 @@ impl Parser {
     ///
     /// let docs = Parser::parse_all("---\nfoo: 1\n---\nbar: 2")?;
     /// assert_eq!(docs.len(), 2);
+    ///
+    /// assert!(Parser::parse_all("# only a comment\n")?.is_empty());
+    /// assert_eq!(Parser::parse_all("---")?.len(), 1);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn parse_all(input: &str) -> ParseResult<Vec<Value>> {
@@ -299,10 +305,7 @@ fn load_documents_with_budget(
 ) -> ParseResult<Vec<Value>> {
     let mut builder = Builder::new(options.keys);
     drive_events(input, budget, options, Some(&mut builder), on_event)?;
-    Ok(inject_implicit_null_if_empty(
-        builder.documents,
-        input.original_len(),
-    ))
+    Ok(builder.documents)
 }
 
 /// Feeds every event through the limit guard and the merge validator, to `on_event` and, when
@@ -350,19 +353,6 @@ fn drive_events(
 #[must_use]
 pub fn strip_bom(input: &str) -> &str {
     input.strip_prefix('\u{FEFF}').unwrap_or(input)
-}
-
-/// Injects one implicit null document when the parser produces no documents for non-empty input.
-///
-/// Per YAML 1.2 §9.2, a stream with no explicit documents but non-empty content
-/// (comments, bare markers, whitespace) represents one document with an implicit null node.
-/// Empty string input stays `[]` to match `safe_load("")` → `None` behaviour.
-fn inject_implicit_null_if_empty(docs: Vec<Value>, original_len: usize) -> Vec<Value> {
-    if docs.is_empty() && original_len > 0 {
-        vec![Value::Null]
-    } else {
-        docs
-    }
 }
 
 /// What the builder expects next inside an open mapping.
@@ -2140,31 +2130,27 @@ m:
     }
 
     #[test]
-    fn test_whitespace_only_yields_null_doc() {
+    fn test_whitespace_only_yields_no_doc() {
         let docs = Parser::parse_all("   ").unwrap();
-        assert_eq!(docs.len(), 1);
-        assert_matches!(docs[0], Value::Null);
+        assert_eq!(docs, Vec::<Value>::new());
     }
 
     #[test]
-    fn test_comment_only_yields_null_doc() {
+    fn test_comment_only_yields_no_doc() {
         let docs = Parser::parse_all("# comment").unwrap();
-        assert_eq!(docs.len(), 1);
-        assert_matches!(docs[0], Value::Null);
+        assert_eq!(docs, Vec::<Value>::new());
     }
 
     #[test]
-    fn test_bare_doc_end_yields_null_doc() {
+    fn test_bare_doc_end_yields_no_doc() {
         let docs = Parser::parse_all("...").unwrap();
-        assert_eq!(docs.len(), 1);
-        assert_matches!(docs[0], Value::Null);
+        assert_eq!(docs, Vec::<Value>::new());
     }
 
     #[test]
-    fn test_comment_then_doc_end_yields_null_doc() {
+    fn test_comment_then_doc_end_yields_no_doc() {
         let docs = Parser::parse_all("# c\n...").unwrap();
-        assert_eq!(docs.len(), 1);
-        assert_matches!(docs[0], Value::Null);
+        assert_eq!(docs, Vec::<Value>::new());
     }
 
     #[test]
@@ -2175,9 +2161,9 @@ m:
     }
 
     #[test]
-    fn test_parse_str_comment_only_returns_null() {
+    fn test_parse_str_comment_only_is_none() {
         let result = Parser::parse_str("# comment").unwrap();
-        assert_matches!(result, Some(Value::Null));
+        assert!(result.is_none());
     }
 
     #[test]
@@ -2187,12 +2173,8 @@ m:
     }
 
     #[test]
-    fn test_bom_only_yields_one_doc() {
-        // BOM-only: saphyr processes the BOM and returns one document (empty Null scalar).
-        // inject_implicit_null_if_empty is not needed here — saphyr handles it.
-        // Document: BOM-only → 1 doc (saphyr behaviour, not injected).
-        let docs = Parser::parse_all("\u{FEFF}").unwrap();
-        assert_eq!(docs.len(), 1, "BOM-only should yield exactly one document");
+    fn test_bom_only_yields_no_document() {
+        assert_eq!(Parser::parse_all("\u{FEFF}").unwrap(), Vec::<Value>::new());
     }
 
     // --- #238: non-specific tag `!` forces string (failsafe schema) ---
@@ -2269,7 +2251,7 @@ m:
     fn test_parse_all_treats_a_second_leading_bom_as_a_document_prefix() {
         let budget = StreamBudget::new(ParseLimits::default());
         let docs = Parser::parse_all_with_budget("\u{FEFF}\u{FEFF}", &budget).unwrap();
-        assert_eq!(docs, vec![Value::Null]);
+        assert_eq!(docs, Vec::<Value>::new());
     }
 
     #[test]
@@ -2323,9 +2305,9 @@ m:
     }
 
     #[test]
-    fn test_bom_only_parse_str_is_null() {
+    fn test_bom_only_parse_str_is_none() {
         let v = Parser::parse_str("\u{FEFF}").unwrap();
-        assert_matches!(v, Some(Value::Null));
+        assert!(v.is_none());
     }
 
     mod limits {
@@ -3027,10 +3009,10 @@ m:
     }
 
     #[test]
-    fn bom_only_input_is_one_null_document() {
+    fn bom_only_input_holds_no_document() {
         assert_eq!(
             Parser::parse_all(&B.to_string()).unwrap(),
-            vec![Value::Null]
+            Vec::<Value>::new()
         );
         assert_eq!(Parser::parse_all("").unwrap(), Vec::<Value>::new());
     }
