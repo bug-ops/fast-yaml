@@ -85,7 +85,7 @@ use fast_yaml_core::Parser;
 let yaml = "name: test\nvalue: 123";
 let doc = Parser::parse_str(yaml)?;
 
-// Parse multiple documents
+// Parse multiple documents (a blank or comment-only stream has none)
 let yaml = "---\nfoo: 1\n---\nbar: 2";
 let docs = Parser::parse_all(yaml)?;
 # Ok::<(), Box<dyn std::error::Error>>(())

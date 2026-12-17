@@ -52,6 +52,8 @@ echo "name: test" | fy parse
 fy parse --stats large.yaml
 ```
 
+A stream with no document (empty, only comments, only `...` or only a byte order mark) is valid, so `fy parse` succeeds, but `--stats` prints no statistics for it.
+
 ### Format YAML
 
 **Single file:**
@@ -227,7 +229,9 @@ cat config.yaml
 # list: [a, b]
 ```
 
-`--fix` needs files (use `--diff` for stdin), works on directories and globs, and refuses symlinks. It applies all fixes, whatever `--max-diagnostics` says.
+`--fix` needs files (use `--diff` for stdin), works on directories and globs, and refuses symlinks. It applies all safe fixes, whatever `--max-diagnostics` says, in at most 10 passes; if some remain it warns `safe fixes remain; run --fix again`.
+
+On several files, `--fix` and `--diff` work in parallel; `-j N` sets the number of workers. Output order and exit code match `-j 1`. Files too large for a worker's share of `--max-lint-nodes`, and files reachable under several names in the run, are processed one at a time; other files can run alongside them.
 
 **Validate against a JSON Schema:**
 
@@ -253,7 +257,7 @@ Every document of a stream is validated. A `$ref` may only name files in the dir
 - it must be inside the directory of that config file, after symlinks are followed;
 - `pattern`s run on a linear-time engine, so look-around and backreferences are refused;
 - `$dynamicRef`, `$recursiveRef` and schemas that can apply too many subschemas to one value are refused;
-- a file gets one `schema` error instead of being validated when it needs more than 50,000,000 schema applications (its values times the schema's cost per value), or does not match the schema and needs more than 2,000,000 or could retain more than 1 GiB of errors (the violations are not listed). The 1 GiB estimate is pessimistic, so a large invalid file, such as a long OpenAPI document, can be refused early; `--schema` or `--config` avoids it. See [SECURITY.md](../../SECURITY.md).
+- a file gets one `schema` error instead of being validated when it needs more than 50,000,000 schema applications (each value counted with the cost of the subschemas that can apply at its path), or does not match the schema and either needs more than 2,000,000 applications across its documents or has a document whose errors could retain more than 1 GiB, counting about 512 bytes per error plus what it copies (the violations are not listed). `--schema` or `--config` removes these budgets. See [SECURITY.md](../../SECURITY.md).
 
 To use a schema without these restrictions, pass `--schema` or `--config`.
 
@@ -261,7 +265,7 @@ To use a schema without these restrictions, pass `--schema` or `--config`.
 
 `fy lsp` speaks the Language Server Protocol on stdin and stdout and publishes lint diagnostics when a document is opened or changed (full-text sync; diagnostics only). Point your editor's LSP client at the command `fy lsp` for YAML files. `file:` documents use the config file found from the server's working directory, so start it in the project root; other documents use the defaults.
 
-`parsable` prints `info` and `hint` diagnostics as `warning`, like yamllint's two levels. Report formats list files in path order. Lines and columns (and the offsets of the `syntax` diagnostic) refer to the file text with a leading byte order mark removed (with [`--markdown`](#yaml-in-markdown), byte offsets count it). A file that cannot be parsed or read is reported as a `syntax` error, and the exit code and stderr message stay the same as with `--format text`. GitHub shows at most 10 annotations per level per step. The `github` format writes `file=` as an absolute path, which the runner maps relative to the workspace.
+`parsable` prints `info` and `hint` diagnostics as `warning`, like yamllint's two levels. Report formats list files in path order, as do their failure lines on stderr, and are written file by file, so memory does not grow with the size of the report. In SARIF, `runs[0]` lists `results` before `tool`. Lines and columns (and the offsets of the `syntax` diagnostic) refer to the file text with a leading byte order mark removed (with [`--markdown`](#yaml-in-markdown), byte offsets count it). A file that cannot be parsed or read is reported as a `syntax` error, and the exit code and stderr message stay the same as with `--format text`. GitHub shows at most 10 annotations per level per step. The `github` format writes `file=` as an absolute path, which the runner maps relative to the workspace.
 
 ### YAML in Markdown
 

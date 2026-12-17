@@ -26,11 +26,6 @@ pub fn process_parallel(input: &str, config: &Config) -> Result<Vec<Value>> {
     let normalized = normalize(input, config)?;
     let chunks = chunk_documents(&normalized, Some(config.parse_limits().max_documents))?;
 
-    // A BOM-only stream is one null document, like `Parser::parse_all`.
-    if chunks.is_empty() && normalized.original_len() > 0 {
-        return Ok(vec![Value::Null]);
-    }
-
     parse_chunks(&chunks, config)
 }
 
@@ -100,10 +95,6 @@ fn record_chunks(
     chunks: &[Chunk<'_>],
     config: &Config,
 ) -> Result<Vec<EventTape>> {
-    if chunks.is_empty() && normalized.original_len() > 0 {
-        return Ok(vec![EventTape::implicit_null()]);
-    }
-
     let budget = StreamBudget::new(config.parse_limits());
     let record = |chunk: &Chunk<'_>| {
         EventTape::record(&chunk.input, &budget, LineCount::new(chunk.origin.line))
@@ -125,6 +116,9 @@ fn record_chunks(
             LineCount::ZERO,
         )]);
     }
+    // A stream without documents has no tape at all.
+    let mut tapes = tapes;
+    tapes.retain(|tape| !tape.is_empty());
     Ok(tapes)
 }
 
@@ -589,8 +583,7 @@ mod tests {
         let config = Config::default();
 
         let result = process_parallel(yaml, &config);
-        // Non-empty whitespace-only input is one null document, like `Parser::parse_all`
-        assert_eq!(result.unwrap(), vec![Value::Null]);
+        assert_eq!(result.unwrap(), Vec::<Value>::new());
     }
 
     #[test]

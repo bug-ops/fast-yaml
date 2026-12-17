@@ -1,14 +1,15 @@
 //! CI-oriented report formats that name the file each diagnostic belongs to.
 
 use std::fmt::{self, Write as _};
-use std::io;
+use std::io::{self, BufWriter, Write as _};
 use std::path::{Path, PathBuf};
+use std::string::FromUtf8Error;
 
 use fast_yaml_core::fs::DisplayPath;
 
 use crate::Diagnostic;
 
-use super::{github, parsable};
+use super::{WRITE_BUFFER, github, parsable};
 
 /// Error returned when a [`ReportPath`] is built from a relative path.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -223,27 +224,61 @@ impl ReportFormat {
     /// empty string when there is nothing to report.
     #[must_use]
     pub fn render(self, files: &[FileReport<'_>]) -> String {
-        match self {
-            Self::Github => github::render(files),
-            Self::Parsable => parsable::render(files),
-            #[cfg(feature = "sarif-output")]
-            Self::Sarif => super::sarif::render(files),
-        }
+        let rendered = self.writer(Vec::new()).and_then(|mut writer| {
+            files.iter().try_for_each(|file| writer.write_file(*file))?;
+            writer.finish()
+        });
+        // A `Vec` never fails to take bytes and formatters write only UTF-8 text
+        String::from_utf8(rendered.unwrap_or_default())
+            .unwrap_or_else(FromUtf8Error::into_utf8_lossy)
     }
 
     /// Starts a report that is written to `out` one file at a time.
     ///
+    /// Writing the files one by one and then calling [`ReportWriter::finish`] gives the same
+    /// bytes as [`ReportFormat::render`] of all of them. Files are listed in the order they are
+    /// written. Output is buffered, so an error of `out` may surface only at a later call.
+    ///
     /// # Errors
     ///
     /// Returns the error of `out`.
-    #[expect(
-        unused_variables,
-        clippy::needless_pass_by_value,
-        reason = "stub until #853 is implemented"
-    )]
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use fast_yaml_linter::Linter;
+    /// use fast_yaml_linter::formatter::{FileReport, ReportFormat, ReportSource};
+    ///
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// let diagnostics = Linter::default().lint("a: 1\na: 2\n")?;
+    /// let mut writer = ReportFormat::Parsable.writer(Vec::new())?;
+    /// writer.write_file(FileReport { source: &ReportSource::Stdin, diagnostics: &diagnostics })?;
+    /// assert!(writer.finish()?.starts_with(b"stdin:2:"));
+    /// # Ok(())
+    /// # }
+    /// ```
     pub fn writer<W: io::Write>(self, out: W) -> io::Result<ReportWriter<W>> {
-        todo!()
+        let out = BufWriter::with_capacity(WRITE_BUFFER, out);
+        let (layout, out) = match self {
+            Self::Github => (Layout::Github, out),
+            Self::Parsable => (Layout::Parsable, out),
+            #[cfg(feature = "sarif-output")]
+            Self::Sarif => {
+                let mut out = out;
+                (Layout::Sarif(super::sarif::Log::begin(&mut out)?), out)
+            }
+        };
+        Ok(ReportWriter { out, layout })
     }
+}
+
+/// What a report writer of one format keeps between files.
+#[derive(Debug)]
+enum Layout {
+    Github,
+    Parsable,
+    #[cfg(feature = "sarif-output")]
+    Sarif(super::sarif::Log),
 }
 
 /// A report being streamed to a writer, created by [`ReportFormat::writer`].
@@ -252,8 +287,8 @@ impl ReportFormat {
 /// document.
 #[derive(Debug)]
 pub struct ReportWriter<W: io::Write> {
-    #[expect(dead_code, reason = "stub until #853 is implemented")]
-    out: W,
+    out: BufWriter<W>,
+    layout: Layout,
 }
 
 impl<W: io::Write> ReportWriter<W> {
@@ -262,18 +297,30 @@ impl<W: io::Write> ReportWriter<W> {
     /// # Errors
     ///
     /// Returns the error of the underlying writer.
-    #[expect(unused_variables, reason = "stub until #853 is implemented")]
     pub fn write_file(&mut self, file: FileReport<'_>) -> io::Result<()> {
-        todo!()
+        match &mut self.layout {
+            Layout::Github => github::write_file(&mut self.out, file),
+            Layout::Parsable => parsable::write_file(&mut self.out, file),
+            #[cfg(feature = "sarif-output")]
+            Layout::Sarif(log) => log.write_file(&mut self.out, file),
+        }
     }
 
-    /// Completes the report and returns the underlying writer.
+    /// Completes the report, flushes it and returns the underlying writer.
     ///
     /// # Errors
     ///
     /// Returns the error of the underlying writer.
-    pub fn finish(self) -> io::Result<W> {
-        todo!()
+    pub fn finish(mut self) -> io::Result<W> {
+        match &mut self.layout {
+            Layout::Github | Layout::Parsable => {}
+            #[cfg(feature = "sarif-output")]
+            Layout::Sarif(log) => log.end(&mut self.out)?,
+        }
+        self.out.flush()?;
+        self.out
+            .into_inner()
+            .map_err(io::IntoInnerError::into_error)
     }
 }
 

@@ -240,7 +240,8 @@ The former top-level `-f/--format` is removed (usage error, exit 2). `-o` and `-
 | `fy lint --config nope.yml ok.yaml` | `failed to load config file 'nope.yml'`, exit 1. |
 | `fy lint --max-line-length 0` | Usage error, exit 2: `must be between 1 and 4294967295, got 0`, the range the Node.js binding accepts. |
 | `fy lint bad.yaml` (syntax error, single file) | `error: Failed to lint YAML ...`, exit 1; nothing on stdout, even with `--format json`. |
-| Empty input, `~`, comment-only | `parse` succeeds. |
+| Empty, comment-only, `...`-only or BOM-only input | `parse` succeeds and `--stats` prints nothing; `convert` fails with `Empty YAML document`, exit 1 ([[001-parse-validate/spec]] FR-057). |
+| `~` or a lone `---` | One `null` document. |
 | Config `ignore` matches the single linted file | File is not read, empty report, exit 0. |
 | Discovered `.fast-yaml.yaml` | `using config file: <path>` printed to stderr only with `-v`; a `discovered config file` debug event under `RUST_LOG`. |
 

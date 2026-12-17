@@ -11,7 +11,7 @@ def test_unicode_line_separators_are_escaped():
 
 def test_comment_only_and_empty_sources_load():
     assert fast_yaml.safe_load("# only a comment\n") is None
-    assert list(fast_yaml.safe_load_all("# only a comment\n")) == [None]
+    assert list(fast_yaml.safe_load_all("# only a comment\n")) == []
     assert fast_yaml.safe_load("") is None
     assert list(fast_yaml.safe_load_all("")) == []
 

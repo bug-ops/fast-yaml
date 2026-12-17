@@ -429,7 +429,7 @@ fn test_lint_report_formats_are_identical_for_any_worker_count_and_list_files_by
         assert_eq!(one_err.lines().count(), 20, "{format}");
         assert_eq!(many_err.lines().count(), 20, "{format}");
 
-        // Failures are reported on stderr in file order, like the classic formats
+        // Reports are written file by file, so failures reach stderr in path order
         let name_of = |path: &str| {
             std::path::Path::new(path)
                 .file_name()
@@ -442,11 +442,12 @@ fn test_lint_report_formats_are_identical_for_any_worker_count_and_list_files_by
             .filter_map(|line| line.split('\'').nth(1))
             .map(name_of)
             .collect();
-        let expected: Vec<String> = paths
+        let mut expected: Vec<String> = paths
             .iter()
             .filter(|p| p.contains("bad"))
             .map(|p| name_of(p))
             .collect();
+        expected.sort();
         assert_eq!(failure_order, expected, "{format}");
     }
 

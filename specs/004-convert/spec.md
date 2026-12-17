@@ -153,7 +153,7 @@ THEN  "alias expansion exceeds 100 bytes" with "hint: raise with --max-alias-byt
 | FR-007 | WHEN two distinct YAML keys convert to the same JSON key (`1` and `"1"`, `true` and `"true"`, `1` and `1.0`) THE SYSTEM SHALL fail; spellings of the same YAML key are not a collision. | MUST |
 | FR-008 | WHEN aliases or merge keys (`<<`) appear THE SYSTEM SHALL expand them; explicit keys SHALL override merged keys. | MUST |
 | FR-009 | WHEN a `!!set` is converted THE SYSTEM SHALL emit an object whose values are `null`. | SHOULD |
-| FR-010 | WHEN the input has no document THE SYSTEM SHALL fail with `Empty YAML document` and exit 1. | MUST |
+| FR-010 | WHEN the input has no document (empty, or only white space, comments, `...` markers or a byte order mark) THE SYSTEM SHALL fail with `Empty YAML document` and exit 1 (#844). | MUST |
 | FR-011 | WHEN a mapping has duplicate YAML keys THE SYSTEM SHALL keep the first key position and the last value. | MUST (as-is) |
 | FR-012 | THE SYSTEM SHALL apply `--max-depth` (1..=512, default 256), `--max-alias-bytes` (default 64 MiB), `--max-documents` (default 100 000), `--max-input-bytes`, and `--max-scan-ahead` to YAML input and report violations as typed errors with the flag in a hint. | MUST |
 

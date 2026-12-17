@@ -23,7 +23,7 @@ const COMPLEX_KEY_MESSAGE: &str =
 /// Parse all YAML documents from `input` into Python objects.
 ///
 /// Every alias refers to the object of its anchor, so a recursive alias builds a cycle. A stream
-/// that is non-empty but holds no document is one `None`, matching YAML 1.2 §9.2 and `PyYAML`.
+/// without a document (empty, blank or only comments) loads as no document, like `PyYAML`.
 ///
 /// # Errors
 ///

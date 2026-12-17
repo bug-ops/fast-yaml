@@ -205,7 +205,7 @@ git diff --name-only --diff-filter=d -- '*.yaml' '*.yml' | fy format -i --stdin-
 
 ### convert
 
-Convert between YAML and JSON.
+Convert between YAML and JSON. YAML input with no document (empty or only comments) fails with `Empty YAML document`.
 
 ```bash
 fy convert [OPTIONS] <TO> [FILE]
@@ -275,7 +275,7 @@ fy lint [OPTIONS] [PATHS]...
 | `-j, --jobs N` | — | `0` | Parallel workers: 0 = auto, 1-128 |
 | `--max-depth`, `--max-alias-bytes`, `--max-documents` | — | see `parse` | Parse limits; also `--max-input-bytes` and `--max-scan-ahead` (the flags override the same-named config keys) |
 
-`lint --fix` rewrites layout problems in place and `lint --diff` previews them; `fy lint -i` is a usage error.
+`lint --fix` rewrites layout problems in place and `lint --diff` previews them (both honor `-j` on several files); `fy lint -i` is a usage error.
 
 With `--markdown`, `lint` and `format` process the YAML front matter and `yaml`/`yml` fences of `.md`/`.markdown` files (stdin is read as Markdown) and leave the rest alone. It cannot be combined with `--fix` or `--diff`; `document-start`, `document-end` and `schema` do not run on blocks.
 

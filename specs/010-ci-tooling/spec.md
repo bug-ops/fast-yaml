@@ -231,7 +231,7 @@ Events are not mixed: push runs only. Only one green `schedule` run exists after
 | 11 | P3 | `ci-success` needs `changes` | **Resolved** by issue #670: `changes` is in `needs` and must be `success` (FR-026). | None. |
 | 12 | P3 | Assertion steps on Windows | The version assertions use `shell: bash` and mise shims; the Windows assertion steps passed in run 41342007315. | **Resolved.** |
 | 13 | P3 | Non-blocking failures | `mypy` is blocking (#788). `semver` still ends with `\|\| true`, so its failure is not a separate warning annotation. | Accept. |
-| 14 | P3 | Remaining release hardening | `release.yml` still references `NPM_TOKEN` although npm trusted publishing is in use; the unused `CODECOV_TOKEN` secret awaits deletion by a maintainer; the installer checks only a same-origin checksum. Locked release builds (#828) and Codecov OIDC (#825) are done. | open, #838, #816 |
+| 14 | P3 | Remaining release hardening | The unused `CODECOV_TOKEN` secret awaits deletion by a maintainer (#855); the installer checks only a same-origin checksum. Locked release builds (#828), Codecov OIDC (#825) and npm publishing through OIDC with no `NPM_TOKEN` reference (#838) are done; the last is first exercised by the next release. | open, #855, #816 |
 
 ### Resolution of the open questions of issue #665
 

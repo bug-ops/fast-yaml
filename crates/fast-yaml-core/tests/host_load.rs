@@ -170,13 +170,10 @@ fn every_document_has_a_root_and_anchors_do_not_cross_them() {
 }
 
 #[test]
-fn a_comment_only_stream_is_one_null_and_an_empty_one_has_no_document() {
-    let (arena, roots) = load("# c\n").unwrap();
-    assert_eq!(
-        roots.iter().map(|&r| &arena.0[r]).collect::<Vec<_>>(),
-        [&Node::Null]
-    );
-    assert_eq!(load("").unwrap().1.len(), 0);
+fn a_stream_without_documents_loads_none() {
+    for input in ["", "# c\n"] {
+        assert_eq!(load(input).unwrap().1.len(), 0, "{input:?}");
+    }
 }
 
 #[test]

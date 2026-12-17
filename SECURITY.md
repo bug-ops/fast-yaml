@@ -157,20 +157,22 @@ A `.fast-yaml.yaml` that `fy` discovers in a checked-out project is untrusted in
 
 `--config` and `--schema` are **trusted**: they can raise limits and name any schema file, and such a schema runs without the last two restrictions. Do not pass them a file from a source you do not trust. Schemas are never fetched over the network.
 
-A discovered schema also has a per-file budget, measured as the file's values times the schema's cost per value. The cost counts subschema applications, plus the names in `required`, `dependentRequired` and `dependencies`, plus the size of non-string `enum` and `const` values. A file is refused with one `schema` error when:
+A discovered schema also has a budget. Each value is charged with the cost of the subschemas that can apply at its path (every combinator and `if` branch counts): subschema applications, plus the names in `required`, `dependentRequired` and `dependencies`, plus the size of non-string `enum` and `const` values. A file is refused with one `schema` error when:
 
-- it needs more than 50,000,000 applications (refused before validation);
-- it does not match the schema and needs more than 2,000,000 applications, because listing every violation keeps one error per failed application; or
-- it does not match the schema and the errors could retain more than 1 GiB, estimated from the sizes of its values, their paths and the schema's strings.
+- its documents together need more than 50,000,000 applications (refused before validation);
+- it does not match the schema and needs more than 2,000,000 applications, because listing every violation keeps one error per failed application and takes time for each; or
+- it does not match the schema and the errors of one document could retain more than 1 GiB, estimated from about 512 bytes per error plus the sizes of its values, their paths and the schema's strings.
 
-The 1 GiB estimate is pessimistic, by about 20 to 35 times: an invalid OpenAPI file of about 16,000 lines is refused although listing its errors would need only about 30 to 50 MB. Pass the schema with `--schema` or `--config`, if you trust it, to get the full list.
+The first two bounds count all documents of a file together. The last one is per document, because errors are dropped once a document is reported.
 
-A file that matches the schema is held only to the first bound. The largest listed case measured peaked at 1.30 GiB of memory.
+The 1 GiB estimate is an upper bound on what the errors of one document retain: it assumes that every application fails and counts the error itself together with what it copies. It does not limit the memory of the whole process, which also holds the input and its parsed values. If a file is refused and you trust the schema, pass it with `--schema` or `--config` to get the full list.
+
+A file that matches the schema is held only to the first bound.
 
 The budget does not cover the time to compile the schema.
 
 - `fy lsp` applies the config discovered from its working directory, so the rules above apply to a project you open in an editor. The server reads each protocol message whole before it checks `max-input-bytes`, so it trusts the editor that starts it.
-- `fy lint --fix` rewrites files in place. It refuses symlinks, and directory walks refuse hard links; a hard-linked file that you name explicitly is written through.
+- `fy lint --fix` rewrites files in place. It refuses symlinks, and directory walks refuse hard links; a hard-linked file that you name explicitly is written through. It applies all safe fixes, whatever `--max-diagnostics` says.
 - Python `base_dir` and Node.js `baseDir` confine `format_files_in_place` / `formatFilesInPlace` to one directory. The checks are stat-based: a concurrent directory swap or `chdir` is not stopped, and `hard_links="write"` writes through a hard link whose other names are outside the directory.
 
 **Untrusted Input:**
@@ -286,6 +288,7 @@ Security-critical code areas requiring extra scrutiny:
 **Lint Memory:**
 - A lint is bounded per file by the input size, the lint-unit budget and the diagnostic cap. The worst peak measured with the defaults is 1.64 GiB for one file; batch runs can multiply it by the worker count
 - On macOS the system allocator caches large freed blocks, which can raise the resident memory of a batch run over several large files well above that of one file (about 2x measured, even with `-j 1`); `MallocLargeCache=0` avoids it
+- `fy lint --fix` and `--diff` keep every fixable finding of a file in memory, whatever `--max-diagnostics` says; the input size and lint-unit limits bound them. In a batch, files too large for a worker's share of `--max-lint-nodes` are processed one at a time; smaller files can run alongside them
 - Python and Node.js apply the same 10000-diagnostic and 16 Mi-unit defaults; only the diagnostic cap can be changed there
 
 **Nested Structures and Aliases:**

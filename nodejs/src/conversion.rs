@@ -22,6 +22,7 @@ use napi::{Result as NapiResult, bindgen_prelude::*};
 /// - `Object` → `Value::Mapping`
 /// - `Set` → `Value::Set` (a `!!set`)
 /// - `Map` → `Value::Mapping`
+/// - `Date` → `Value::String` holding its ISO 8601 form
 /// - iterable (generator, `map.values()`, an object with `Symbol.iterator`) → `Value::Sequence`
 /// - boxed `String`, `Number`, `Boolean`, `BigInt` → the primitive value
 ///
@@ -32,8 +33,8 @@ use napi::{Result as NapiResult, bindgen_prelude::*};
 /// # Errors
 ///
 /// Returns an error if the JavaScript value contains non-serializable types (including binary
-/// data, `RegExp`, `Error`, `WeakMap`, `WeakSet`, `Promise`, boxed `Symbol` and async iterator
-/// objects, which would otherwise be emitted lossily), two `Set` members
+/// data, `RegExp`, `Error`, `WeakMap`, `WeakSet`, `WeakRef`, `Promise`, boxed `Symbol`, async
+/// iterables and invalid `Date`s, which would otherwise be emitted lossily), two `Set` members
 /// or `Map` keys are the same YAML value, a cycle runs through one, or converting it would
 /// exceed `budget`.
 pub fn js_to_yaml(
@@ -175,6 +176,11 @@ impl<'a> HostWalker for JsHost<'a> {
                     let js_type = primitive.get_type().map_err(Failure::Host)?;
                     return Ok(Step::Scalar(scalar(primitive, js_type, budget)?));
                 }
+                ObjectKind::Date => {
+                    let text = self.keyed.iso_string(object).map_err(Failure::Host)?;
+                    budget.charge(text.len())?;
+                    return Ok(Step::Scalar(Value::String(text)));
+                }
                 ObjectKind::Plain => (HostShape::Mapping, Source::Object),
             }
         };
@@ -297,6 +303,7 @@ enum Unsupported {
     Error,
     WeakMap,
     WeakSet,
+    WeakRef,
     Promise,
     Symbol,
     AsyncIterator,
@@ -314,6 +321,7 @@ impl Unsupported {
             Self::Error => "Error",
             Self::WeakMap => "WeakMap",
             Self::WeakSet => "WeakSet",
+            Self::WeakRef => "WeakRef",
             Self::Promise => "Promise",
             Self::Symbol => "Symbol",
             Self::AsyncIterator => "AsyncIterator",
@@ -333,6 +341,7 @@ enum ObjectKind<'a> {
     Keyed(KeyedKind),
     Iterable(IteratorMethod<'a>),
     Boxed,
+    Date,
     Plain,
 }
 
@@ -341,6 +350,7 @@ enum ObjectKind<'a> {
 enum Brand {
     Keyed(KeyedKind),
     Boxed,
+    Date,
     Unsupported(Unsupported),
     None,
 }
@@ -360,10 +370,12 @@ impl TryFrom<&str> for Brand {
             "RegExp" => Ok(Self::Unsupported(Unsupported::RegExp)),
             "WeakMap" => Ok(Self::Unsupported(Unsupported::WeakMap)),
             "WeakSet" => Ok(Self::Unsupported(Unsupported::WeakSet)),
+            "WeakRef" => Ok(Self::Unsupported(Unsupported::WeakRef)),
             "Promise" => Ok(Self::Unsupported(Unsupported::Promise)),
             "Symbol" => Ok(Self::Unsupported(Unsupported::Symbol)),
             "AsyncIterator" => Ok(Self::Unsupported(Unsupported::AsyncIterator)),
             "Boxed" => Ok(Self::Boxed),
+            "Date" => Ok(Self::Date),
             "None" => Ok(Self::None),
             other => Err(napi::Error::from_reason(format!(
                 "internal error: unknown object brand {other:?}"
@@ -395,8 +407,10 @@ impl KeyedKind {
 /// object that only claims the tag throws a `TypeError`, a real `Set` or `Map` from any realm
 /// works, and the user's own `size`, `length` and `Symbol.iterator` are never consulted. `entries`
 /// takes at most `size` steps of the built-in iterator. `brand` reports which built-in, if any,
-/// an object is an instance of (`'Set'`, `'Map'`, `'Boxed'`, an unrepresentable
-/// built-in, or `'None'`), whatever its `Symbol.toStringTag` says. `unbox` returns the primitive
+/// an object is an instance of (`'Set'`, `'Map'`, `'Boxed'`, `'Date'`, an unrepresentable
+/// built-in, or `'None'`), whatever its `Symbol.toStringTag` says. `isoString` returns the ISO
+/// 8601 form of a `Date` through the built-ins, never its own methods, and `null` for an invalid
+/// one. `unbox` returns the primitive
 /// of a boxed object. `drain` takes at most `max` items of an iterator, fewer once their strings are large, and `close` calls its `return`. Without `node:util` (Node 22.0-22.2), only same-realm objects are recognised.
 const KEYED_INTRINSICS: &str = r"(() => {
   const apply = Reflect.apply;
@@ -433,7 +447,17 @@ const KEYED_INTRINSICS: &str = r"(() => {
     ['WeakMap', types?.isWeakMap, WeakMap.prototype],
     ['WeakSet', types?.isWeakSet, WeakSet.prototype],
     ['Promise', types?.isPromise, Promise.prototype],
+    ['WeakRef', undefined, WeakRef.prototype],
   ];
+  const { getTime, toISOString } = Date.prototype;
+  const isDate = types?.isDate ?? ((object) => {
+    try {
+      apply(getTime, object, []);
+      return true;
+    } catch {
+      return false;
+    }
+  });
   const brandOf = (object) => {
     if (isView(object)) {
       if (isBuffer(object)) return 'Buffer';
@@ -449,6 +473,7 @@ const KEYED_INTRINSICS: &str = r"(() => {
       const [name, is, proto] = opaque[i];
       if (is ? is(object) : inherits(proto, object)) return name;
     }
+    if (isDate(object)) return 'Date';
     if (predicates && !predicates.some((is) => is(object))) return 'None';
     for (let i = 0; i < 2; i++) {
       try {
@@ -479,6 +504,10 @@ const KEYED_INTRINSICS: &str = r"(() => {
     },
     objectPrototype: Object.prototype,
     brand: brandOf,
+    isoString: (object) => {
+      const time = apply(getTime, object, []);
+      return Number.isNaN(time) ? null : apply(toISOString, object, []);
+    },
     unbox: (object) => unbox(object).value,
     close: (iterator) => {
       try {
@@ -524,9 +553,11 @@ const KEYED_INTRINSICS: &str = r"(() => {
 struct KeyedHandles<'a> {
     to_string_tag: Unknown<'a>,
     iterator_symbol: Unknown<'a>,
+    async_iterator_symbol: Unknown<'a>,
     object_prototype: Unknown<'a>,
     brand: Function<'a, FnArgs<(Object<'a>,)>, String>,
     unbox: Function<'a, FnArgs<(Object<'a>,)>, Unknown<'a>>,
+    iso_string: Function<'a, FnArgs<(Object<'a>,)>, Option<String>>,
     size: Function<'a, FnArgs<(bool, Object<'a>)>, f64>,
     entries: Function<'a, FnArgs<(bool, Object<'a>, f64)>, Object<'a>>,
     drain: Drain<'a>,
@@ -561,9 +592,11 @@ impl<'a> KeyedCollections<'a> {
             self.handles = Some(KeyedHandles {
                 to_string_tag: symbol.get_named_property("toStringTag")?,
                 iterator_symbol: symbol.get_named_property("iterator")?,
+                async_iterator_symbol: symbol.get_named_property("asyncIterator")?,
                 object_prototype: intrinsics.get_named_property("objectPrototype")?,
                 brand: intrinsics.get_named_property("brand")?,
                 unbox: intrinsics.get_named_property("unbox")?,
+                iso_string: intrinsics.get_named_property("isoString")?,
                 size: intrinsics.get_named_property("size")?,
                 entries: intrinsics.get_named_property("entries")?,
                 drain: intrinsics.get_named_property("drain")?,
@@ -580,6 +613,17 @@ impl<'a> KeyedCollections<'a> {
         self.handles()?.unbox.call(FnArgs::from((object,)))
     }
 
+    fn iso_string(&mut self, object: Object<'a>) -> NapiResult<String> {
+        self.handles()?
+            .iso_string
+            .call(FnArgs::from((object,)))?
+            .ok_or_else(|| {
+                napi::Error::from_reason(
+                    "cannot serialize to YAML: an invalid Date has no YAML representation",
+                )
+            })
+    }
+
     fn kind(&mut self, object: Object<'a>) -> NapiResult<ObjectKind<'a>> {
         if object.is_error()? {
             return Err(Unsupported::Error.rejection());
@@ -594,6 +638,7 @@ impl<'a> KeyedCollections<'a> {
             match brand {
                 Brand::Keyed(kind) => return Ok(ObjectKind::Keyed(kind)),
                 Brand::Boxed => return Ok(ObjectKind::Boxed),
+                Brand::Date => return Ok(ObjectKind::Date),
                 Brand::Unsupported(unsupported) => return Err(unsupported.rejection()),
                 Brand::None => {}
             }
@@ -613,7 +658,12 @@ impl<'a> KeyedCollections<'a> {
         }
         let method: Unknown = object.get_property(self.handles()?.iterator_symbol)?;
         if method.get_type()? != ValueType::Function {
-            return Ok(ObjectKind::Plain);
+            let method: Unknown = object.get_property(self.handles()?.async_iterator_symbol)?;
+            return if method.get_type()? == ValueType::Function {
+                Err(Unsupported::AsyncIterator.rejection())
+            } else {
+                Ok(ObjectKind::Plain)
+            };
         }
         Ok(ObjectKind::Iterable(FromNapiValue::from_unknown(method)?))
     }
@@ -781,6 +831,7 @@ mod tests {
             Ok(Brand::Unsupported(Unsupported::Buffer))
         );
         assert_matches!(Brand::try_from("Boxed"), Ok(Brand::Boxed));
+        assert_matches!(Brand::try_from("Date"), Ok(Brand::Date));
         assert!(Brand::try_from("Unknown").is_err());
     }
 

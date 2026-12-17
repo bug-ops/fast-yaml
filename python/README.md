@@ -38,6 +38,18 @@ if isinstance(data, dict):
     print(data["name"])  # test
 ```
 
+## Empty Streams
+
+A stream with no document (empty, whitespace, only a byte order mark, only comments or only `...`) has nothing to load: `safe_load` and `load` return `None`, and `safe_load_all`, `load_all` and `parse_parallel` yield no documents. A lone `---` is one `None` document.
+
+```python
+from fast_yaml import safe_load, safe_load_all
+
+print(safe_load("# nothing here\n"))  # None
+print(list(safe_load_all("# nothing here\n")))  # []
+print(list(safe_load_all("---\n")))  # [None]
+```
+
 ## Large Integers
 
 Decimal integers beyond the i64 range load as exact Python `int`s and dump back exactly. Loading such a literal
@@ -139,7 +151,7 @@ fast_yaml.safe_load("1: a\ntrue: b\n")
 Per-rule severity and options are passed through `rules`; the option keys are the same kebab-case keys as in the `fy` config file, and errors use the same messages as `fy lint --config`:
 
 ```python
-from fast_yaml._core import lint
+from fast_yaml import lint
 
 config = lint.LintConfig(
     rules={
@@ -177,10 +189,10 @@ The `rules` argument is typed (`fast_yaml.lint.RulesConfig`, `RuleName`, `Severi
 
 ## Batch Processing
 
-Process multiple YAML files in parallel:
+The public `fast_yaml.batch` module processes multiple YAML files in parallel:
 
 ```python
-from fast_yaml._core import batch
+from fast_yaml import batch
 
 # Parse multiple files
 result = batch.process_files(

@@ -1,5 +1,7 @@
 //! Acceptance tests of the streaming report writer (#853).
 
+#![cfg(feature = "sarif-output")]
+
 use std::io::{self, Write};
 use std::path::Path;
 

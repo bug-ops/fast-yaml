@@ -260,8 +260,6 @@ pub struct EventStream<'a> {
     parser: GuardedParser<'a>,
     guard: LimitGuard,
     merge_keys: MergeKeyValidator,
-    /// Whether the original input was not empty, so a stream without documents is one null.
-    has_text: bool,
     done: bool,
 }
 
@@ -278,7 +276,6 @@ impl<'a> EventStream<'a> {
             parser: input.scanner(limits.max_scan_ahead),
             guard: LimitGuard::with_budget(budget),
             merge_keys: MergeKeyValidator::default(),
-            has_text: input.original_len() > 0,
             done: false,
         }
     }
@@ -302,11 +299,6 @@ impl<'a> EventStream<'a> {
         self.guard = self.guard.linking_recursive_aliases();
         self.merge_keys = self.merge_keys.linking_recursive_aliases();
         self
-    }
-
-    /// Whether the input of the stream was not empty.
-    pub(crate) const fn has_text(&self) -> bool {
-        self.has_text
     }
 
     /// Zero-based index of the document the next event belongs to.
@@ -426,16 +418,44 @@ impl<'a> Iterator for EventStream<'a> {
 /// [`TapeReader`].
 #[derive(Debug)]
 pub struct EventTape {
-    items: Vec<EventItem<'static>>,
+    segments: Segments,
     error: Option<ParseError>,
+}
+
+/// The size of one segment of a tape. A single growing buffer would, for a large stream, allocate
+/// blocks the macOS large-allocation cache keeps after they are freed.
+const SEGMENT_BYTES: usize = 16 * 1024;
+
+/// The most events one segment holds.
+const SEGMENT_ITEMS: usize = SEGMENT_BYTES / size_of::<EventItem<'static>>();
+
+/// Recorded events in segments of at most [`SEGMENT_ITEMS`]; no segment is empty.
+#[derive(Debug, Default)]
+struct Segments(Vec<Vec<EventItem<'static>>>);
+
+impl Segments {
+    fn push(&mut self, item: EventItem<'static>) {
+        match self.0.last_mut() {
+            Some(segment) if segment.len() < SEGMENT_ITEMS => {
+                if segment.len() == segment.capacity() {
+                    segment.reserve_exact(segment.len().min(SEGMENT_ITEMS - segment.len()));
+                }
+                segment.push(item);
+            }
+            last => {
+                // Only the first segment starts small: most chunks are a single short document.
+                let capacity = if last.is_some() { SEGMENT_ITEMS } else { 4 };
+                let mut segment = Vec::with_capacity(capacity);
+                segment.push(item);
+                self.0.push(segment);
+            }
+        }
+    }
 }
 
 impl EventTape {
     /// Records `input`, a chunk that starts `lines` line breaks into its stream, drawing on the
     /// stream's shared `budget` with the limits it was created with.
-    ///
-    /// A non-empty chunk without a document records one null document, like
-    /// [`Parser::parse_all`](crate::Parser::parse_all).
     ///
     /// # Examples
     ///
@@ -454,12 +474,12 @@ impl EventTape {
     pub fn record(input: &NormalizedInput, budget: &StreamBudget, lines: LineCount) -> Self {
         let mut stream = EventStream::with_budget(input, budget.clone(), *budget.limits())
             .linking_recursive_aliases();
-        let mut items = Vec::new();
+        let mut segments = Segments::default();
         let mut error = None;
         for item in &mut stream {
             match item {
                 Ok(item) if matches!(item.event, Event::StreamStart | Event::StreamEnd) => {}
-                Ok(item) => items.push(EventItem {
+                Ok(item) => segments.push(EventItem {
                     event: item.event.into_owned(),
                     at: item.at.below(lines),
                     end: item.end.below(lines),
@@ -468,35 +488,27 @@ impl EventTape {
                 Err(failure) => error = Some(failure.relocated(lines, DocumentCount::ZERO)),
             }
         }
-        if error.is_none() && stream.document() == DocumentIndex::FIRST && stream.has_text() {
-            return Self::implicit_null();
-        }
-        Self { items, error }
+        Self { segments, error }
     }
 
-    /// The tape of one null document, which a stream with text but no content stands for.
+    /// Whether the chunk holds neither an event nor an error, so replaying it yields nothing.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use fast_yaml_core::{LineCount, NormalizedInput, ParseLimits, StreamBudget};
+    /// use fast_yaml_core::events::EventTape;
+    ///
+    /// let budget = StreamBudget::new(ParseLimits::default());
+    /// let input = NormalizedInput::new("# only a comment\n")?;
+    /// assert!(EventTape::record(&input, &budget, LineCount::ZERO).is_empty());
+    /// let marker = NormalizedInput::new("---")?;
+    /// assert!(!EventTape::record(&marker, &budget, LineCount::ZERO).is_empty());
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     #[must_use]
-    pub fn implicit_null() -> Self {
-        let item = |event, role| EventItem {
-            event,
-            at: SourcePosition::START,
-            end: SourcePosition::START,
-            role,
-        };
-        let null = Event::Scalar {
-            value: Cow::Borrowed(""),
-            style: ScalarStyle::Plain,
-            anchor: None,
-            tag: None,
-        };
-        Self {
-            items: vec![
-                item(Event::DocumentStart { explicit: false }, None),
-                item(null, Some(NodeRole::Root)),
-                item(Event::DocumentEnd, None),
-            ],
-            error: None,
-        }
+    pub const fn is_empty(&self) -> bool {
+        self.segments.0.is_empty() && self.error.is_none()
     }
 
     /// Whether recording stopped at an error, so the rest of the stream need not be recorded.
@@ -513,6 +525,7 @@ impl EventTape {
 #[derive(Debug)]
 pub struct TapeReader {
     tapes: std::vec::IntoIter<EventTape>,
+    segments: std::vec::IntoIter<Vec<EventItem<'static>>>,
     items: std::vec::IntoIter<EventItem<'static>>,
     error: Option<ParseError>,
     cursor: DocumentCursor,
@@ -526,6 +539,7 @@ impl TapeReader {
     pub fn new(tapes: Vec<EventTape>) -> Self {
         Self {
             tapes: tapes.into_iter(),
+            segments: Vec::new().into_iter(),
             items: Vec::new().into_iter(),
             error: None,
             cursor: DocumentCursor::default(),
@@ -556,6 +570,10 @@ impl Iterator for TapeReader {
                 }
                 return Some(Ok(item));
             }
+            if let Some(segment) = self.segments.next() {
+                self.items = segment.into_iter();
+                continue;
+            }
             if let Some(error) = self.error.take() {
                 let preceding = DocumentCount::new(self.preceding);
                 self.tapes = Vec::new().into_iter();
@@ -563,7 +581,7 @@ impl Iterator for TapeReader {
             }
             let tape = self.tapes.next()?;
             self.preceding = self.cursor.index();
-            self.items = tape.items.into_iter();
+            self.segments = tape.segments.0.into_iter();
             self.error = tape.error;
         }
     }
@@ -572,6 +590,7 @@ impl Iterator for TapeReader {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::LineCount;
     use crate::limits::{LimitKind, MaxAliasBytes};
     use std::assert_matches;
     use std::fmt::Write;
@@ -593,6 +612,27 @@ mod tests {
         let input = NormalizedInput::new(text).unwrap();
         events(&input, ParseLimits::default())
             .map(|all| all.into_iter().map(Event::into_owned).collect())
+    }
+
+    #[test]
+    fn a_long_tape_replays_across_segments() {
+        let text: String = (0..SEGMENT_ITEMS * 3).fold(String::new(), |mut out, i| {
+            writeln!(out, "- {i}").unwrap();
+            out
+        });
+        let input = NormalizedInput::new(&text).unwrap();
+        let budget = StreamBudget::new(ParseLimits::default());
+        let tape = EventTape::record(&input, &budget, LineCount::ZERO);
+        assert!(tape.segments.0.len() > 3);
+        assert!(tape.segments.0.iter().all(|s| s.len() <= SEGMENT_ITEMS));
+        let replayed: Vec<_> = TapeReader::new(vec![tape])
+            .map(|item| item.unwrap().event)
+            .collect();
+        let live: Vec<_> = stream(&input)
+            .map(|item| item.unwrap().event)
+            .filter(|event| !matches!(event, Event::StreamStart | Event::StreamEnd))
+            .collect();
+        assert_eq!(replayed, live);
     }
 
     #[test]

@@ -17,3 +17,6 @@ pub mod lint_batch;
 
 #[cfg(feature = "linter")]
 pub mod lsp;
+
+#[cfg(feature = "linter")]
+pub mod ordered;

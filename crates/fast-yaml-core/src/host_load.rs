@@ -2,8 +2,8 @@
 //!
 //! [`load_documents`] reads parser events from an [`EventSource`] and builds host values through
 //! a [`HostBuilder`]. It owns every structural loading rule (anchors, aliases and cycles, pending
-//! and `<<` keys, `!!set` members, the implicit null document), so a binding only says how its
-//! own scalars and containers are made.
+//! and `<<` keys, `!!set` members), so a binding only says how its own scalars and containers are
+//! made.
 //!
 //! A container is created empty at its start event and filled at its end event, so an alias
 //! inside it refers to the very object that will be filled: recursive aliases build cycles.
@@ -22,9 +22,6 @@ pub trait EventSource<'a> {
 
     /// Zero-based index of the document the next event belongs to.
     fn document(&self) -> DocumentIndex;
-
-    /// Whether a source that holds no document still stands for one null document.
-    fn null_when_empty(&self) -> bool;
 }
 
 impl<'a> EventSource<'a> for EventStream<'a> {
@@ -35,10 +32,6 @@ impl<'a> EventSource<'a> for EventStream<'a> {
     fn document(&self) -> DocumentIndex {
         Self::document(self)
     }
-
-    fn null_when_empty(&self) -> bool {
-        self.has_text()
-    }
 }
 
 impl<'a> EventSource<'a> for TapeReader {
@@ -48,11 +41,6 @@ impl<'a> EventSource<'a> for TapeReader {
 
     fn document(&self) -> DocumentIndex {
         Self::document(self)
-    }
-
-    fn null_when_empty(&self) -> bool {
-        // Each tape already records its own null document.
-        false
     }
 }
 
@@ -362,15 +350,16 @@ pub fn load_documents<'a, B: HostBuilder>(
     source: &mut impl EventSource<'a>,
 ) -> Result<Vec<B::Node>, B::Error> {
     let mut documents = Vec::new();
+    let mut stack = Vec::new();
     while let Some(item) = source.next_item() {
         match item?.event {
-            Event::DocumentStart { .. } => documents.push(load_document(builder, source)?),
+            Event::DocumentStart { .. } => {
+                documents.push(load_document(builder, source, &mut stack)?);
+                stack.clear();
+            }
             Event::StreamEnd => break,
             _ => {}
         }
-    }
-    if documents.is_empty() && source.null_when_empty() {
-        documents.push(builder.null()?);
     }
     Ok(documents)
 }
@@ -378,10 +367,10 @@ pub fn load_documents<'a, B: HostBuilder>(
 fn load_document<'a, B: HostBuilder>(
     builder: &mut B,
     source: &mut impl EventSource<'a>,
+    stack: &mut Vec<OpenNode<B::Node>>,
 ) -> Result<B::Node, B::Error> {
     // Anchors never cross documents, and ids restart in every recorded chunk.
     let mut anchors: HashMap<AnchorId, B::Node> = HashMap::new();
-    let mut stack: Vec<OpenNode<B::Node>> = Vec::new();
     while let Some(item) = source.next_item() {
         let EventItem {
             event, at, role, ..
@@ -410,7 +399,7 @@ fn load_document<'a, B: HostBuilder>(
             Event::SequenceStart { anchor, .. } => {
                 open(
                     builder,
-                    &mut stack,
+                    stack,
                     &mut anchors,
                     ContainerKind::Sequence,
                     anchor,
@@ -423,7 +412,7 @@ fn load_document<'a, B: HostBuilder>(
                 } else {
                     ContainerKind::Mapping
                 };
-                open(builder, &mut stack, &mut anchors, kind, anchor)?;
+                open(builder, stack, &mut anchors, kind, anchor)?;
                 continue;
             }
             Event::SequenceEnd | Event::MappingEnd => {

@@ -364,7 +364,15 @@ safeLoad('null'); // null
 | `{a: 1, b: 2}`         | `Object`        |
 | `!!set {a, b}`         | `{a: null, b: null}` (js-yaml form) |
 
-`safeDump` throws for binary data (`Buffer`, typed arrays, `DataView`, `ArrayBuffer`, `SharedArrayBuffer`), `RegExp` and `Error` objects, which have no YAML representation. `WeakMap`, `WeakSet`, `Promise`, boxed symbols and async iterators throw too.
+`safeDump` throws for binary data (`Buffer`, typed arrays, `DataView`, `ArrayBuffer`, `SharedArrayBuffer`), `RegExp` and `Error` objects, which have no YAML representation. `WeakMap`, `WeakSet`, `WeakRef`, `Promise`, boxed symbols, async iterators and other async iterables (an object with `Symbol.asyncIterator` but no `Symbol.iterator`) throw too.
+
+A `Date` is written as its ISO 8601 string, which loads back as a string, not a `Date`. An invalid `Date` throws:
+
+```typescript
+import { safeDump, safeLoad } from 'fastyaml-rs';
+
+safeLoad(safeDump(new Date(0))); // '1970-01-01T00:00:00.000Z'
+```
 
 Any other iterable (a generator, `map.values()`, `URLSearchParams`, an object with `Symbol.iterator`) is consumed and written as a sequence; `Set`, `Map` and binary data keep the rules above. Boxed primitives are written as their values:
 
@@ -375,7 +383,9 @@ safeDump({ ids: [1, 2].values(), name: new String('ab') });
 // 'ids:\n  - 1\n  - 2\nname: ab\n'
 ```
 
-On Node.js 22.0 to 22.2, boxed primitives, `WeakMap`, `WeakSet` and `Promise` are recognised only when they come from the current realm (not from a `node:vm` context).
+On Node.js 22.0 to 22.2, boxed primitives, `WeakMap`, `WeakSet` and `Promise` are recognised only when they come from the current realm (not from a `node:vm` context). On every version, a `WeakRef` from another realm is not recognised.
+
+A stream with no document (empty, whitespace, only a byte order mark, only comments or only `...`) makes `safeLoadAll`, `loadAll`, `parseParallel` and `parseParallelAsync` return `[]`, and `safeLoad` and `load` return `null`. A lone `---` is one `null` document.
 
 Floats are written with a dot and a signed exponent so YAML 1.1 readers such as PyYAML read them as floats (`1e300` becomes `1.0e+300`). `safeDump` writes a JavaScript `Set` as a `!!set` and a `Map` as a mapping, so the round trip
 through `safeLoad` is one-way (a `!!set` loads as an object). Two `Set` members or `Map` keys that

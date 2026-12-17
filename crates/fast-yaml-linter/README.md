@@ -201,7 +201,7 @@ The linter includes 25 rules covering syntax, style, and best practices:
 
 ## Fixes
 
-`fix_source` applies the suggestions marked `Applicability::Safe` (layout rules only) and accepts a pass only when the data of every document is unchanged:
+`fix_source` applies the suggestions marked `Applicability::Safe` (layout rules only) and accepts a pass only when the data of every document is unchanged. It applies every safe fix it can, in at most 10 passes; `Fixed::incomplete` says when fixes are left:
 
 ```rust
 use fast_yaml_linter::{FixOutcome, Linter, fix_source};
@@ -222,7 +222,7 @@ assert_eq!(fixed.text, "a: 1\n");
 
 ## JSON Schema
 
-With the `schema` feature, `SchemaFile::load` compiles a local JSON Schema and `LintConfig::with_schema` enables the `schema` rule. A `$ref` may only name files in the directory of the schema. A schema named by a discovered config file is restricted further: a file gets one `schema` error instead of its violations when it needs more than 50,000,000 schema applications, or does not match the schema and needs more than 2,000,000 or could retain more than 1 GiB of errors (a pessimistic estimate; an explicitly loaded schema has no budget).
+With the `schema` feature, `SchemaFile::load` compiles a local JSON Schema and `LintConfig::with_schema` enables the `schema` rule. A `$ref` may only name files in the directory of the schema. A schema named by a discovered config file is restricted further: a file gets one `schema` error instead of its violations when it needs more than 50,000,000 schema applications, or does not match the schema and either needs more than 2,000,000 applications across its documents or has a document whose errors could retain more than 1 GiB. Each value is charged with the subschemas that can apply at its path; the 1 GiB estimate counts about 512 bytes per error plus what it copies, so it is an upper bound on what the errors of one document retain, not on the memory of the whole process. An explicitly loaded schema has no budget. A comment-only or blank file has no document, so it is not validated.
 
 ```rust,no_run
 use std::sync::Arc;
