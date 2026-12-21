@@ -41,7 +41,7 @@ glob = { version = "0.3" }
 globset = { version = "0.4" }
 ignore = { version = "0.4" }
 indexmap = { version = "2" }
-jsonschema = { version = "0.65", default-features = false }
+jsonschema = { version = "0.66", default-features = false }
 lsp-server = { version = "0.10" }
 lsp-types = { version = "0.97" }
 memchr = { version = "2.8" }
@@ -51,7 +51,7 @@ napi-derive = { version = "3.8" }
 pyo3 = { version = "0.30" }
 pulldown-cmark = { version = "0.13.6", default-features = false }
 rayon = { version = "1.12" }
-referencing = { version = "0.65", default-features = false }
+referencing = { version = "0.66", default-features = false }
 regex = { version = "1.13" }
 rustix = { version = "1.1", default-features = false }
 saphyr-parser = { version = "0.4" }
