@@ -13,8 +13,10 @@ cargo-fuzz = true
 libfuzzer-sys = "0.4.13"
 fast-yaml-cli = { path = "../crates/fast-yaml-cli", default-features = false }
 fast-yaml-core = { path = "../crates/fast-yaml-core" }
-fast-yaml-linter = { path = "../crates/fast-yaml-linter" }
+fast-yaml-linter = { path = "../crates/fast-yaml-linter", features = ["schema"] }
 fast-yaml-parallel = { path = "../crates/fast-yaml-parallel" }
+peak_alloc = "0.3"
+serde_json = "1.0"
 tempfile = "3.27"
 
 [[bin]]
@@ -69,6 +71,13 @@ bench = false
 [[bin]]
 name = "convert_json"
 path = "fuzz_targets/convert_json.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "schema_cost"
+path = "fuzz_targets/schema_cost.rs"
 test = false
 doc = false
 bench = false

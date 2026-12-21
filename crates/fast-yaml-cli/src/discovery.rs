@@ -572,7 +572,8 @@ impl FileDiscovery {
             .git_ignore(self.config.respect_gitignore)
             .git_global(self.config.respect_gitignore)
             .git_exclude(self.config.respect_gitignore)
-            .follow_links(self.config.follow_symlinks);
+            .follow_links(self.config.follow_symlinks)
+            .sort_by_file_name(std::cmp::Ord::cmp);
 
         if let Some(depth) = self.config.max_depth {
             builder.max_depth(Some(depth));

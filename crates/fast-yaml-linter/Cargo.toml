@@ -14,8 +14,10 @@ categories = ["development-tools", "parsing"]
 fast-yaml-core = { workspace = true }
 ignore = { workspace = true }
 jsonschema = { workspace = true, optional = true }
+jsonschema-regex = { workspace = true, optional = true }
 referencing = { workspace = true, optional = true }
 regex = { workspace = true }
+regex-automata = { workspace = true, optional = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true, optional = true }
 serde_norway = { workspace = true }
@@ -33,7 +35,7 @@ tempfile = { workspace = true }
 default = []
 json-output = ["dep:serde_json"]
 sarif-output = ["dep:serde_json"]
-schema = ["dep:jsonschema", "dep:referencing", "dep:serde_json", "fast-yaml-core/json"]
+schema = ["dep:jsonschema", "dep:jsonschema-regex", "dep:regex-automata", "dep:referencing", "dep:serde_json", "fast-yaml-core/json"]
 all-formats = ["json-output", "sarif-output"]
 
 [[test]]

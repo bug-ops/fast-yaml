@@ -37,7 +37,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [parse, parse_parallel, format, lint, validate_differential, format_options, lint_config, convert_json]
+        target: [parse, parse_parallel, format, lint, validate_differential, format_options, lint_config, convert_json, schema_cost]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

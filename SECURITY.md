@@ -152,7 +152,7 @@ data = fast_yaml.safe_load(
 A `.fast-yaml.yaml` that `fy` discovers in a checked-out project is untrusted input. It can only lower the limits above, and a schema it names (`rules.schema.path`) must:
 
 - be inside the config file's directory, after symlinks are followed, with every `$ref` inside the directory of the schema;
-- use only patterns the linear-time regex engine supports (no look-around or backreferences);
+- use only patterns the linear-time regex engine supports (no look-around or backreferences), and together the patterns must compile to no more than an estimated 512 MiB (derived from the engine);
 - have no `$dynamicRef` or `$recursiveRef`, and apply no more than 10,000 subschemas to one value (and 1,000,000 while the schema is checked).
 
 `--config` and `--schema` are **trusted**: they can raise limits and name any schema file, and such a schema runs without the last two restrictions. Do not pass them a file from a source you do not trust. Schemas are never fetched over the network.
@@ -169,7 +169,16 @@ The 1 GiB estimate is an upper bound on what the errors of one document retain: 
 
 A file that matches the schema is held only to the first bound.
 
-The budget does not cover the time to compile the schema.
+Patterns have a second budget: matching them against the strings of a file may scan at most 512 MiB of bytes per file, and a file that does not match the schema counts twice, because listing its violations scans the strings again. A file over this budget is refused with one `schema` error.
+
+**What is not bounded:**
+
+- The time to compile the schema. The budget does not cover it, and a discovered schema can still make `fy` slow.
+- The memory of the bounded backtracker that some patterns use. It is not bounded statically.
+- `unevaluatedProperties` rescans (#878) and `format` and length-dependent keywords (#879) are not charged yet.
+- Patterns with a Unicode word boundary `\b` whose automaton exceeds 64 states, such as `^[\p{L}]+\b`, are refused (#881).
+
+These limits reduce the denial-of-service surface of a discovered schema; they do not remove it. Treat a project you do not trust accordingly, for example by running `fy` under a time and memory limit.
 
 - `fy lsp` applies the config discovered from its working directory, so the rules above apply to a project you open in an editor. The server reads each protocol message whole before it checks `max-input-bytes`, so it trusts the editor that starts it.
 - `fy lint --fix` rewrites files in place. It refuses symlinks, and directory walks refuse hard links; a hard-linked file that you name explicitly is written through. It applies all safe fixes, whatever `--max-diagnostics` says.

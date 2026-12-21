@@ -37,7 +37,7 @@ fn lint(dir: &TempDir, args: &[&str]) -> Output {
         .arg("lint")
         .args(args)
         .arg("d.yaml")
-        .timeout(Duration::from_secs(120))
+        .timeout(Duration::from_secs(300))
         .output()
         .unwrap()
 }

@@ -39,13 +39,16 @@ fn batch_files(target: &BatchTarget, source: &BatchSource) -> Result<Vec<FixFile
     let files = discovery
         .discover_source(source)
         .context("Failed to discover files")?;
-    Ok(files
+    let mut files: Vec<FixFile> = files
         .into_iter()
         .map(|file| FixFile {
             path: file.path,
             origin: file.origin,
         })
-        .collect())
+        .collect();
+    // The lint run that follows lists files in path order
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(files)
 }
 
 /// Takes the symlinks the user named out of `source`: discovery would resolve them, and
@@ -141,7 +144,7 @@ fn within(share: NodeShare) -> impl Fn(usize) -> Result<(), Deferred> {
 
 /// The outcome of `--fix` on one file.
 enum FileFix {
-    Failed(String),
+    Failed(ParallelError),
     Done {
         refused: Vec<DiagnosticCode>,
         incomplete: bool,
@@ -259,15 +262,32 @@ fn fix_file<D>(
             refused,
             incomplete,
         },
-        Err(RewriteError::File(error)) => FileFix::Failed(write_message(&file.path, &error)),
+        // The lint run that follows reports a file it cannot read, with its path
+        Err(RewriteError::File(error)) if is_unreadable(&error) => FileFix::Done {
+            refused,
+            incomplete,
+        },
+        Err(RewriteError::File(error)) => FileFix::Failed(error),
     })
+}
+
+/// Whether a file failed to decode or exceeded `max_input_bytes`, which the same limit makes the
+/// lint run report as well.
+const fn is_unreadable(error: &ParallelError) -> bool {
+    matches!(
+        error,
+        ParallelError::Decode { .. } | ParallelError::InputTooLarge(_)
+    )
 }
 
 /// Prints the warnings of a fixed file, or its error, and returns whether it was written.
 fn report_fix(file: &FixFile, outcome: FileFix) -> bool {
     match outcome {
-        FileFix::Failed(message) => {
-            error::stderr_line(format_args!("error: {message}"));
+        FileFix::Failed(error) => {
+            error::stderr_line(format_args!(
+                "error: {}",
+                failure_message(&file.path, &error)
+            ));
             false
         }
         FileFix::Done {
@@ -283,7 +303,8 @@ fn report_fix(file: &FixFile, outcome: FileFix) -> bool {
     }
 }
 
-fn write_message(path: &Path, error: &ParallelError) -> String {
+/// The message of a failed file: `Io` and `Write` name the path themselves, the rest do not.
+fn failure_message(path: &Path, error: &ParallelError) -> String {
     let source = match error {
         ParallelError::Write { source, .. } | ParallelError::Io { source, .. } => source.get_ref(),
         _ => None,
@@ -301,7 +322,10 @@ fn write_message(path: &Path, error: &ParallelError) -> String {
     if source.is_some_and(<dyn std::error::Error + Send + Sync>::is::<SymlinkRefused>) {
         return format!("'{}': {SymlinkRefused}", DisplayPath::new(path));
     }
-    format!("{error}{hint}")
+    match error {
+        ParallelError::Io { .. } | ParallelError::Write { .. } => format!("{error}{hint}"),
+        _ => format!("'{}': {error}{hint}", DisplayPath::new(path)),
+    }
 }
 
 /// Fixes the files of `target`, which is not stdin.
@@ -393,24 +417,28 @@ fn preview_text(
     })
 }
 
+/// Why a file of a batch could not be previewed.
+enum PreviewError {
+    Read(ParallelError),
+    Lint(anyhow::Error),
+}
+
 /// Previews one file of a batch, unless `admit` refuses its size.
 fn preview_file<D>(
     linter: &Linter,
     max: MaxInputBytes,
     file: &FixFile,
     admit: impl Fn(usize) -> Result<(), D>,
-) -> Result<Result<Preview>, D> {
+) -> Result<Result<Preview, PreviewError>, D> {
     let text = match read_file(&file.path, max) {
         Ok(text) => text,
-        Err(error) => return Ok(Err(error.into())),
+        Err(error) => return Ok(Err(PreviewError::Read(error))),
     };
     admit(text.len())?;
-    Ok(preview_text(
-        linter,
-        &file.path,
-        &text,
-        canonical_of(file).as_ref(),
-    ))
+    Ok(
+        preview_text(linter, &file.path, &text, canonical_of(file).as_ref())
+            .map_err(PreviewError::Lint),
+    )
 }
 
 /// Prints the warnings and the diff of a previewed input, and returns whether it would change.
@@ -500,11 +528,18 @@ pub fn preview(cmd: &LintCommand, target: &Target) -> Result<ExitCode> {
                 let Ok(previewed) = preview_file(&linter, max, file, any_size);
                 previewed
             };
-            let consume = |file: &FixFile, previewed: Result<Preview>| {
+            let consume = |file: &FixFile, previewed: Result<Preview, PreviewError>| {
                 match previewed {
                     Ok(preview) => print_one(&file.path, preview)?,
                     // The other files still get their diff
-                    Err(err) => {
+                    Err(PreviewError::Read(error)) => {
+                        error::stderr_line(format_args!(
+                            "error: {}",
+                            failure_message(&file.path, &error)
+                        ));
+                        failed = true;
+                    }
+                    Err(PreviewError::Lint(err)) => {
                         error::stderr_line(format_args!("error: {err:#}"));
                         failed = true;
                     }
