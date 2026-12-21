@@ -599,7 +599,7 @@ dependencies = [
  "indoc",
  "jsonschema",
  "peak_alloc",
- "referencing",
+ "referencing 0.66.1",
  "regex",
  "saphyr-parser",
  "serde",
@@ -929,7 +929,7 @@ dependencies = [
  "num-integer",
  "num-traits",
  "percent-encoding",
- "referencing",
+ "referencing 0.65.0",
  "regex",
  "serde",
  "serde_json",
@@ -946,7 +946,7 @@ checksum = "ad5e5b98294f58c524d65562fed8c6d50c6326f4d85bccebe2407e96a004a393"
 dependencies = [
  "ahash",
  "jsonschema-value",
- "referencing",
+ "referencing 0.65.0",
  "serde_json",
 ]
 
@@ -1508,6 +1508,22 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "referencing"
+version = "0.66.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cfcf808dd79a497cf7fac45f1035de324b0a5e2b1da251f63bc7aef1590e6fd5"
+dependencies = [
+ "ahash",
+ "fluent-uri 0.4.1",
+ "hashbrown",
+ "itoa",
+ "micromap",
+ "parking_lot",
+ "percent-encoding",
+ "serde_json",
 ]
 
 [[package]]
