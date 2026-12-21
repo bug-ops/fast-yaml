@@ -41,7 +41,7 @@ glob = { version = "0.3" }
 globset = { version = "0.4" }
 ignore = { version = "0.4" }
 indexmap = { version = "2" }
-jsonschema = { version = "0.65", default-features = false }
+jsonschema = { version = "0.66", default-features = false }
 lsp-server = { version = "0.10" }
 lsp-types = { version = "0.97" }
 memchr = { version = "2.8" }
