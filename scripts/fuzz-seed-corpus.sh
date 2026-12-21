@@ -14,3 +14,12 @@ done
 
 mkdir -p fuzz/corpus/convert_json
 printf '%s' '{"a": [1, 2.5, true, null], "b": {"c": "yes"}}' > fuzz/corpus/convert_json/sample.json
+
+# schema_cost: a pattern, a NUL byte, then the text it is matched against
+mkdir -p fuzz/corpus/schema_cost
+printf '%s\0%s' '^[a-z]*$' 'abcdef' > fuzz/corpus/schema_cost/anchored
+printf '%s\0%s' '[ab]*a[ab]{12}c' 'abbabaabbaabab' > fuzz/corpus/schema_cost/large_dfa
+printf '%s\0%s' '[[][a-z]{300}x' 'abc' > fuzz/corpus/schema_cost/ecma_class
+printf '%s\0%s' '^(?=[a-z])[a-z]{200}$' 'abc' > fuzz/corpus/schema_cost/lookahead
+printf '%s\0%s' '\p{L}{4}x' 'abcd' > fuzz/corpus/schema_cost/property_class
+printf '%s\0%s0' '^[a-z]{1000}0$' "$(printf 'a%.0s' $(seq 1000))" > fuzz/corpus/schema_cost/long_counted

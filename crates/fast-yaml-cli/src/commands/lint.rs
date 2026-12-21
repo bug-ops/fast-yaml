@@ -103,6 +103,15 @@ impl Verdict {
             Self::Pass
         }
     }
+
+    /// The more severe of two verdicts: the run fails when any of its files fails.
+    #[must_use]
+    pub const fn worst(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Pass, Self::Pass) => Self::Pass,
+            _ => Self::Fail,
+        }
+    }
 }
 
 /// Builds the report source for `path` (stdin when `None`): absolute, symlinks resolved.

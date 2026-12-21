@@ -17,6 +17,8 @@ use jsonschema::{Draft, Registry, Retrieve};
 use referencing::Resolver;
 use serde_json::{Map, Value as Json};
 
+use super::patterns;
+
 /// Most subschema applications to one value.
 const MAX_APPLICATIONS: usize = 10_000;
 /// Most applications the whole walk may look at.
@@ -41,6 +43,8 @@ impl StateId {
 pub(super) struct State {
     cost: usize,
     longest: usize,
+    patterns: usize,
+    key_patterns: usize,
     named: BTreeMap<Arc<str>, StateId>,
     other: StateId,
     /// Positional items first; the last one stands for every later item.
@@ -52,6 +56,8 @@ impl State {
     const FREE: Self = Self {
         cost: 1,
         longest: 0,
+        patterns: 0,
+        key_patterns: 0,
         named: BTreeMap::new(),
         other: StateId::FREE,
         items: Vec::new(),
@@ -67,6 +73,18 @@ impl State {
     /// The longest `pattern` or property name of an applied subschema.
     pub(super) const fn longest(&self) -> usize {
         self.longest
+    }
+
+    /// How many times a `pattern` of an applied subschema scans a string value, so that a string
+    /// is charged its length once for each.
+    pub(super) const fn patterns(&self) -> usize {
+        self.patterns
+    }
+
+    /// How many times the `patternProperties` of an applied subschema scan each key of a mapping,
+    /// so that a key is charged its length once for each.
+    pub(super) const fn key_patterns(&self) -> usize {
+        self.key_patterns
     }
 
     /// The state of the value under the mapping key or set member `name`.
@@ -222,6 +240,33 @@ fn longest_string(schema: &Json) -> usize {
         .unwrap_or_default()
 }
 
+/// How many scans of a string value and of each key of a mapping the regular expressions of
+/// `schema` come to, each weighted by [`patterns::scan_weight`].
+///
+/// A key is scanned again by `additionalProperties` and `unevaluatedProperties`, which test it
+/// against every `patternProperties` pattern to learn whether it is covered.
+fn pattern_scans(schema: &Json) -> (usize, usize) {
+    let Some(object) = schema.as_object() else {
+        return (0, 0);
+    };
+    let value = object
+        .get("pattern")
+        .and_then(Json::as_str)
+        .map_or(0, patterns::scan_weight);
+    let listed = object
+        .get("patternProperties")
+        .and_then(Json::as_object)
+        .into_iter()
+        .flat_map(Map::keys)
+        .map(|source| patterns::scan_weight(source))
+        .fold(0, usize::saturating_add);
+    let rescans = ["additionalProperties", "unevaluatedProperties"]
+        .into_iter()
+        .filter(|keyword| object.contains_key(*keyword))
+        .count();
+    (value, listed.saturating_mul(1 + rescans))
+}
+
 /// The values held by `value`, itself included.
 fn nodes(value: &Json) -> usize {
     let mut pending = vec![value];
@@ -242,6 +287,29 @@ struct Applied<'r> {
     nodes: Vec<Node<'r>>,
     cost: usize,
     longest: usize,
+    patterns: usize,
+    key_patterns: usize,
+}
+
+/// What one subschema adds to the cost of a value, worked out once.
+#[derive(Clone, Copy)]
+struct Facts {
+    weight: usize,
+    longest: usize,
+    patterns: usize,
+    key_patterns: usize,
+}
+
+impl Facts {
+    fn of(schema: &Json) -> Self {
+        let (patterns, key_patterns) = pattern_scans(schema);
+        Self {
+            weight: weight(schema),
+            longest: longest_string(schema),
+            patterns,
+            key_patterns,
+        }
+    }
 }
 
 /// The states of what an object holds.
@@ -259,8 +327,8 @@ struct Walk<'r> {
     spent: usize,
     /// Property names, shared by the states that name them.
     names: HashMap<&'r str, Arc<str>>,
-    /// [`weight`] and [`longest_string`] of each subschema applied so far.
-    weights: HashMap<usize, (usize, usize)>,
+    /// [`Facts`] of each subschema applied so far.
+    facts: HashMap<usize, Facts>,
 }
 
 impl<'r> Walk<'r> {
@@ -271,7 +339,7 @@ impl<'r> Walk<'r> {
             states: vec![State::FREE],
             spent: 0,
             names: HashMap::new(),
-            weights: HashMap::new(),
+            facts: HashMap::new(),
         }
     }
 
@@ -308,14 +376,17 @@ impl<'r> Walk<'r> {
         let mut count = 0;
         let mut cost = 0_usize;
         let mut longest = 0;
+        let (mut patterns, mut key_patterns) = (0_usize, 0_usize);
         while let Some(node) = set.pop() {
             count += 1;
-            let (weight, text) = *self
-                .weights
+            let facts = *self
+                .facts
                 .entry(node.id())
-                .or_insert_with(|| (weight(node.schema), longest_string(node.schema)));
-            cost = cost.saturating_add(weight);
-            longest = longest.max(text);
+                .or_insert_with(|| Facts::of(node.schema));
+            cost = cost.saturating_add(facts.weight);
+            longest = longest.max(facts.longest);
+            patterns = patterns.saturating_add(facts.patterns);
+            key_patterns = key_patterns.saturating_add(facts.key_patterns);
             self.charge(1)?;
             let Some(object) = node.object() else {
                 continue;
@@ -364,6 +435,8 @@ impl<'r> Walk<'r> {
             nodes: applied,
             cost: cost.max(1),
             longest,
+            patterns,
+            key_patterns,
         })
     }
 
@@ -512,6 +585,8 @@ pub(super) fn check(
             *state = State {
                 cost: applied.cost,
                 longest: applied.longest,
+                patterns: applied.patterns,
+                key_patterns: applied.key_patterns,
                 named: members.named,
                 other: members.other,
                 items,

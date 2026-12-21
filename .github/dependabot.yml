@@ -20,8 +20,20 @@ updates:
     commit-message:
       prefix: "chore(deps)"
       include: "scope"
-    # Group minor and patch updates together
+    # Groups are matched in order: a dependency joins the first group that
+    # claims it, so lockstep crates must come before the catch-all group.
     groups:
+      # jsonschema, jsonschema-* and referencing are released in lockstep and must
+      # be bumped in one PR (a mixed set fails with E0308 in the schema rules)
+      jsonschema-referencing:
+        patterns:
+          - "jsonschema*"
+          - "referencing"
+        update-types:
+          - "major"
+          - "minor"
+          - "patch"
+      # Group minor and patch updates together
       rust-minor-patch:
         patterns:
           - "*"

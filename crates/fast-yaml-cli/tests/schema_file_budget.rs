@@ -61,8 +61,9 @@ fn assert_errors_too_large(schema: &str, data: &str) {
 /// Each failed branch keeps a copy of the value, however few applications there are.
 #[test]
 fn errors_over_large_values_are_refused() {
+    // `maxLength` fails on each value without scanning it, as a `pattern` would be charged for
     let branches: Vec<String> = (0..999)
-        .map(|i| format!(r#"{{"pattern": "^x{i}$"}}"#))
+        .map(|i| format!(r#"{{"maxLength": {i}}}"#))
         .collect();
     let schema = format!(r#"{{"items": {{"anyOf": [{}]}}}}"#, branches.join(","));
     let data = format!("- {}\n", "v".repeat(5000)).repeat(1999);

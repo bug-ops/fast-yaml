@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Breaking Changes
 
+- CLI: explicit file arguments and `--stdin-files` of batch `lint` are reported in path order instead of argument order (#874) (#882)
+- Linter: schema patterns of a discovered schema beyond the pattern budgets, and Unicode word-boundary patterns above 64 NFA states, are refused (#872) (#873) (#882)
 - Core/Python/Node.js/CLI: blank, BOM-only, comment-only and `...`-only streams load as zero documents; `fy convert` rejects them, `fy parse --stats` prints nothing, and the schema rule and custom `DocumentRule`s skip them (#844) (#859)
 - Rust core: `EventSource::null_when_empty` and `EventTape::implicit_null` are removed, `EventTape::is_empty` is added (#844) (#859)
 - Node.js: `safeDump` writes `Date` as an ISO 8601 string and throws for an invalid `Date`, `WeakRef` and async iterables (#843) (#859)
@@ -73,6 +75,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- CLI: the batch lint output formats share one failure and verdict driver, and `FileFix::Failed` holds the typed error (#870) (#882)
+- CI: Dependabot bumps `jsonschema*` and `referencing` in one PR, and the `schema_cost` fuzz target runs in the fuzz workflow (#866) (#877) (#882)
 - CLI: `fy lint --fix/--diff` processes batches in parallel with `--jobs` (#852) (#859)
 - CLI/Linter: github, parsable and SARIF batch reports are written file by file (#853) (#859)
 - Linter: discovered-schema budgets use per-value costs, per-document memory accounting and about 512 B per error; some pathological documents are now refused (#839) (#859)
@@ -95,6 +99,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- CLI: batch `lint`, `--fix` and `--diff` list files in path order in every format, and a failing file is named once (#874) (#857) (#882)
 - CLI: batch `fy lint --format json` output is buffered (#850) (#859)
 - Linter: `fy lint --fix` applies all safe fixes in linear time, without the 100,000 fixes-per-pass cap; peak memory can be up to ~1.5x on some inputs (#851) (#859)
 - Node.js: synchronous loader errors drop the `GenericFailure` prefix (#842) (#859)
@@ -121,6 +126,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- Linter: a discovered schema is refused when its patterns would compile to over 512 MiB or scan over 512 MiB of text per file; invalid files count twice (#872) (#873) (#882)
 - Linter: schema violation messages are truncated while they are built (#846) (#859)
 - CI: the release workflow no longer references `NPM_TOKEN` (#838) (#859)
 - CI: release builds use the committed lockfile (`--locked`) (#828) (#845)

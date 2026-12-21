@@ -104,7 +104,7 @@ THEN  d.yaml:1:1: [warning] unknown lint directive verb `frobnicate` (lint-direc
 
 ### US-5 (P2): Lint many files deterministically
 
-AS A CI maintainer I WANT directory and glob arguments, `--include/--exclude`, `--stdin-files` SO THAT I lint a repo or a git diff in one run, with stable output order.
+AS A CI maintainer I WANT directory and glob arguments, `--include/--exclude`, `--stdin-files` SO THAT I lint a repo or a git diff in one run, with stable output order (sorted by path for every input form, #857).
 
 ```
 GIVEN d/a.yaml (from US-1) and d/ok.yaml
@@ -227,7 +227,7 @@ THEN  a file without --- is reported at the preset's level (warning), as in yaml
 
 | ID | Requirement | Pri |
 |----|-------------|-----|
-| FR-040 | WHEN more than one input results (directory, glob, several paths, `--stdin-files`) THE SYSTEM SHALL lint files in parallel (`-j`) but report them in file-path order, regardless of finish order, using bounded memory. | must |
+| FR-040 | WHEN more than one input results (directory, glob, several paths, `--stdin-files`) THE SYSTEM SHALL lint files in parallel (`-j`) but report them in file-path order for every output format, regardless of finish order, using bounded memory. The order is sorted unconditionally by the canonical path, so explicit arguments, globs and `--stdin-files` order like a directory walk (explicit `c a b` reports `a b c`); `--fix` and `--diff` process in the same order. A file that fails to decode or exceeds a limit is named once, by lint; the fix step stays silent for those errors (#857). | must |
 | FR-041 | WHEN a path is missing, a glob matches nothing, an explicit file is not YAML, or a `--stdin-files` line is a directory/over 4096 bytes THE SYSTEM SHALL fail with an error naming it. | must |
 | FR-042 | Directory walks SHALL select `*.yaml`, `*.yml` and the hidden file `.yamllint` (a lint target as in yamllint; other hidden entries stay skipped) case-insensitively unless `--include` is given, which replaces the defaults; `fy format` does not visit `.yamllint`; `--exclude` and `--no-recursive` apply (full discovery rules in [[005-batch-parallel/spec]]). | must |
 

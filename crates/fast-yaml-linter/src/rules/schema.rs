@@ -4,6 +4,7 @@
 //! unless [`LintConfig::schema`](crate::LintConfig::schema) holds a loaded [`Schema`].
 
 mod cost;
+mod patterns;
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -24,6 +25,7 @@ use serde_json::Value as Json;
 
 use crate::config::{CustomRuleCode, RuleConfigError};
 use crate::echo::{MESSAGE_LIMIT, echo, echo_display};
+use crate::rules::schema::patterns::PatternBudget;
 use crate::rules::{LintRule, RuleId, SourceRule};
 use crate::scan::lint_load_options;
 use crate::source::offset::ByteRange;
@@ -33,6 +35,10 @@ use crate::{DiagnosticSink, Finding, LintConfig, LintContext, OneBased, Severity
 const MAX_SCHEMA_BYTES: u64 = 4 << 20;
 /// Most subschema applications one file may need against a confined schema.
 const MAX_FILE_APPLICATIONS: usize = 50_000_000;
+/// Most bytes of strings and keys that the patterns of a confined schema may scan in one file. A
+/// pattern the engine can search at a bounded rate costs a fixed time per byte; the patterns that
+/// cannot are refused when the schema is loaded.
+const MAX_FILE_PATTERN_BYTES: usize = 512 << 20;
 /// Most applications of an invalid file whose violations are listed: unlike a mere validity
 /// check, listing keeps an error, hundreds of bytes, for nearly every failed application, and
 /// takes time for each.
@@ -45,8 +51,6 @@ const NODE_BYTES: usize = 64;
 /// `ValidationError` and its location allocations); measure again when it is bumped.
 const ERROR_BYTES: usize = 512;
 const REGEX_BACKTRACK_LIMIT: usize = 1_000_000;
-/// Compiled size and DFA cache of one pattern of a confined schema.
-const CONFINED_REGEX_BYTES: usize = 1 << 20;
 
 /// Why a JSON Schema could not be loaded.
 #[derive(Debug, thiserror::Error)]
@@ -114,7 +118,11 @@ pub enum SchemaError {
 /// with what the schemas that can apply at its path cost. A file whose values would together need
 /// more than 50 000 000 applications is reported instead of validated, and so is one that does not
 /// match its schema and needs more than 2 000 000, or has a document whose errors could hold more
-/// than 1 GiB.
+/// than 1 GiB. A file whose strings and keys the patterns would scan for more than 512 MiB in all is
+/// reported as well (256 MiB if the file does not match its schema, as listing the errors scans it
+/// again), and a schema whose patterns would need more than 512 MiB to compile and match,
+/// or a pattern that no bounded state machine can search, is refused at load, the files it
+/// references included.
 ///
 /// # Examples
 ///
@@ -207,6 +215,15 @@ impl Schema {
     }
 
     fn load_within(path: &Path, within: Option<&Path>) -> Result<Self, SchemaError> {
+        Self::load_with(path, within, PatternBudget::default())
+    }
+
+    /// Loads with `budget` for the patterns, which a confined schema is charged against.
+    fn load_with(
+        path: &Path,
+        within: Option<&Path>,
+        budget: PatternBudget,
+    ) -> Result<Self, SchemaError> {
         let read_error = |source| SchemaError::Read {
             path: path.to_owned(),
             source,
@@ -227,15 +244,26 @@ impl Schema {
         })?;
         let root = canonical.parent().map_or_default(Path::to_owned);
         let uri = file_uri(&canonical);
+        let costly = |reason: String| SchemaError::Costly {
+            path: path.to_owned(),
+            reason,
+        };
+        let patterns = within.is_some().then_some(budget);
+        if let Some(budget) = &patterns {
+            budget.charge(&schema).map_err(&costly)?;
+        }
         let options = jsonschema::options()
             .with_base_uri(uri.clone())
-            .with_retriever(Sandbox { root: root.clone() });
+            .with_retriever(Sandbox {
+                root: root.clone(),
+                patterns: patterns.clone(),
+            });
         // Backtracking is bounded per match only, which strings times patterns multiplies
         let options = if within.is_some() {
             options.with_pattern_options(
                 PatternOptions::regex()
-                    .size_limit(CONFINED_REGEX_BYTES)
-                    .dfa_size_limit(CONFINED_REGEX_BYTES),
+                    .size_limit(patterns::ENGINE_BYTES)
+                    .dfa_size_limit(patterns::CACHE_BYTES),
             )
         } else {
             options.with_pattern_options(
@@ -243,6 +271,9 @@ impl Schema {
             )
         };
         let validator = options.build(&schema).map_err(|error| {
+            if let Some(reason) = patterns.as_ref().and_then(PatternBudget::refusal) {
+                return costly(reason);
+            }
             let mut message = compile_message(&schema, &error);
             if within.is_some() && message.contains("regex") {
                 message.push_str(
@@ -257,12 +288,18 @@ impl Schema {
         })?;
         let cost = within
             .is_some()
-            .then(|| cost::check(&schema, &uri, Sandbox { root }))
+            .then(|| {
+                cost::check(
+                    &schema,
+                    &uri,
+                    Sandbox {
+                        root,
+                        patterns: None,
+                    },
+                )
+            })
             .transpose()
-            .map_err(|refusal| SchemaError::Costly {
-                path: path.to_owned(),
-                reason: echo_display(&refusal, 4 * MESSAGE_LIMIT),
-            })?;
+            .map_err(|refusal| costly(echo_display(&refusal, 4 * MESSAGE_LIMIT)))?;
         Ok(Self { validator, cost })
     }
 }
@@ -346,6 +383,8 @@ fn percent_decode(path: &str) -> Option<String> {
 /// Serves `$ref` targets from inside `root`, the canonical directory of the schema.
 struct Sandbox {
     root: PathBuf,
+    /// Charged with the patterns of each file served, for a confined schema.
+    patterns: Option<PatternBudget>,
 }
 
 impl Retrieve for Sandbox {
@@ -368,7 +407,11 @@ impl Retrieve for Sandbox {
         if !target.starts_with(&self.root) {
             return Err(refused().into());
         }
-        Ok(serde_json::from_slice(&read_bounded(&target)?)?)
+        let schema: Json = serde_json::from_slice(&read_bounded(&target)?)?;
+        if let Some(budget) = &self.patterns {
+            budget.charge(&schema)?;
+        }
+        Ok(schema)
     }
 }
 
@@ -529,8 +572,16 @@ fn over_budget(
             "the file needs more than {MAX_FILE_APPLICATIONS} schema applications"
         ));
     }
+    if usage.pattern_bytes > MAX_FILE_PATTERN_BYTES {
+        return Some(format!(
+            "the file needs more than {MAX_FILE_PATTERN_BYTES} bytes scanned by patterns"
+        ));
+    }
     let listing = if usage.file_applications > MAX_REPORTED_APPLICATIONS {
         format!("{MAX_REPORTED_APPLICATIONS} schema applications")
+    } else if usage.pattern_bytes > MAX_FILE_PATTERN_BYTES / 2 {
+        // Listing the errors validates the document a second time
+        format!("{} bytes scanned by patterns", MAX_FILE_PATTERN_BYTES / 2)
     } else if usage.document_bytes > MAX_LISTED_BYTES {
         format!("{MAX_LISTED_BYTES} bytes of errors")
     } else {
@@ -551,6 +602,9 @@ fn over_budget(
 struct Usage {
     file_applications: usize,
     document_bytes: usize,
+    /// Bytes of strings and keys the patterns scan, which is time of its own: a scan costs by
+    /// length, not by application.
+    pattern_bytes: usize,
 }
 
 /// One value still to be charged.
@@ -559,6 +613,8 @@ struct Pending<'v, 'm> {
     state: &'m cost::State,
     /// The state of the key the value is under, if keys are validated.
     key_state: Option<&'m cost::State>,
+    /// How many `patternProperties` patterns scan the key the value is under.
+    key_patterns: usize,
     /// Summed cost of the ancestors.
     above: usize,
     /// Length of its path and of the key it is under.
@@ -566,23 +622,36 @@ struct Pending<'v, 'm> {
     key: usize,
 }
 
+/// Bytes the patterns scan to validate one value: a string by the `pattern` of its schemas, and
+/// its key by the `patternProperties` of the mapping it is in and by the `propertyNames`.
+fn scan_bytes(pending: &Pending<'_, '_>) -> usize {
+    let value = match pending.value {
+        Value::String(text) => text.len().saturating_mul(pending.state.patterns()),
+        _ => 0,
+    };
+    let patterns = pending.key_patterns + pending.key_state.map_or(0, cost::State::patterns);
+    value.saturating_add(pending.key.saturating_mul(patterns))
+}
+
 /// The usage of `documents`, each value charged with the cost of its state: its applications, and
 /// the bytes its errors and those of its ancestors, which copy it, could hold. Stops once the
-/// file is over [`MAX_FILE_APPLICATIONS`].
+/// file is over [`MAX_FILE_APPLICATIONS`] or [`MAX_FILE_PATTERN_BYTES`].
 fn usage(model: &cost::CostModel, documents: &[Value]) -> Usage {
     let mut usage = Usage::default();
     let mut pending = Vec::new();
     for document in documents {
-        let (mut applications, mut bytes) = (0_usize, 0_usize);
+        let (mut applications, mut bytes, mut scanned) = (0_usize, 0_usize, 0_usize);
         pending.push(Pending {
             value: document,
             state: model.state(model.root()),
             key_state: None,
+            key_patterns: 0,
             above: 0,
             path: 0,
             key: 0,
         });
         while let Some(next) = pending.pop() {
+            let scan = scan_bytes(&next);
             let Pending {
                 value,
                 state,
@@ -590,10 +659,16 @@ fn usage(model: &cost::CostModel, documents: &[Value]) -> Usage {
                 above,
                 path,
                 key,
+                ..
             } = next;
             applications = applications.saturating_add(state.cost());
             if usage.file_applications.saturating_add(applications) > MAX_FILE_APPLICATIONS {
                 usage.file_applications = usage.file_applications.saturating_add(applications);
+                return usage;
+            }
+            scanned = scanned.saturating_add(scan);
+            if usage.pattern_bytes.saturating_add(scanned) > MAX_FILE_PATTERN_BYTES {
+                usage.pattern_bytes = usage.pattern_bytes.saturating_add(scanned);
                 return usage;
             }
             let text = match value {
@@ -627,6 +702,7 @@ fn usage(model: &cost::CostModel, documents: &[Value]) -> Usage {
                     value,
                     state: model.state(state.member(name.as_deref().unwrap_or_default())),
                     key_state: keys,
+                    key_patterns: state.key_patterns(),
                     above: through,
                     path: path + 2 * key + 1,
                     key,
@@ -638,6 +714,7 @@ fn usage(model: &cost::CostModel, documents: &[Value]) -> Usage {
                         value,
                         state: model.state(state.item(index)),
                         key_state: None,
+                        key_patterns: 0,
                         above: through,
                         path: path + 21,
                         key: 0,
@@ -653,6 +730,7 @@ fn usage(model: &cost::CostModel, documents: &[Value]) -> Usage {
             }
         }
         usage.file_applications = usage.file_applications.saturating_add(applications);
+        usage.pattern_bytes = usage.pattern_bytes.saturating_add(scanned);
         usage.document_bytes = usage.document_bytes.max(bytes);
     }
     usage
@@ -836,6 +914,9 @@ impl Walker<'_, '_> {
 }
 
 #[cfg(test)]
+mod budget_tests;
+
+#[cfg(test)]
 mod tests {
     use std::fmt::Write as _;
 
@@ -853,6 +934,7 @@ mod tests {
     fn cost_model(schema: &Json) -> cost::CostModel {
         let sandbox = Sandbox {
             root: PathBuf::new(),
+            patterns: None,
         };
         cost::check(schema, "file:///s.json", sandbox).unwrap()
     }
@@ -1228,5 +1310,197 @@ mod tests {
             load(dir.path(), "type: object"),
             Err(SchemaError::Json { .. })
         ));
+    }
+
+    #[test]
+    fn patterns_are_charged_by_the_length_of_what_they_scan() {
+        let pattern_bytes = |schema: &Json, yaml: &str| {
+            let documents = Parser::parse_all(yaml).unwrap();
+            usage(&cost_model(schema), &documents).pattern_bytes
+        };
+        // Two patterns apply to each of the three strings; the integer is not scanned
+        let two = serde_json::json!({"items": {"pattern": "a", "allOf": [{"pattern": "b"}]}});
+        assert_eq!(
+            pattern_bytes(&two, "[abcd, ef, ghijk, 1234]"),
+            2 * (4 + 2 + 5)
+        );
+        // Each key meets both patterns, and `additionalProperties` tests them again
+        let keys = serde_json::json!({
+            "patternProperties": {"^a": {}, "^b": {}},
+            "additionalProperties": false
+        });
+        assert_eq!(pattern_bytes(&keys, "{xx: 1, yyy: 2}"), (2 + 3) * 4);
+        let names = serde_json::json!({"propertyNames": {"pattern": "^a"}});
+        assert_eq!(pattern_bytes(&names, "{xx: 1, yyy: 2}"), 2 + 3);
+        assert_eq!(
+            pattern_bytes(&serde_json::json!({"minLength": 1}), "[abcd]"),
+            0
+        );
+    }
+
+    #[test]
+    fn the_bytes_scanned_by_patterns_are_bounded_per_file() {
+        let patterns: Vec<Json> = (0..9)
+            .map(|_| serde_json::json!({"pattern": "^[a-z]*$"}))
+            .collect();
+        let schema = serde_json::json!({"allOf": patterns});
+        let validator = jsonschema::validator_for(&schema).unwrap();
+        let model = cost_model(&schema);
+        let document = |len: usize| [Value::String("a".repeat(len))];
+        // Nine patterns over 56 MiB, then over 57 MiB; the limit is 512 MiB
+        assert_eq!(over_budget(&validator, &model, &document(56 << 20)), None);
+        let reason = over_budget(&validator, &model, &document(57 << 20)).unwrap();
+        assert_eq!(
+            reason,
+            format!("the file needs more than {MAX_FILE_PATTERN_BYTES} bytes scanned by patterns")
+        );
+    }
+
+    #[test]
+    fn many_patterns_over_long_strings_are_refused_before_they_are_run() {
+        let dir = TempDir::new().unwrap();
+        let patterns: Vec<Json> = (0..150)
+            .map(|_| serde_json::json!({"pattern": "^[a-z]*$"}))
+            .collect();
+        let schema = serde_json::json!({"items": {"allOf": patterns}}).to_string();
+        let path = dir.path().join("s.json");
+        fs::write(&path, schema).unwrap();
+        let schema = Arc::new(Schema::load_within(&path, Some(dir.path())).unwrap());
+        let yaml = ("- ".to_owned() + &"a".repeat(1 << 20) + "\n").repeat(4);
+        let started = std::time::Instant::now();
+        let found = Linter::with_config(LintConfig::new().with_schema(schema))
+            .lint(&yaml)
+            .unwrap();
+        let [refused] = found.as_slice() else {
+            panic!("{found:?}");
+        };
+        assert!(
+            refused.message.contains("scanned by patterns"),
+            "{refused:?}"
+        );
+        assert!(started.elapsed() < std::time::Duration::from_secs(30));
+    }
+
+    fn confined(dir: &Path, schema: &str) -> Result<Schema, SchemaError> {
+        let path = dir.join("s.json");
+        fs::write(&path, schema).unwrap();
+        Schema::load_within(&path, Some(dir))
+    }
+
+    fn patterns_schema(count: usize, source: impl Fn(usize) -> String) -> String {
+        let properties: serde_json::Map<String, Json> = (0..count)
+            .map(|i| (format!("p{i}"), serde_json::json!({"pattern": source(i)})))
+            .collect();
+        serde_json::json!({"properties": properties}).to_string()
+    }
+
+    #[test]
+    fn the_compiled_size_of_all_the_patterns_is_bounded() {
+        let dir = TempDir::new().unwrap();
+        // Each pattern is allowed alone, and 20 000 of them took 3.5 GB to compile
+        let heavy = patterns_schema(20_000, |i| format!("^[a-z]{{3000}}{i:x}$"));
+        let error = confined(dir.path(), &heavy).unwrap_err();
+        assert!(
+            matches!(&error, SchemaError::Costly { reason, .. } if reason.contains("to compile")),
+            "{error}"
+        );
+        let light = patterns_schema(500, |i| format!("^[a-z]{{1,64}}-{i}$"));
+        assert!(confined(dir.path(), &light).is_ok());
+        // Without confinement the schema is trusted
+        let path = dir.path().join("trusted.json");
+        fs::write(
+            &path,
+            patterns_schema(300, |i| format!("^[a-z]{{1,64}}-{i}$")),
+        )
+        .unwrap();
+        assert!(Schema::load(&path).is_ok());
+    }
+
+    #[test]
+    fn patterns_of_referenced_files_count_against_the_same_budget() {
+        let dir = TempDir::new().unwrap();
+        fs::write(
+            dir.path().join("heavy.json"),
+            patterns_schema(2_000, |i| format!("^[a-z]{{3000}}{i:x}$")),
+        )
+        .unwrap();
+        let error = confined(dir.path(), r#"{"$ref":"heavy.json"}"#).unwrap_err();
+        assert!(
+            matches!(&error, SchemaError::Costly { reason, .. } if reason.contains("to compile")),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_pattern_whose_searches_would_thrash_is_refused_at_load() {
+        let dir = TempDir::new().unwrap();
+        for source in ["[ab]*a[ab]{20}c|q", "[a-z]{3000}x"] {
+            let schema = patterns_schema(1, |_| source.to_owned());
+            let error = confined(dir.path(), &schema).unwrap_err();
+            assert!(
+                matches!(&error, SchemaError::Costly { reason, .. } if reason.contains("bounded rate")),
+                "{source}: {error}"
+            );
+        }
+        // Anchored, the same repetition needs no state per start
+        assert!(
+            confined(
+                dir.path(),
+                &patterns_schema(1, |_| "^[a-z]{3000}x$".to_owned())
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn ecma_class_syntax_does_not_hide_a_pattern_from_the_budget() {
+        let dir = TempDir::new().unwrap();
+        // `[` inside a class, which the engine reads as one class; a Rust class would end later
+        let schema = patterns_schema(8_000, |i| format!("[[][a-z]{{3000}}{i:x}"));
+        assert!(
+            matches!(
+                confined(dir.path(), &schema),
+                Err(SchemaError::Costly { .. })
+            ),
+            "a pattern the engine builds is charged by its size"
+        );
+        // An empty class is not accepted by the validator, or is charged
+        let schema = patterns_schema(8_000, |i| format!("[][a-z]{{3000}}{i:x}"));
+        assert!(confined(dir.path(), &schema).is_err());
+    }
+
+    #[test]
+    fn a_property_names_pattern_is_charged_to_the_scan_budget() {
+        let patterns: Vec<Json> = (0..9)
+            .map(|_| serde_json::json!({"pattern": "^[a-z]*$"}))
+            .collect();
+        let schema = serde_json::json!({"propertyNames": {"allOf": patterns}});
+        let validator = jsonschema::validator_for(&schema).unwrap();
+        let model = cost_model(&schema);
+        let key = |len: usize| {
+            let entries: fast_yaml_core::Mapping =
+                std::iter::once((Value::String("k".repeat(len)), Value::Null)).collect();
+            [Value::Mapping(entries)]
+        };
+        // Nine patterns over 56 MiB of key, then over 57 MiB
+        assert_eq!(over_budget(&validator, &model, &key(56 << 20)), None);
+        let reason = over_budget(&validator, &model, &key(57 << 20)).unwrap();
+        assert!(reason.contains("scanned by patterns"), "{reason}");
+    }
+
+    #[test]
+    fn listing_the_errors_of_an_invalid_file_scans_it_twice() {
+        let patterns: Vec<Json> = (0..9)
+            .map(|_| serde_json::json!({"pattern": "^[a-z]*$"}))
+            .collect();
+        let schema = serde_json::json!({"allOf": patterns});
+        let validator = jsonschema::validator_for(&schema).unwrap();
+        let model = cost_model(&schema);
+        // 40 MiB x 9 patterns is within the budget, but above half of it
+        let valid = [Value::String("a".repeat(40 << 20))];
+        assert_eq!(over_budget(&validator, &model, &valid), None);
+        let invalid = [Value::String("A".repeat(40 << 20))];
+        let reason = over_budget(&validator, &model, &invalid).unwrap();
+        assert!(reason.contains("listing why needs more than"), "{reason}");
     }
 }

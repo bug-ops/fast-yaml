@@ -258,8 +258,8 @@ fn test_lint_json_batch_keeps_the_buffered_layout_for_zero_one_and_many() {
         .map(|d| d["file"].as_str().unwrap())
         .collect();
     assert!(files.len() >= 3);
-    assert!(files.first().unwrap().ends_with("two.yaml"));
-    assert!(files.last().unwrap().ends_with("one.yaml"));
+    assert!(files.first().unwrap().ends_with("one.yaml"));
+    assert!(files.last().unwrap().ends_with("two.yaml"));
 }
 
 /// Writes `count` files named `{prefix}NN.yaml` and returns their paths in a fixed shuffled order.
@@ -276,6 +276,12 @@ fn shuffled_files(temp: &TempDir, prefix: &str, count: usize, content: &str) -> 
             .fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(u32::from(b)))
     });
     paths
+}
+
+fn sorted(paths: &[String]) -> Vec<String> {
+    let mut sorted = paths.to_vec();
+    sorted.sort();
+    sorted
 }
 
 /// Where each file is first named in `output`.
@@ -301,7 +307,7 @@ fn positions_in(output: &str, paths: &[String]) -> Vec<usize> {
 }
 
 #[test]
-fn test_lint_batch_reports_failures_on_stderr_in_file_order() {
+fn test_lint_batch_reports_failures_on_stderr_in_path_order() {
     let temp = TempDir::new().unwrap();
     let paths = shuffled_files(&temp, "f", 300, BROKEN);
 
@@ -314,12 +320,15 @@ fn test_lint_batch_reports_failures_on_stderr_in_file_order() {
             .unwrap();
         assert_eq!(output.status.code(), Some(2));
         let stderr = String::from_utf8(output.stderr).unwrap();
-        assert!(positions_in(&stderr, &paths).is_sorted(), "{stderr}");
+        assert!(
+            positions_in(&stderr, &sorted(&paths)).is_sorted(),
+            "{stderr}"
+        );
     }
 }
 
 #[test]
-fn test_lint_batch_text_output_follows_file_order() {
+fn test_lint_batch_text_output_follows_path_order() {
     let temp = TempDir::new().unwrap();
     let paths = shuffled_files(&temp, "t", 300, "---\na: 1 \n");
 
@@ -330,7 +339,10 @@ fn test_lint_batch_text_output_follows_file_order() {
             .output()
             .unwrap();
         let stdout = String::from_utf8(output.stdout).unwrap();
-        assert!(positions_in(&stdout, &paths).is_sorted(), "{stdout}");
+        assert!(
+            positions_in(&stdout, &sorted(&paths)).is_sorted(),
+            "{stdout}"
+        );
     }
 }
 
@@ -491,4 +503,63 @@ fn test_lint_report_formats_use_bom_free_positions() {
 
     let (parsable, _) = report("parsable", "1", &[bom.to_str().unwrap().to_owned()]);
     assert!(parsable.contains(":2:5:"), "{parsable}");
+}
+
+#[test]
+fn test_lint_lists_files_in_path_order_whatever_the_creation_order() {
+    let temp = TempDir::new().unwrap();
+    let root = temp.path().join("ord");
+    fs::create_dir_all(root.join("sub")).unwrap();
+    for name in ["z", "m", "c", "a", "b"] {
+        fs::write(root.join(format!("{name}.yaml")), "---\na: 1 \n").unwrap();
+    }
+    fs::write(root.join("sub/a.yaml"), "---\na: 1 \n").unwrap();
+    let expected = [
+        "a.yaml",
+        "b.yaml",
+        "c.yaml",
+        "m.yaml",
+        "sub/a.yaml",
+        "z.yaml",
+    ];
+    let dir = root.to_str().unwrap();
+    let explicit: Vec<String> = ["c", "a", "b"]
+        .iter()
+        .map(|name| {
+            root.join(format!("{name}.yaml"))
+                .to_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect();
+
+    let walk = fy()
+        .args(["lint", "--format", "json", dir])
+        .output()
+        .unwrap();
+    let json = String::from_utf8(walk.stdout).unwrap();
+    let records: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let listed: Vec<String> = records
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|record| record["file"].as_str().unwrap().replace('\\', "/"))
+        .map(|file| file.rsplit_once("/ord/").unwrap().1.to_owned())
+        .collect();
+    assert_eq!(listed, expected);
+
+    let named = fy().args(["lint"]).args(&explicit).output().unwrap();
+    let text = String::from_utf8(named.stdout).unwrap();
+    let listed: Vec<String> = text
+        .lines()
+        .filter_map(|line| line.strip_suffix(':'))
+        .map(|line| {
+            line.replace('\\', "/")
+                .rsplit("/ord/")
+                .next()
+                .unwrap()
+                .to_owned()
+        })
+        .collect();
+    assert_eq!(listed, ["a.yaml", "b.yaml", "c.yaml"]);
 }

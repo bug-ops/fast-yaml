@@ -152,3 +152,67 @@ fn a_symlink_is_previewed_as_it_is_fixed() {
     }
     assert_eq!(read(dir.path(), "real.yaml"), "a: 1  \n");
 }
+
+fn write_bytes(dir: &Path, name: &str, bytes: &[u8]) {
+    std::fs::write(dir.join(name), bytes).unwrap();
+}
+
+/// The stderr of a batch run, with the file it names counted by line.
+fn error_lines(dir: &Path, args: &[&str]) -> Vec<String> {
+    let output = fy(dir, args).output().unwrap();
+    String::from_utf8(output.stderr)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn an_undecodable_file_is_named_once_by_diff_and_fix() {
+    let utf16le = b"\xFF\xFEa\0:\0 \x001\0\n\0";
+    for (name, bytes, message) in [
+        ("bad.yaml", &b"a: \xFF\xFE\n"[..], "not valid UTF-8"),
+        ("wide.yaml", &utf16le[..], "UTF-16LE"),
+    ] {
+        for mode in ["--diff", "--fix"] {
+            let dir = TempDir::new().unwrap();
+            write_bytes(dir.path(), name, bytes);
+            write(dir.path(), "ok.yaml", "b: 1   \n");
+            let lines = error_lines(dir.path(), &[mode, name, "ok.yaml"]);
+            assert_eq!(lines.len(), 1, "{mode} {name}: {lines:?}");
+            assert!(lines[0].starts_with("error: '"), "{mode}: {lines:?}");
+            assert!(lines[0].contains(name), "{mode}: {lines:?}");
+            assert_eq!(lines[0].matches(message).count(), 1, "{mode}: {lines:?}");
+        }
+    }
+}
+
+#[test]
+fn a_directory_is_previewed_and_fixed_in_path_order() {
+    let dir = TempDir::new().unwrap();
+    std::fs::create_dir(dir.path().join("ord")).unwrap();
+    std::fs::create_dir(dir.path().join("ord/sub")).unwrap();
+    for name in ["c", "a", "b", "z", "m"] {
+        write(dir.path(), &format!("ord/{name}.yaml"), "a: 1 \n");
+    }
+    write(dir.path(), "ord/sub/a.yaml", "a: 1 \n");
+    let output = fy(dir.path(), &["--diff", "ord"]).output().unwrap();
+    let diff = String::from_utf8(output.stdout).unwrap();
+    let files: Vec<String> = diff
+        .lines()
+        .filter_map(|line| line.strip_prefix("--- "))
+        .map(|path| path.replace('\\', "/"))
+        .map(|path| path.rsplit("/ord/").next().unwrap().to_owned())
+        .collect();
+    assert_eq!(
+        files,
+        [
+            "a.yaml",
+            "b.yaml",
+            "c.yaml",
+            "m.yaml",
+            "sub/a.yaml",
+            "z.yaml"
+        ]
+    );
+}

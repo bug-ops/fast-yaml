@@ -89,12 +89,12 @@ impl fmt::Display for FileFailure {
     }
 }
 
-/// A linted file: whether it has errors, and what its output format keeps of the diagnostics.
+/// A linted file: its verdict, and what its output format keeps of the diagnostics.
 ///
 /// The file content is dropped inside the worker; text output is rendered there while the
 /// content is alive.
 struct Linted<P> {
-    has_errors: bool,
+    verdict: Verdict,
     payload: P,
 }
 
@@ -107,6 +107,41 @@ struct Failed<X> {
 struct FileReport<P, X = ()> {
     path: PathBuf,
     outcome: Result<Linted<P>, Box<Failed<X>>>,
+}
+
+/// What an emitter writes for one file once the driver has reported and counted a failure.
+enum Entry<P, X> {
+    Linted(P),
+    Failed(X),
+}
+
+/// Walks the reports in file order: writes each failure to `err`, folds every verdict, and
+/// leaves the output of each file to `write_entry`, whose verdict covers failures of its own.
+fn drive<P, X, E: Write>(
+    reports: impl Iterator<Item = FileReport<P, X>>,
+    mut err: E,
+    mut write_entry: impl FnMut(&Path, Entry<P, X>, &mut E) -> Result<Verdict>,
+) -> Result<Verdict> {
+    let mut verdict = Verdict::Pass;
+    for FileReport { path, outcome } in reports {
+        let entry = match outcome {
+            Err(failed) => {
+                let Failed { failure, salvage } = *failed;
+                verdict = verdict.worst(Verdict::Fail);
+                writeln!(err, "{failure}").context("Failed to write to stderr")?;
+                Entry::Failed(salvage)
+            }
+            Ok(Linted {
+                verdict: linted,
+                payload,
+            }) => {
+                verdict = verdict.worst(linted);
+                Entry::Linted(payload)
+            }
+        };
+        verdict = verdict.worst(write_entry(&path, entry, &mut err)?);
+    }
+    Ok(verdict)
 }
 
 /// An output format: what a worker keeps of a file's diagnostics, and how the reports are
@@ -124,13 +159,13 @@ trait OutputFormat: Sync {
     fn salvage(&self, failure: &FileFailure, content: Option<&str>) -> Self::Salvage;
 
     /// Writes the reports in file order, failures to `err` and results to `out`, and returns
-    /// whether any file had an error. A write error stops the run.
+    /// the verdict over all files. A write error stops the run.
     fn emit<W: Write, E: Write>(
         &self,
         out: W,
         err: E,
         reports: impl Iterator<Item = FileReport<Self::Payload, Self::Salvage>>,
-    ) -> Result<bool>;
+    ) -> Result<Verdict>;
 }
 
 /// Human-readable output, rendered by the worker.
@@ -286,7 +321,7 @@ fn lint_content<F: OutputFormat>(
     // discovery yields canonical paths
     let canonical = CanonicalPath::assume_canonical(path.to_path_buf());
     let linted = |diagnostics: Vec<Diagnostic>, source: &SourceContext<'_>| Linted {
-        has_errors: Verdict::of(&diagnostics) == Verdict::Fail,
+        verdict: Verdict::of(&diagnostics),
         payload: format.payload(diagnostics, source),
     };
 
@@ -334,15 +369,13 @@ pub fn execute_lint_batch(
     let pool = shared_pool(workers).context("Failed to build thread pool")?;
 
     let mut file_paths: Vec<PathBuf> = files.iter().map(|f| f.path.clone()).collect();
-    // The reports list files in path order and are written file by file
-    if matches!(format.output(), LintOutput::Report(_)) {
-        file_paths.sort();
-    }
+    // Every format lists files in path order, whatever order they were named or found in
+    file_paths.sort();
     output.ensure_not_inputs(file_paths.iter().map(PathBuf::as_path))?;
     let linter = Linters::new(lint_config, markdown, scan_ahead, workers);
     let mut sink = output.sink()?;
 
-    let any_errors = match format.output() {
+    let verdict = match format.output() {
         LintOutput::Text => run_batch(
             &pool,
             &file_paths,
@@ -363,10 +396,9 @@ pub fn execute_lint_batch(
     }?;
     sink.finish()?;
 
-    if any_errors {
-        Ok(ExitCode::LintErrors)
-    } else {
-        Ok(ExitCode::Success)
+    match verdict {
+        Verdict::Fail => Ok(ExitCode::LintErrors),
+        Verdict::Pass => Ok(ExitCode::Success),
     }
 }
 
@@ -381,7 +413,7 @@ fn run_batch<F: OutputFormat>(
     linter: &Linters,
     format: &F,
     sink: &mut OutputSink,
-) -> Result<bool> {
+) -> Result<Verdict> {
     let window = pool
         .current_num_threads()
         .saturating_mul(WINDOW_PER_WORKER)
@@ -413,32 +445,20 @@ impl OutputFormat for TextOutput {
     fn emit<W: Write, E: Write>(
         &self,
         mut out: W,
-        mut err: E,
+        err: E,
         reports: impl Iterator<Item = FileReport<String>>,
-    ) -> Result<bool> {
-        let mut any_errors = false;
-        for FileReport { path, outcome } in reports {
-            match outcome {
-                Err(failed) => {
-                    let Failed { failure, .. } = *failed;
-                    any_errors = true;
-                    writeln!(err, "{failure}").context("Failed to write to stderr")?;
-                }
-                Ok(Linted {
-                    has_errors,
-                    payload: rendered,
-                }) => {
-                    any_errors |= has_errors;
-                    if !rendered.is_empty() {
-                        writeln!(out, "{}:", DisplayPath::new(&path))
-                            .and_then(|()| write!(out, "{rendered}"))
-                            .and_then(|()| out.flush())
-                            .context("Failed to write lint output")?;
-                    }
-                }
+    ) -> Result<Verdict> {
+        drive(reports, err, |path, entry, _err| {
+            if let Entry::Linted(rendered) = entry
+                && !rendered.is_empty()
+            {
+                writeln!(out, "{}:", DisplayPath::new(path))
+                    .and_then(|()| write!(out, "{rendered}"))
+                    .and_then(|()| out.flush())
+                    .context("Failed to write lint output")?;
             }
-        }
-        Ok(any_errors)
+            Ok(Verdict::Pass)
+        })
     }
 }
 
@@ -471,45 +491,36 @@ impl OutputFormat for ReportOutput {
     fn emit<W: Write, E: Write>(
         &self,
         out: W,
-        mut err: E,
+        err: E,
         reports: impl Iterator<Item = FileReport<Vec<Diagnostic>, Diagnostic>>,
-    ) -> Result<bool> {
+    ) -> Result<Verdict> {
         let mut writer = self
             .format
             .writer(out)
             .context("Failed to write lint output")?;
-        let mut any_errors = false;
-        for FileReport { path, outcome } in reports {
-            let diagnostics = match outcome {
-                Err(failed) => {
-                    let Failed { failure, salvage } = *failed;
-                    any_errors = true;
-                    writeln!(err, "{failure}").context("Failed to write to stderr")?;
-                    vec![salvage]
-                }
-                Ok(Linted {
-                    has_errors,
-                    payload,
-                }) => {
-                    any_errors |= has_errors;
-                    payload
-                }
+        let verdict = drive(reports, err, |path, entry, err| {
+            let diagnostics = match entry {
+                Entry::Linted(diagnostics) => diagnostics,
+                Entry::Failed(stand_in) => vec![stand_in],
             };
-            match report_source(Some(&path)) {
-                Ok(source) => writer
-                    .write_file(ReportedFile {
-                        source: &source,
-                        diagnostics: &diagnostics,
-                    })
-                    .context("Failed to write lint output")?,
+            match report_source(Some(path)) {
+                Ok(source) => {
+                    writer
+                        .write_file(ReportedFile {
+                            source: &source,
+                            diagnostics: &diagnostics,
+                        })
+                        .context("Failed to write lint output")?;
+                    Ok(Verdict::Pass)
+                }
                 Err(error) => {
-                    any_errors = true;
                     writeln!(err, "error: {error:#}").context("Failed to write to stderr")?;
+                    Ok(Verdict::Fail)
                 }
             }
-        }
+        })?;
         writer.finish().context("Failed to write lint output")?;
-        Ok(any_errors)
+        Ok(verdict)
     }
 }
 
@@ -531,53 +542,37 @@ impl OutputFormat for JsonOutput {
     fn emit<W: Write, E: Write>(
         &self,
         out: W,
-        mut err: E,
+        err: E,
         reports: impl Iterator<
             Item = FileReport<Vec<(Diagnostic, Option<DiagnosticContext>)>, Diagnostic>,
         >,
-    ) -> Result<bool> {
+    ) -> Result<Verdict> {
         let out = BufWriter::with_capacity(OUTPUT_BUFFER, out);
         let mut serializer = serde_json::Serializer::with_formatter(out, PrettyFormatter::new());
         let mut array = (&mut serializer)
             .serialize_seq(None)
             .context("Failed to write lint output")?;
-        let mut any_errors = false;
 
-        for FileReport { path, outcome } in reports {
-            match outcome {
-                Err(failed) => {
-                    let Failed { failure, salvage } = *failed;
-                    any_errors = true;
-                    writeln!(err, "{failure}").context("Failed to write to stderr")?;
-                    let file = path.display().to_string();
-                    let stand_in = [(salvage, None)];
-                    for finding in Findings::Given(&stand_in).iter() {
-                        array
-                            .serialize_element(&JsonDiagnostic::new(&finding, Some(&file)))
-                            .context("Failed to write lint output")?;
-                    }
-                }
-                Ok(Linted {
-                    has_errors,
-                    payload: diagnostics,
-                }) => {
-                    any_errors |= has_errors;
-                    let file = path.display().to_string();
-                    for finding in Findings::Given(&diagnostics).iter() {
-                        array
-                            .serialize_element(&JsonDiagnostic::new(&finding, Some(&file)))
-                            .context("Failed to write lint output")?;
-                    }
-                }
+        let verdict = drive(reports, err, |path, entry, _err| {
+            let file = path.display().to_string();
+            let findings = match entry {
+                Entry::Linted(diagnostics) => diagnostics,
+                Entry::Failed(stand_in) => vec![(stand_in, None)],
+            };
+            for finding in Findings::Given(&findings).iter() {
+                array
+                    .serialize_element(&JsonDiagnostic::new(&finding, Some(&file)))
+                    .context("Failed to write lint output")?;
             }
-        }
+            Ok(Verdict::Pass)
+        })?;
 
         array.end().context("Failed to write lint output")?;
         let mut out = serializer.into_inner();
         writeln!(out)
             .and_then(|()| out.flush())
             .context("Failed to write lint output")?;
-        Ok(any_errors)
+        Ok(verdict)
     }
 }
 
@@ -598,13 +593,10 @@ mod tests {
             .build()
     }
 
-    fn linted<P, X>(path: &str, payload: P, has_errors: bool) -> FileReport<P, X> {
+    fn linted<P, X>(path: &str, payload: P, verdict: Verdict) -> FileReport<P, X> {
         FileReport {
             path: PathBuf::from(path),
-            outcome: Ok(Linted {
-                has_errors,
-                payload,
-            }),
+            outcome: Ok(Linted { verdict, payload }),
         }
     }
 
@@ -614,9 +606,9 @@ mod tests {
         path: &str,
         diagnostics: Vec<Diagnostic>,
     ) -> FileReport<JsonPayload, Diagnostic> {
-        let has_errors = diagnostics.iter().any(|d| d.severity == Severity::Error);
+        let verdict = Verdict::of(&diagnostics);
         let pairs = diagnostics.into_iter().map(|d| (d, None)).collect();
-        linted(path, pairs, has_errors)
+        linted(path, pairs, verdict)
     }
 
     fn failed<P>(path: &str) -> FileReport<P> {
@@ -636,15 +628,15 @@ mod tests {
         }
     }
 
-    fn json_of(reports: Vec<FileReport<JsonPayload, Diagnostic>>) -> (String, String, bool) {
+    fn json_of(reports: Vec<FileReport<JsonPayload, Diagnostic>>) -> (String, String, Verdict) {
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let any = JsonOutput
+        let verdict = JsonOutput
             .emit(&mut out, &mut err, reports.into_iter())
             .unwrap();
         (
             String::from_utf8(out).unwrap(),
             String::from_utf8(err).unwrap(),
-            any,
+            verdict,
         )
     }
 
@@ -698,7 +690,7 @@ mod tests {
     #[test]
     fn failures_go_to_stderr_in_order_and_count_as_errors() {
         let stand_in = || input_error_diagnostic("unreadable");
-        let (out, err, any) = json_of(vec![
+        let (out, err, verdict) = json_of(vec![
             failed_with("first.yaml", stand_in()),
             failed_with("second.yaml", stand_in()),
         ]);
@@ -714,16 +706,16 @@ mod tests {
         assert_eq!(lines.len(), 2);
         assert!(lines[0].starts_with("error: 'first.yaml': "), "{err}");
         assert!(lines[1].starts_with("error: 'second.yaml': "), "{err}");
-        assert!(any);
+        assert_eq!(verdict, Verdict::Fail);
     }
 
     #[test]
     fn warnings_alone_are_not_errors() {
-        let (_, _, any) = json_of(vec![json_report(
+        let (_, _, verdict) = json_of(vec![json_report(
             "a.yaml",
             vec![diagnostic(1, Severity::Warning)],
         )]);
-        assert!(!any);
+        assert_eq!(verdict, Verdict::Pass);
     }
 
     #[test]
@@ -772,17 +764,17 @@ mod tests {
     #[test]
     fn text_output_names_each_file_and_skips_clean_ones() {
         let reports = vec![
-            linted("dirty.yaml", "details\n".to_owned(), true),
-            linted("clean.yaml", String::new(), false),
+            linted("dirty.yaml", "details\n".to_owned(), Verdict::Fail),
+            linted("clean.yaml", String::new(), Verdict::Pass),
             failed("bad.yaml"),
         ];
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let any = TextOutput {
+        let verdict = TextOutput {
             color: ColorMode::Plain,
         }
         .emit(&mut out, &mut err, reports.into_iter())
         .unwrap();
-        assert!(any);
+        assert_eq!(verdict, Verdict::Fail);
         assert_eq!(String::from_utf8(out).unwrap(), "dirty.yaml:\ndetails\n");
         assert!(
             String::from_utf8(err)
@@ -793,7 +785,7 @@ mod tests {
 
     #[test]
     fn text_write_errors_are_propagated() {
-        let reports = vec![linted("dirty.yaml", "details\n".to_owned(), true)];
+        let reports = vec![linted("dirty.yaml", "details\n".to_owned(), Verdict::Fail)];
         let result = TextOutput {
             color: ColorMode::Plain,
         }
@@ -808,7 +800,7 @@ mod tests {
         let payload = JsonOutput.payload(diagnostics, &source.context());
         assert!(payload.iter().all(|(_, context)| context.is_some()));
 
-        let (out, _, _) = json_of(vec![linted("a.yaml", payload, false)]);
+        let (out, _, _) = json_of(vec![linted("a.yaml", payload, Verdict::Pass)]);
         let at = |key: &str| out.find(key).unwrap();
         assert!(at("\"span\"") < at("\"context\""));
         assert!(at("\"context\"") < at("\"file\""));
