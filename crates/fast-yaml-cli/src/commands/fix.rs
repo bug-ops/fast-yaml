@@ -20,7 +20,7 @@ use crate::commands::diff::write_unified;
 use crate::commands::lint::LintCommand;
 use crate::commands::ordered::{NodeShare, run_ordered};
 use crate::discovery::{BatchSource, DiscoveryOrigin, FileDiscovery, InputPath};
-use crate::error::{self, CliError, Doing, ExitCode, Result, WhileDoing as _};
+use crate::error::{self, CliError, Doing, ExitCode, Result, WhileDoing as _, names_its_path};
 use crate::invocation::{BatchTarget, Target};
 use crate::io::InputSource;
 use crate::io::in_place::{HARD_LINK_HINT, WriteAdvice, hard_link_policy, write_advice};
@@ -301,19 +301,12 @@ fn report_fix(file: &FixFile, outcome: FileFix) -> bool {
     }
 }
 
-/// The message of a failed file: `Io`, `Write` and refusals name the path themselves, the rest do
-/// not.
+/// The message of a failed file, which names it once.
 fn failure_message(path: &Path, error: &ParallelError) -> String {
     match write_advice(error) {
         Some(WriteAdvice::Symlink) => format!("'{}': {SymlinkRefused}", DisplayPath::new(path)),
         Some(WriteAdvice::HardLink) => format!("{error}; {HARD_LINK_HINT}"),
-        None if matches!(
-            error,
-            ParallelError::Io { .. } | ParallelError::Write { .. }
-        ) =>
-        {
-            error.to_string()
-        }
+        None if names_its_path(error) => error.to_string(),
         None => format!("'{}': {error}", DisplayPath::new(path)),
     }
 }

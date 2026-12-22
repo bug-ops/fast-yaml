@@ -1,4 +1,4 @@
-use crate::error::{CliError, Doing, Result, WhileDoing as _};
+use crate::error::{CliError, Doing, Result, WhileDoing as _, names_its_path};
 use fast_yaml_core::decode_input_owned;
 use fast_yaml_core::fs::{ReadFileError, read_bounded};
 use fast_yaml_core::limits::MaxInputBytes;
@@ -64,8 +64,13 @@ impl InputSource {
 
     /// Read from file; the read never buffers more than `max` bytes plus one
     pub fn from_file(path: &Path, max: MaxInputBytes) -> Result<Self> {
-        let (content, id) =
-            read_file_identified(path, max).doing(|| Doing::ReadFile(path.to_path_buf()))?;
+        let (content, id) = read_file_identified(path, max).or_else(|error| {
+            if names_its_path(&error) {
+                Err(error.into())
+            } else {
+                Err(error).doing(|| Doing::ReadFile(path.to_path_buf()))
+            }
+        })?;
 
         Ok(Self {
             content,

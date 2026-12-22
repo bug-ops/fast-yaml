@@ -215,7 +215,7 @@ THEN  "alias expansion exceeds 100 bytes" with "hint: raise with --max-alias-byt
 | YAML double-quoted string with a UTF-16 surrogate escape (`"\ud83d\ude00"`) | `found invalid Unicode character escape code at line 1, column 4`, exit 1 (YAML escapes must be scalar values) |
 | NDJSON or `[1,2]\n[3]` | `trailing characters at line 2 column 1`, exit 1 |
 | Syntax error in YAML | `Failed to parse YAML` plus parser message, exit 1 |
-| Missing input file | `Failed to read file: ...`, exit 1 |
+| Missing input file | `failed to read '<path>': ...`, exit 1; the path is named once and there is no `Failed to read file:` headline ([[006-cli-contract/spec]] FR-022, #887) |
 | `-f json` after `convert` | usage error (`-f` no longer exists), exit 2 |
 
 ## 6. Non-functional requirements

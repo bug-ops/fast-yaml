@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Breaking Changes
 
+- CLI: file errors name the path once, so missing, unreadable and directory inputs no longer start with `Failed to read file:` (#887)
+- Linter: the discovered-schema budget counts conditions checked beside `anyOf`/`oneOf` and the members and long names `unevaluated*` walks read, so some schemas and wide files near the limit are newly refused, and some invalid files get the short refusal instead of their errors (#888)
 - Linter: discovered schemas can be refused for the cost of `format`, content, length, `const`, `enum`, `uniqueItems` and `unevaluated*`; some recursive `anyOf`/`oneOf` unions under `unevaluatedProperties` accepted before are refused (#879) (#878) (#892)
 - Linter: very long property names and numeric literals of a discovered schema are charged by their length (#879) (#892)
 - Linter: `patternProperties` on every mapping, `dependentRequired`/`dependencies` entries and JSON-escaped copied text are now charged to the discovered-schema limits, so some previously accepted files are refused (#879) (#892)
@@ -62,6 +64,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Rust core: `events::TapeRecorder` records one chunk of a stream slice by slice (#889)
 - Rust core: `EventTape::append` and `Default` for `EventTape` (#876) (#892)
 - Python: public `fast_yaml.batch` module (#841) (#859)
 - Linter: `ReportFormat::writer` and `ReportWriter` for file-by-file reports (#853) (#859)
@@ -85,6 +88,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Core/Python/Node.js: event tapes use less memory for large single documents and `parseParallelAsync` (#889)
+- Node.js: `safeLoadAll` loads many small mappings faster and with lower peak memory (#890)
 - CLI: the batch lint output formats share one failure and verdict driver, and `FileFix::Failed` holds the typed error (#870) (#882)
 - CI: Dependabot bumps `jsonschema*` and `referencing` in one PR, and the `schema_cost` fuzz target runs in the fuzz workflow (#866) (#877) (#882)
 - CLI: `fy lint --fix/--diff` processes batches in parallel with `--jobs` (#852) (#859)
@@ -109,6 +114,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Linter: discovered schemas with recursive `anyOf`/`oneOf` closed by `unevaluated*` are no longer refused at moderate depth (#888)
+- CLI: `fy format` suggests the option that raises a limit for batch and Markdown errors (#886)
+- Node.js: `safeDump` no longer loses the value of a lone-surrogate key or fails on a NUL key (#891)
 - Linter: Unicode word-boundary patterns above 64 NFA states in discovered schemas are no longer refused (#881) (#892)
 - CLI: a single-file error no longer repeats its cause (#880) (#892)
 - Python/Node.js: `parse_parallel`/`parseParallel` use less peak memory and load many small documents faster (#876) (#854) (#892)

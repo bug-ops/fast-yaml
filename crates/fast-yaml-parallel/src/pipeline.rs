@@ -5,9 +5,11 @@
 //! only waits; recorders never do, so no wait can block forever.
 
 use std::collections::VecDeque;
+use std::num::NonZeroUsize;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
-use fast_yaml_core::events::{EventTape, TapeReader};
+use fast_yaml_core::LineCount;
+use fast_yaml_core::events::{EventTape, TapeReader, TapeRecorder};
 use fast_yaml_core::limits::StreamBudget;
 use rayon::ThreadPool;
 
@@ -24,6 +26,9 @@ const BATCH_BYTES: usize = 4 * 1024;
 
 /// Input bytes recorded and not yet replayed; a larger batch is only recorded alone.
 const WINDOW_BYTES: usize = 256 * 1024;
+
+/// Tape bytes of one slice of a chunk above the window, recorded on the calling thread.
+const SLICE_BYTES: NonZeroUsize = NonZeroUsize::new(4 * 1024 * 1024).unwrap();
 
 /// Bounds of the number of batches recorded and not yet replayed.
 const MIN_WINDOW: usize = 8;
@@ -83,7 +88,8 @@ pub enum ParallelLoad<T> {
     /// What the replay built.
     Loaded(T),
     /// A chunk failed to parse, so what the replay had built was dropped: replay these tapes of
-    /// the whole stream, which raise the error of a sequential load.
+    /// the whole stream, which raise the error of a sequential load. The replay that was dropped
+    /// may have seen the events end inside a document.
     Failed(Vec<EventTape>),
 }
 
@@ -97,7 +103,8 @@ pub enum ParallelLoad<T> {
 ///
 /// It is not called when the result is [`ParallelLoad::Direct`] or an error. When the result is
 /// [`ParallelLoad::Failed`] it has already run, on the events before the failure: its return value
-/// is dropped, but its side effects stay.
+/// is dropped, but its side effects stay. Those events may end inside a document, when a later
+/// part of it fails to parse.
 ///
 /// # Errors
 ///
@@ -145,7 +152,7 @@ pub fn load_parallel<T>(
     let record = |batch: &[Chunk<'_>]| record_batch(batch, &budget);
     // A pool worker that waits for tasks of its own pool can deadlock it.
     let (loaded, failed) = if sequential || rayon::current_thread_index().is_some() {
-        replay_inline(&chunks, &record, blocking, replay)
+        replay_inline(&chunks, &record, &budget, blocking, replay)
     } else {
         let pool = pool::for_config(config).map_err(Error::ThreadPool)?;
         let window = window(config.workers().threads());
@@ -198,22 +205,38 @@ fn until_failure<T>(
     (loaded, failed)
 }
 
-/// Records each batch on the calling thread right before its replay.
+/// Records each batch on the calling thread right before its replay, and a chunk above the byte
+/// window slice by slice, so its events are not all held at once.
 ///
 /// A batch fills the whole byte window: a host that gives up a lock in [`Blocking::run`] waits to
 /// take it back after every call, which small batches would pay hundreds of times.
 fn replay_inline<T, R: Fn(&[Chunk<'_>]) -> EventTape + Sync>(
     mut chunks: &[Chunk<'_>],
     record: &R,
+    budget: &StreamBudget,
     blocking: &impl Blocking,
     replay: impl FnOnce(TapeReader<&mut dyn Iterator<Item = EventTape>>) -> T,
 ) -> (T, bool) {
+    let mut sliced: Option<TapeRecorder<'_>> = None;
     let mut tapes = std::iter::from_fn(move || {
-        if chunks.is_empty() {
-            return None;
+        loop {
+            if let Some(recorder) = &mut sliced {
+                if let Some(tape) = blocking.run(|| recorder.next_slice(SLICE_BYTES)) {
+                    return Some(tape);
+                }
+                sliced = None;
+            }
+            if chunks.is_empty() {
+                return None;
+            }
+            match take_batch(&mut chunks, WINDOW_BYTES) {
+                ([chunk], bytes) if bytes > WINDOW_BYTES => {
+                    let lines = LineCount::new(chunk.origin.line);
+                    sliced = Some(TapeRecorder::new(&chunk.input, budget, lines));
+                }
+                (batch, _) => return Some(blocking.run(|| record(batch))),
+            }
         }
-        let (batch, _) = take_batch(&mut chunks, WINDOW_BYTES);
-        Some(blocking.run(|| record(batch)))
     });
     until_failure(&mut tapes, replay)
 }
@@ -466,7 +489,8 @@ mod tests {
             farthest.fetch_max(ahead, Ordering::SeqCst);
             tape(batch)
         };
-        let ((), failed) = replay_inline(&chunks, &record, &Inline, |events| {
+        let budget = StreamBudget::new(fast_yaml_core::ParseLimits::default());
+        let ((), failed) = replay_inline(&chunks, &record, &budget, &Inline, |events| {
             for item in events {
                 let event = item.unwrap().event;
                 if matches!(event, fast_yaml_core::events::Event::DocumentStart { .. }) {
@@ -477,6 +501,49 @@ mod tests {
         assert!(!failed);
         assert_eq!(read.load(Ordering::SeqCst), chunks.len());
         assert!(farthest.load(Ordering::SeqCst) < WINDOW_BYTES / BYTES);
+    }
+
+    /// Counts the [`Blocking::run`] calls.
+    #[derive(Default)]
+    struct Counted(AtomicUsize);
+
+    impl Blocking for Counted {
+        fn run<T: Send>(&self, work: impl FnOnce() -> T + Send) -> T {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            work()
+        }
+    }
+
+    #[test]
+    fn test_a_chunk_above_the_byte_window_is_replayed_in_slices() {
+        // Above the byte window as input, and above two slices as tape.
+        const ITEMS: usize = 128 * 1024;
+        let large = format!("---\n{}", "- x\n".repeat(ITEMS));
+        let chunks: Vec<_> = ["---\na\n", &large, "---\nb\n"]
+            .into_iter()
+            .map(|text| Chunk {
+                input: NormalizedInput::new(text).unwrap(),
+                origin: SourceOrigin { line: 0 },
+            })
+            .collect();
+        let budget = StreamBudget::new(fast_yaml_core::ParseLimits::default());
+        let calls = Counted::default();
+        let mut scalars = 0;
+        let ((), failed) = replay_inline(&chunks, &tape, &budget, &calls, |events| {
+            scalars = events
+                .filter(|item| {
+                    matches!(
+                        item.as_ref().unwrap().event,
+                        fast_yaml_core::events::Event::Scalar { .. }
+                    )
+                })
+                .count();
+        });
+        assert!(!failed);
+        assert_eq!(scalars, ITEMS + 2);
+        // Two batches, at least two slices and the call that finds the chunk ended.
+        let calls = calls.0.load(Ordering::SeqCst);
+        assert!(calls >= 5, "{calls}");
     }
 
     #[test]
