@@ -551,6 +551,24 @@ impl EventTape {
     }
 }
 
+/// Records one chunk of a stream slice by slice.
+pub struct TapeRecorder<'a> {
+    input: std::marker::PhantomData<&'a ()>,
+}
+
+impl<'a> TapeRecorder<'a> {
+    /// Records `input`, a chunk that starts `lines` line breaks into its stream.
+    #[must_use]
+    pub fn new(_input: &'a NormalizedInput, _budget: &StreamBudget, _lines: LineCount) -> Self {
+        todo!()
+    }
+
+    /// The next slice of the chunk, `None` after the end or an error.
+    pub fn next_slice(&mut self, _bytes: NonZeroUsize) -> Option<EventTape> {
+        todo!()
+    }
+}
+
 /// The tapes of one stream read back in order, as one event sequence without the stream markers.
 ///
 /// The tapes come from any iterator, so they can be read while later ones are still being
