@@ -44,8 +44,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CLI: `fy format` reads the `format:` section of `.fast-yaml.yaml`, so a broken discovered config fails it (#768) (#837)
 - Linter/Bindings: at most 10000 diagnostics are reported by default, and input over the lint budget is rejected (#804) (#805) (#837)
 - Linter: `SourceRule` and `DocumentRule` implement `check_into` with a `DiagnosticSink`, `MaxDiagnostics::truncate` is removed and `Suggestion` gains `applicability` (#804) (#765) (#837)
-- Python: Python 3.10 is no longer supported (#789) (#837)
-- Python: loaders return `YamlValue` instead of `Any`, and lint rule configuration is typed (#785) (#786) (#837)
+- Python: the minimum version is now 3.12; Python 3.10 and 3.11 are no longer supported (#789) (#904) (#837)
+- Python: loaders return `YamlValue` instead of `Any`, and lint rule configuration is typed; `YamlValue`, `YamlScalar` and the rule configuration value types are `type` aliases, so read `.__value__` to introspect them (`RuleName` and `SeverityName` are unaffected) (#785) (#786) (#905) (#837)
 - Python/Node.js: cyclic data is dumped with anchors and aliases instead of raising, and depth messages changed (#374) (#792) (#831) (#837)
 - Python: `safe_dump` raises `ValueError` for set members that are equal as YAML values (#822) (#837)
 - Linter: `Linter::new`, `with_all_rules` and `with_all_rules_and_config` are removed, `Linter::default()` loads the built-in rules and `Linter::empty` is added (#782) (#829)
@@ -64,6 +64,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Python: 3.15 support, with `abi3.abi3t` wheels for free-threaded builds, including the first on Windows (#904)
 - Rust core: `events::TapeRecorder` records one chunk of a stream slice by slice (#889) (#903)
 - Rust core: `EventTape::append` and `Default` for `EventTape` (#876) (#892)
 - Python: public `fast_yaml.batch` module (#841) (#859)
@@ -97,7 +98,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Linter: discovered-schema budgets use per-value costs, per-document memory accounting and about 512 B per error; some pathological documents are now refused (#839) (#859)
 - Python/Node.js: lower parallel-load footprint and load overhead (#840) (#859)
 - Node.js: tooling configs match the pinned Biome and Vite versions (#801) (#845)
-- CI: test Node.js 26 and Python 3.11 (#789) (#837)
+- CI: test Node.js 26 (#789) (#837)
+- CI: pull requests touching the release workflow or Python manifests run a publish-free release dry run (#904)
+- Node.js: type-check against ES2023 (#908)
 - Core/Bindings: both bindings share one dump walker (#792) (#837)
 - Workspace: `#[allow]` is replaced by `#[expect]` and `clippy::allow_attributes` is enforced (#783) (#829)
 - Python: `safe_dump*` / `dump*` stubs return `str` without a stream; strict mypy and extended ruff rules block CI (#788) (#829)
@@ -114,6 +117,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Release: PyPI publishing now fails on a mismatched or incomplete wheel set (#906)
+- Release: the tag must equal an X.Y.Z `project.version` of `python/pyproject.toml`; pre-release and post-release tags are rejected (#904)
 - Linter: discovered schemas with recursive `anyOf`/`oneOf` closed by `unevaluated*` are no longer refused at moderate depth (#888) (#903)
 - CLI: `fy format` suggests the option that raises a limit for batch and Markdown errors (#886) (#903)
 - Node.js: `safeDump` no longer loses the value of a lone-surrogate key or fails on a NUL key (#891) (#903)

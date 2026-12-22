@@ -19,7 +19,7 @@ Near drop-in replacement for PyYAML and js-yaml (exception: `safe_dump(width=...
 
 ```bash
 # Python
-pip install fastyaml-rs   # free-threaded CPython 3.14t wheels: Linux and macOS
+pip install fastyaml-rs   # free-threaded wheels: 3.14t (Linux, macOS), 3.15t+ (also Windows x64)
 
 # Node.js
 npm install fastyaml-rs
@@ -32,7 +32,7 @@ cargo install fast-yaml-cli
 ```
 
 > [!WARNING]
-> Requires Rust 1.99+, Python 3.11+ or Node.js 22+ (only for building from source — the prebuilt CLI binary has no runtime dependencies)
+> Requires Rust 1.99+, Python 3.12+ or Node.js 22+ (only for building from source — the prebuilt CLI binary has no runtime dependencies)
 
 > [!NOTE]
 > `scripts/install.sh` detects the host OS/arch/libc (including musl) and downloads the matching prebuilt `fy` binary with checksum verification from the [GitHub releases](https://github.com/bug-ops/fast-yaml/releases). Linux aarch64 musl (e.g. Alpine on ARM64) has no prebuilt binary yet — use `cargo install fast-yaml-cli` instead. Pin a version with `FASTYAML_VERSION=v0.8.0`, or change the install directory with `FASTYAML_INSTALL_DIR`.
@@ -495,7 +495,7 @@ fast-yaml/
 | Node.js Bindings | [NAPI-RS](https://napi.rs/) |
 | Parallelism | [Rayon](https://github.com/rayon-rs/rayon) |
 
-**Rust 2024 Edition** • **Python 3.11+** (including free-threaded 3.14t) • **Node.js 22+**
+**Rust 2024 Edition** • **Python 3.12+** (including free-threaded 3.14t and 3.15t) • **Node.js 22+**
 
 </details>
 

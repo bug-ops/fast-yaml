@@ -5,7 +5,7 @@ This directory contains scripts for comparing fast-yaml performance with other Y
 ## Prerequisites
 
 - **hyperfine**: Install with `brew install hyperfine`
-- **Python 3.10+**: For Python API benchmarks
+- **Python 3.12+**: For Python API benchmarks
 - **yamlfmt** (optional): For CLI benchmarks - `brew install yamlfmt`
 
 ## Available Benchmarks

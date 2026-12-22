@@ -3,7 +3,7 @@ name = "fastyaml-rs"
 version = "0.8.0"
 description = "A fast YAML parser and linter for Python, powered by Rust"
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 license = { text = "MIT OR Apache-2.0" }
 authors = [{ name = "fast-yaml contributors" }]
 keywords = ["yaml", "parser", "linter", "rust", "performance"]
@@ -13,10 +13,10 @@ classifiers = [
     "License :: OSI Approved :: MIT License",
     "License :: OSI Approved :: Apache Software License",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
     "Programming Language :: Rust",
     "Topic :: Software Development :: Libraries :: Python Modules",
     "Topic :: Text Processing :: Markup",
@@ -45,7 +45,7 @@ python_classes = "Test*"
 python_functions = "test_*"
 
 [tool.mypy]
-python_version = "3.11"
+python_version = "3.12"
 strict = true
 files = ["fast_yaml", "scripts"]
 # tests/ is checked by a second mypy run in the lint:python task, which relaxes the annotation rules
@@ -62,7 +62,7 @@ dev = [
 
 [tool.ruff]
 line-length = 100
-target-version = "py311"
+target-version = "py312"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "N", "W", "UP", "ANN", "B", "BLE", "S", "TC", "PGH", "RUF", "FBT"]

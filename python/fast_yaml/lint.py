@@ -14,14 +14,11 @@ Example:
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+import os  # noqa: TC003  # resolved at runtime by typing.get_type_hints
+from typing import Literal
 
 from ._core import lint as _lint_module
 from ._types import RuleName, RulesConfig, SeverityName
-
-if TYPE_CHECKING:
-    import os
-    from typing import Literal
 
 # Re-export from the submodule
 ContextLine = _lint_module.ContextLine

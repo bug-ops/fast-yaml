@@ -8,17 +8,16 @@ fails when they drift from it. Public names are re-exported by ``fast_yaml`` and
 
 from __future__ import annotations
 
-from typing import Literal, TypeAlias, TypedDict
+from typing import Literal, TypedDict
 
-YamlScalar: TypeAlias = "bool | int | float | str | None"
+type YamlScalar = bool | int | float | str | None
 """A YAML scalar as the loaders return it."""
 
-YamlValue: TypeAlias = (
-    "YamlScalar | list[YamlValue] | dict[YamlScalar, YamlValue] | set[YamlScalar]"
-)
+type YamlValue = YamlScalar | list[YamlValue] | dict[YamlScalar, YamlValue] | set[YamlScalar]
 """Everything a loader can return; ``set`` is the result of ``!!set``."""
 
-RuleName: TypeAlias = Literal[
+# Plain assignments, not `type` statements, so `get_args` keeps returning the names.
+RuleName = Literal[
     "duplicate-key",
     "line-length",
     "trailing-whitespace",
@@ -51,13 +50,13 @@ RuleName: TypeAlias = Literal[
 ]
 """A built-in rule code, or the name yamllint uses for the same rule."""
 
-SeverityName: TypeAlias = Literal["error", "warning", "info", "hint"]
+SeverityName = Literal["error", "warning", "info", "hint"]
 """Severity as written in rule configuration."""
 
-_Toggle: TypeAlias = Literal["enable", "disable"]
-_Patterns: TypeAlias = "str | list[str] | tuple[str, ...]"
-_StringList: TypeAlias = "list[str] | tuple[str, ...]"
-_Marker: TypeAlias = "bool | Literal['required', 'forbidden', 'allowed']"
+type _Toggle = Literal["enable", "disable"]
+type _Patterns = str | list[str] | tuple[str, ...]
+type _StringList = list[str] | tuple[str, ...]
+type _Marker = bool | Literal["required", "forbidden", "allowed"]
 
 _Common = TypedDict(
     "_Common",
@@ -258,11 +257,11 @@ class _InvalidAnchorEntry(_Common, _InvalidAnchorOptions, total=False):
     pass
 
 
-_Plain: TypeAlias = "SeverityName | _Toggle | _Common | None"
-_Flow: TypeAlias = "SeverityName | _Toggle | _FlowEntry | None"
-_Marked: TypeAlias = "SeverityName | _Toggle | _MarkerEntry | None"
-_DuplicateKey: TypeAlias = "SeverityName | _Toggle | _DuplicateKeyEntry | None"
-_InvalidAnchor: TypeAlias = "SeverityName | _Toggle | _InvalidAnchorEntry | None"
+type _Plain = SeverityName | _Toggle | _Common | None
+type _Flow = SeverityName | _Toggle | _FlowEntry | None
+type _Marked = SeverityName | _Toggle | _MarkerEntry | None
+type _DuplicateKey = SeverityName | _Toggle | _DuplicateKeyEntry | None
+type _InvalidAnchor = SeverityName | _Toggle | _InvalidAnchorEntry | None
 
 RulesConfig = TypedDict(
     "RulesConfig",

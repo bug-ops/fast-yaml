@@ -545,7 +545,7 @@ jobs:
 
   # Python bindings tests (optimized matrix)
   test-python:
-    name: Test Python (${{ matrix.os }}, ${{ matrix.python-version }})
+    name: Test Python (${{ matrix.os }}, ${{ matrix.python-version }}${{ matrix.free-threaded && 't' || '' }})
     needs: [changes, python-quality, lint]
     # !cancelled() lets skipped (path-filtered) gates through; any failed gate blocks
     if: ${{ !cancelled() && !contains(needs.*.result, 'failure') && (needs.changes.outputs.python == 'true' || needs.changes.outputs.rust == 'true' || needs.changes.outputs.ci == 'true') }}
@@ -558,24 +558,29 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # abi3 wheel is identical across versions: test the floor and the newest release
+          # A stable ABI wheel is identical across versions: test its floor and the newest release
           - os: ubuntu-latest
-            python-version: '3.11'
-            mise-env: py311
-          # Free-threaded build: no stable ABI, so it needs a wheel of its own
+            python-version: '3.12'
+            mise-env: py312
+          - os: ubuntu-latest
+            python-version: '3.15'
+            mise-env: py315
+          - os: macos-latest
+            python-version: '3.15'
+            mise-env: py315
+          - os: windows-latest
+            python-version: '3.15'
+            mise-env: py315
+          # Free-threaded 3.15 loads the abi3t stable ABI
+          - os: ubuntu-latest
+            python-version: '3.15'
+            mise-env: py315t
+            free-threaded: true
+          # Free-threaded 3.14 has no stable ABI, so it needs a wheel of its own
           - os: ubuntu-latest
             python-version: '3.14'
             mise-env: py314t
             free-threaded: true
-          - os: ubuntu-latest
-            python-version: '3.14'
-            mise-env: py314
-          - os: macos-latest
-            python-version: '3.14'
-            mise-env: py314
-          - os: windows-latest
-            python-version: '3.14'
-            mise-env: py314
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -601,8 +606,10 @@ jobs:
         if: ${{ matrix.free-threaded }}
         shell: bash
         run: |
-          uv python install 3.14t
-          echo "UV_PYTHON=3.14t" >> "$GITHUB_ENV"
+          uv python install "$FREE_THREADED_PYTHON"
+          echo "UV_PYTHON=$FREE_THREADED_PYTHON" >> "$GITHUB_ENV"
+        env:
+          FREE_THREADED_PYTHON: ${{ matrix.python-version }}t
 
       # Checks the interpreter uv resolves for the project, so an ignored MISE_ENV or a uv-downloaded Python cannot pass
       - name: Assert Python version

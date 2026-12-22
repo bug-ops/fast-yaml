@@ -54,7 +54,7 @@ related:
 | Code Coverage | `coverage:rust` | `aqua:taiki-e/cargo-llvm-cov`, `github:nextest-rs/nextest[version_prefix=cargo-nextest-]` |
 | Python Quality Checks | `lint:python`, `fmt:check:python`, `audit:python` | `python uv` |
 | NodeJS Quality Checks | `fmt:check:nodejs`, `audit:nodejs`, `lint:nodejs` | `node pnpm` |
-| Test Python | `test:python` (`MISE_ENV` py311 / py314 / py314t) | `python uv` |
+| Test Python | `test:python` (`MISE_ENV` py312 / py315 / py315t / py314t) | `python uv` |
 | Test NodeJS | `test:nodejs` (`MISE_ENV=node22` / `node26` on those legs; unset otherwise); Node 24 on Linux also `check:node-package` | `node pnpm` |
 | Python / NodeJS Coverage | `coverage:python` / `coverage:nodejs` | per job |
 | NodeJS Build | `release:nodejs` | `node pnpm` |
@@ -70,7 +70,7 @@ Install ids are load-bearing: `MISE_TASK_RUN_AUTO_INSTALL=false` makes a mismatc
 | FR | Task | CI job | Verification |
 |----|------|--------|--------------|
 | FR-004, FR-022 | install step | all mise jobs | verified on Linux, macOS and Windows (run 41342007315) |
-| FR-006, FR-023 | `test:python`, `test:nodejs` | Test Python, Test NodeJS | `mise install --locked --dry-run` per env locally; legs verified in run 41342007315 (`py311`, `py314t`, `node22`, `node26` on Linux only) |
+| FR-006, FR-023 | `test:python`, `test:nodejs` | Test Python, Test NodeJS | `mise install --locked --dry-run` per env locally; `node22` verified in run 41342007315; the `py312`, `py315`, `py315t`, `py314t` and `node26` legs are not yet verified in CI |
 | FR-011 | every task | the replaced job | by comparison with the pre-#669 workflow |
 | FR-012 | `ci` | none (local only) | local `mise run ci`; not run in CI |
 | FR-014, FR-016 | `build:*` | Test Python, Test NodeJS | by inspection |
@@ -79,18 +79,26 @@ Install ids are load-bearing: `MISE_TASK_RUN_AUTO_INSTALL=false` makes a mismatc
 | FR-027 | assertion steps | Test Python, Test NodeJS | verified on Windows and macOS (run 41342007315) |
 | FR-028 | `lint:clippy`, `doc`, `lint:python`, `fmt:check:python` | Lint (rust), Python Quality Checks | by inspection |
 
+### Release workflow dry run
+
+`.github/workflows/release.yml` installs its tools with `setup-*` actions and is outside the mise job map above. A tag push releases; `pull_request` (paths `release.yml`, `python/Cargo.toml`, `python/pyproject.toml`) and `workflow_dispatch` are a publish-free dry run of the Python distributions (spec FR-052). Each publishing, `fy` binary, Node.js and GitHub release job is gated on a `v*` tag push, not only on the ref, so a dispatch on a tag publishes nothing. On a tag, `extract-version`, which every publish path needs, first fails if `python/pyproject.toml` has another version than the tag or a version that is not plain `X.Y.Z`, so pre-release and post-release tags cannot be released (spec FR-053). A newer push to a PR cancels its dry run in progress; a tag release is never cancelled (spec FR-052).
+
+The completeness check is its own job, `check-python-dist` (no checkout, `contents: read`), not a step of `publish-python`, so it also runs in the dry run, where `publish-python` is skipped (spec FR-051). The dry run is not part of `CI Success`; read it on the PR before merge. It has not run in real CI.
+
 ## 3. Files
 
 ```
 .config/mise/
   config.toml          default tools and all tasks
   mise.lock            checksums for the default tools
-  config.py311.toml    Python 3.11 leg      mise.py311.lock
-  config.py314t.toml   free-threaded leg    mise.py314t.lock
+  config.py312.toml    Python 3.12 leg      mise.py312.lock
+  config.py315.toml    Python 3.15 leg      mise.py315.lock
+  config.py315t.toml   free-threaded 3.15   mise.py315t.lock
+  config.py314t.toml   free-threaded 3.14   mise.py314t.lock
   config.node26.toml   Node.js 26 leg       mise.node26.lock
-  config.py314.toml    Python 3.14 leg      mise.py314.lock
   config.node22.toml   Node.js 22 leg       mise.node22.lock
 .github/workflows/ci.yml   jobs call mise-action + mise run
+.github/workflows/release.yml   tag release and publish-free dry run
 ```
 
 ## 4. Security
@@ -101,7 +109,7 @@ Install ids are load-bearing: `MISE_TASK_RUN_AUTO_INSTALL=false` makes a mismatc
 
 ## 5. Testing strategy and first-run checklist
 
-- Local: `mise install --locked` (default and each `MISE_ENV`), `MISE_ENV=py311 mise run test:python`, `mise run ci`; actionlint and zizmor on `ci.yml`.
+- Local: `mise install --locked` (default and each `MISE_ENV`), `MISE_ENV=py312 mise run test:python`, `mise run ci`; actionlint and zizmor on `ci.yml`.
 - CI: the Assert steps guard the selected interpreter.
 - First full CI run (done, run 41342007315; Windows, macOS and `MISE_SAFE` verified): check the Windows legs (Test Rust, Test Python, Test NodeJS, NodeJS Build), the macOS legs, `install_args` with the nextest id, and `MISE_SAFE` on installs; record the result in issue #668. Fork PRs are checked on the first fork PR.
 
