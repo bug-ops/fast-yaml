@@ -162,10 +162,11 @@ impl<'a> JsHost<'a> {
         budget.charge_nodes((len as usize).saturating_mul(2))?;
         let mut children = Vec::with_capacity(len as usize * 2);
         for i in 0..len {
-            let name: Unknown = names.get_element(i).map_err(Failure::Host)?;
-            let name: String = FromNapiValue::from_unknown(name).map_err(Failure::Host)?;
+            let key: Unknown = names.get_element(i).map_err(Failure::Host)?;
+            let name: String = FromNapiValue::from_unknown(key).map_err(Failure::Host)?;
             budget.charge(name.len())?;
-            let value: Unknown = object.get_named_property(&name).map_err(Failure::Host)?;
+            // By `key`, not `name`: UTF-8 replaces a lone surrogate, and a C string ends at NUL.
+            let value: Unknown = object.get_property(key).map_err(Failure::Host)?;
             children.push(JsItem::Key(name));
             children.push(JsItem::Value(value));
         }

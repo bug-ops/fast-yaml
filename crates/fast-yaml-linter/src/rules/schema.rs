@@ -46,6 +46,12 @@ const MAX_FILE_SCAN_BYTES: usize = 512 << 20;
 const MAX_REPORTED_APPLICATIONS: usize = 2_000_000;
 /// jsonschema keeps a copy of the instance, path and pattern per failed combinator branch.
 const MAX_LISTED_BYTES: usize = 1 << 30;
+/// Schemas on the stack of the active marking visits of `unevaluated*`, scanned at each visit,
+/// that cost one more application.
+const STACK_PER_APPLICATION: usize = 64;
+/// Bytes of a member name, hashed at each marking visit of its mapping, that cost one more
+/// scanned byte.
+const NAME_BYTES_PER_UNIT: usize = 32;
 /// Memory of one copied value beyond its text.
 const NODE_BYTES: usize = 64;
 /// Memory of one kept error beyond what it copies. Measured on jsonschema 0.65 (the
@@ -128,9 +134,10 @@ pub enum SchemaError {
 /// as listing the errors reads it again). `format: regex` is also charged for every pair of a
 /// group name and a group, and a name or number of the schema longer than 64 bytes costs further
 /// applications. The values that `unevaluatedProperties` and `unevaluatedItems` validate again
-/// are counted again in both budgets. A schema whose patterns would need more than 512 MiB to
-/// compile and match, or a pattern that no bounded state machine can search, is refused at load,
-/// the files it references included.
+/// are counted again in both budgets, and the walks that mark what they cover are charged by the
+/// schemas they visit and by every member name or item they read there. A schema whose patterns
+/// would need more than 512 MiB to compile and match, or a pattern that no bounded state machine
+/// can search, is refused at load, the files it references included.
 ///
 /// # Examples
 ///
@@ -606,8 +613,9 @@ fn over_budget(
 }
 
 /// What validating a file can cost. Applications and scanned bytes, which are time, sum over the
-/// file and count every rescan; listed errors hold what the schemas apply once, and are dropped
-/// once a document is reported, so their bytes are the largest of any one document.
+/// file and count every rescan and marking visit; listed errors hold what the schemas apply once,
+/// and are dropped once a document is reported, so their bytes are the largest of any one
+/// document.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Usage {
     file_applications: usize,
@@ -627,8 +635,11 @@ struct Pending<'v, 'm> {
     walks: usize,
     /// The state of the key the value is under, if keys are validated, and its walks.
     key_state: Option<(&'m cost::State, usize)>,
-    /// Units read of the key the value is under, by `patternProperties` and `propertyNames`.
+    /// Units read of the key the value is under, by `patternProperties`, `propertyNames` and the
+    /// marking visits of its mapping; of an item, by those of its array.
     key_scans: usize,
+    /// Schemas on the stack of the marking visits of the enclosing values.
+    stack: usize,
     /// Summed cost of the ancestors.
     above: usize,
     /// Length of its path, and of the key it is under as an error copies it.
@@ -729,6 +740,12 @@ fn queue_children<'v, 'm>(
     let keys = state
         .keys()
         .map(|keys| (model.state(keys.state), keys.walks(walks)));
+    let visits = state.visits(kind_of(parent.value), walks);
+    let stack = if visits == 0 {
+        parent.stack
+    } else {
+        parent.stack.saturating_add(state.depth())
+    };
     // `/` and, at worst, every byte of the key escaped
     let member = |value, name: &Value| {
         let name = name.key_text();
@@ -743,7 +760,9 @@ fn queue_children<'v, 'm>(
             key_scans: name
                 .len()
                 .saturating_mul(state.key_patterns(walks))
-                .saturating_add(names),
+                .saturating_add(names)
+                .saturating_add(visits.saturating_mul(1 + name.len() / NAME_BYTES_PER_UNIT)),
+            stack,
             above: through,
             path: path + 2 * name.len() + 1,
             key: json_len(name),
@@ -758,7 +777,8 @@ fn queue_children<'v, 'm>(
                     state: model.state(next.state),
                     walks: next.walks(walks),
                     key_state: None,
-                    key_scans: 0,
+                    key_scans: visits,
+                    stack,
                     above: through,
                     path: path + 21,
                     key: 0,
@@ -790,13 +810,18 @@ fn usage(model: &cost::CostModel, documents: &[Value]) -> Usage {
             walks: 0,
             key_state: None,
             key_scans: 0,
+            stack: 0,
             above: 0,
             path: 0,
             key: 0,
         });
         while let Some(next) = pending.pop() {
+            let kind = kind_of(next.value);
+            let stack = next.stack.saturating_add(next.state.depth());
+            let visits = next.state.visits(kind, next.walks);
             applications = applications
-                .saturating_add(next.state.applications(kind_of(next.value), next.walks));
+                .saturating_add(next.state.applications(kind, next.walks))
+                .saturating_add(visits.saturating_mul(1 + stack / STACK_PER_APPLICATION));
             listed = listed.saturating_add(next.state.cost());
             if let Some((names, walks)) = next.key_state {
                 applications =
@@ -1027,6 +1052,7 @@ mod budget_tests;
 #[cfg(test)]
 mod tests {
     use std::fmt::Write as _;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use tempfile::TempDir;
 
@@ -2151,5 +2177,372 @@ mod tests {
         );
         let valid = Value::Sequence(vec![Value::Int(1); 200]);
         assert_eq!(refusal_of(&schema, &valid), None);
+    }
+
+    /// A xorshift generator, so that the cases are the same on every run.
+    struct Rng(u64);
+
+    impl Rng {
+        fn new(seed: u64) -> Self {
+            Self(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1)
+        }
+
+        fn below(&mut self, bound: u64) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 >> 11) % bound
+        }
+
+        fn one_in(&mut self, odds: u64) -> bool {
+            self.below(odds) == 0
+        }
+    }
+
+    /// A schema of the applicators the cost model follows, every object counted. A `$ref` only
+    /// targets `$defs` from `from` on, so that no cycle applies in place; `properties` lift the
+    /// limit, which makes the recursions.
+    fn random_schema(rng: &mut Rng, depth: u64, defs: u64, from: u64) -> Json {
+        let mut schema = serde_json::json!({"x-count": true});
+        if rng.one_in(3) {
+            schema["type"] = "object".into();
+        }
+        if rng.one_in(5) {
+            schema["required"] = serde_json::json!(["a"]);
+        }
+        if from < defs && rng.one_in(3) {
+            schema["$ref"] = format!("#/$defs/d{}", from + rng.below(defs - from)).into();
+        }
+        for keyword in ["unevaluatedProperties", "unevaluatedItems"] {
+            if rng.one_in(3) {
+                schema[keyword] = if rng.one_in(3) {
+                    false.into()
+                } else {
+                    serde_json::json!({"x-count": true})
+                };
+            }
+        }
+        let Some(depth) = depth.checked_sub(1) else {
+            return schema;
+        };
+        let sub = |rng: &mut Rng| random_schema(rng, depth, defs, from);
+        for keyword in ["allOf", "anyOf", "oneOf"] {
+            if rng.one_in(4) {
+                let listed = 1 + rng.below(2);
+                schema[keyword] = (0..listed).map(|_| sub(rng)).collect();
+            }
+        }
+        for keyword in ["not", "if"] {
+            if rng.one_in(5) {
+                schema[keyword] = sub(rng);
+            }
+        }
+        if schema.get("if").is_some() {
+            for keyword in ["then", "else"] {
+                if rng.one_in(2) {
+                    schema[keyword] = sub(rng);
+                }
+            }
+        }
+        if rng.one_in(5) {
+            schema["dependentSchemas"]["a"] = sub(rng);
+        }
+        for keyword in ["contains", "items", "additionalProperties"] {
+            if rng.one_in(5) {
+                schema[keyword] = sub(rng);
+            }
+        }
+        if rng.one_in(5) {
+            schema["prefixItems"] = Json::Array(vec![sub(rng)]);
+        }
+        if rng.one_in(5) {
+            schema["patternProperties"]["^a"] = sub(rng);
+        }
+        for name in ["a", "b", "c"] {
+            if rng.one_in(4) {
+                // A rare one, as more than a few make the schema branch too much to be accepted
+                let from = if rng.one_in(8) { 0 } else { from };
+                schema["properties"][name] = random_schema(rng, depth, defs, from);
+            }
+        }
+        schema
+    }
+
+    fn random_instance(rng: &mut Rng, depth: u64) -> Json {
+        if depth == 0 || rng.one_in(5) {
+            return 1.into();
+        }
+        if rng.one_in(3) {
+            let items = rng.below(4);
+            return (0..items)
+                .map(|_| random_instance(rng, depth - 1))
+                .collect();
+        }
+        let mut members = serde_json::Map::new();
+        for name in ["a", "b", "c"] {
+            if !rng.one_in(3) {
+                members.insert(name.into(), random_instance(rng, depth - 1));
+            }
+        }
+        Json::Object(members)
+    }
+
+    /// Counts the applications of the schema objects that hold it.
+    struct Count(Arc<AtomicUsize>);
+
+    impl<'i> jsonschema::Keyword<'i> for Count {
+        fn validate(&self, instance: &'i Json) -> Result<(), ValidationError<'i>> {
+            self.is_valid(instance);
+            Ok(())
+        }
+
+        fn is_valid(&self, _: &'i Json) -> bool {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            true
+        }
+    }
+
+    fn counting_validator(schema: &Json) -> (Validator, Arc<AtomicUsize>) {
+        let applications = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&applications);
+        let validator = jsonschema::options()
+            .with_keyword("x-count", move |_, _, _| {
+                Ok(Box::new(Count(Arc::clone(&counter))))
+            })
+            .build(schema)
+            .unwrap();
+        (validator, applications)
+    }
+
+    /// The model bounds a validity check and the listing of the errors of a valid document: the
+    /// applications jsonschema makes never exceed what is charged for them, visits left out.
+    /// Marking visits cannot be counted from outside, so only the pinned schemas below guard them.
+    ///
+    /// Measured on jsonschema 0.66.1: measure again when it is bumped.
+    #[test]
+    fn counted_applications_stay_within_the_charge() {
+        let (mut checked, mut valid, mut marked) = (0, 0, 0);
+        for seed in 0..3000 {
+            let mut rng = Rng::new(seed);
+            let defs = rng.below(4);
+            let mut schema = random_schema(&mut rng, 2, defs, 0);
+            for def in 0..defs {
+                schema["$defs"][format!("d{def}")] = random_schema(&mut rng, 1, defs, def + 1);
+            }
+            schema["$schema"] = "https://json-schema.org/draft/2020-12/schema".into();
+            let sandbox = Sandbox {
+                root: PathBuf::new(),
+                patterns: None,
+            };
+            let Ok(model) = cost::check(&schema, "file:///s.json", sandbox) else {
+                continue;
+            };
+            let (validator, applications) = counting_validator(&schema);
+            let root = model.state(model.root());
+            let marks = [cost::Kind::Mapping, cost::Kind::Sequence]
+                .into_iter()
+                .any(|kind| root.visits(kind, 0) > 0);
+            let model = model.without_visits();
+            for _ in 0..4 {
+                let instance = random_instance(&mut rng, 4);
+                let document = value_of(instance.clone());
+                let charged = usage(&model, std::slice::from_ref(&document)).file_applications;
+                if charged > 100_000 {
+                    continue;
+                }
+                let assert_within = |check: &str| {
+                    let made = applications.swap(0, Ordering::Relaxed);
+                    assert!(
+                        made <= charged,
+                        "seed {seed}, {check}: {made} applications, {charged} charged\n\
+                         {schema}\n{instance}"
+                    );
+                };
+                let is_valid = validator.is_valid(&instance);
+                assert_within("is_valid");
+                if is_valid {
+                    assert_eq!(validator.iter_errors(&instance).count(), 0);
+                    assert_within("iter_errors");
+                    valid += 1;
+                }
+                checked += 1;
+                marked += usize::from(marks);
+            }
+        }
+        assert!(
+            checked > 5000 && valid > 1000 && marked > 1000,
+            "too few cases: {checked} checked, {valid} valid, {marked} with marking walks"
+        );
+    }
+
+    /// An `anyOf` beside an `if` leaves jsonschema on the contributions path, which checks the
+    /// condition once for each `dependentSchemas` part.
+    ///
+    /// Measured on jsonschema 0.66.1: measure again when it is bumped.
+    #[test]
+    fn a_condition_checked_once_per_part_is_charged() {
+        let counted = serde_json::json!({"x-count": true});
+        // Each part evaluates a name of its own, so that none is folded into the others
+        let parts: serde_json::Map<String, Json> = (0..60)
+            .map(|i| {
+                let mut part = counted.clone();
+                part["properties"][format!("p{i}")] = counted.clone();
+                (format!("d{i}"), part)
+            })
+            .collect();
+        let schema = serde_json::json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "x-count": true,
+            "if": {"x-count": true, "allOf": vec![counted; 100]},
+            "then": {"x-count": true, "dependentSchemas": parts},
+            "anyOf": [true],
+            "unevaluatedProperties": false
+        });
+        let (validator, applications) = counting_validator(&schema);
+        // Not valid: nothing covers the member, which jsonschema must have to look for one
+        assert!(!validator.is_valid(&serde_json::json!({"a": 1})));
+        let made = applications.load(Ordering::Relaxed);
+        let charged = usage(&cost_model(&schema), &[yaml("{a: 1}")]).file_applications;
+        assert!(made > 6000, "the condition is no longer repeated: {made}");
+        assert!(charged >= made, "{charged} charged, {made} made");
+    }
+
+    /// A marking walk follows `$ref`, `then`, `else` and `dependentSchemas` without validating
+    /// them again, but listing the errors checks each once more below the keyword.
+    ///
+    /// Measured on jsonschema 0.66.1: measure again when it is bumped.
+    #[test]
+    fn a_followed_part_is_charged_its_check_below_a_marking_keyword() {
+        let counted = serde_json::json!({"x-count": true});
+        let part = serde_json::json!({"x-count": true, "allOf": vec![counted; 100]});
+        for (applicator, instance) in [
+            (
+                serde_json::json!({"$ref": "#/$defs/part"}),
+                serde_json::json!({}),
+            ),
+            (
+                serde_json::json!({"if": true, "then": part}),
+                serde_json::json!({}),
+            ),
+            (
+                serde_json::json!({"if": false, "else": part}),
+                serde_json::json!({}),
+            ),
+            (
+                serde_json::json!({"dependentSchemas": {"a": part}}),
+                serde_json::json!({"a": 1}),
+            ),
+        ] {
+            let mut schema = applicator.clone();
+            schema["x-count"] = true.into();
+            schema["unevaluatedProperties"] = false.into();
+            schema["allOf"] = serde_json::json!([{"unevaluatedProperties": true}]);
+            schema["$defs"] = serde_json::json!({"part": part});
+            let (validator, applications) = counting_validator(&schema);
+            assert_eq!(validator.iter_errors(&instance).count(), 0);
+            let made = applications.load(Ordering::Relaxed);
+            let model = cost_model(&schema).without_visits();
+            let charged = usage(&model, &[value_of(instance)]).file_applications;
+            assert!(
+                made <= charged,
+                "{applicator}: {made} made, {charged} charged"
+            );
+        }
+    }
+
+    #[test]
+    fn a_marking_visit_costs_an_application_on_a_shallow_stack() {
+        let schema = serde_json::json!({"unevaluatedProperties": {}, "anyOf": [{}]});
+        let applications = |model| usage(&model, &[yaml("{}")]).file_applications;
+        // The schema and its branch each visit the mapping
+        assert_eq!(
+            applications(cost_model(&schema)),
+            applications(cost_model(&schema).without_visits()) + 2
+        );
+    }
+
+    /// jsonschema scans its stack of active visits at each visit, those of the enclosing values
+    /// included.
+    #[test]
+    fn a_nested_marking_walk_is_charged_the_stack_of_the_enclosing_one() {
+        let mut definitions: serde_json::Map<String, Json> = (0..40)
+            .map(|i| {
+                let next = format!("#/$defs/p{}", i + 1);
+                (format!("p{i}"), serde_json::json!({"$ref": next}))
+            })
+            .collect();
+        definitions.insert("p40".into(), serde_json::json!({}));
+        let inner = serde_json::json!({
+            "unevaluatedProperties": {}, "anyOf": [{}], "$ref": "#/$defs/p0"
+        });
+        let mapping = serde_json::json!({
+            "unevaluatedProperties": {}, "anyOf": [{}], "$ref": "#/$defs/p0",
+            "properties": {"a": inner}, "$defs": definitions
+        });
+        let sequence = serde_json::json!({
+            "unevaluatedItems": {}, "$ref": "#/$defs/p0", "items": inner, "$defs": definitions
+        });
+        for (schema, empty, nested) in [(mapping, "{}", "{a: {}}"), (sequence, "[]", "[{}]")] {
+            let model = cost_model(&schema);
+            let root = model.state(model.root());
+            let held = match empty {
+                "{}" => root.member("a"),
+                _ => root.item(0),
+            };
+            let inside = model.state(held.state);
+            let visits = inside.visits(cost::Kind::Mapping, held.walks(0));
+            // Only together do the two stacks reach the next step of the charge
+            assert!(root.depth() < STACK_PER_APPLICATION && inside.depth() < STACK_PER_APPLICATION);
+            assert!(root.depth() + inside.depth() >= STACK_PER_APPLICATION);
+            assert!(visits > 0);
+
+            let extra = |document: &str| {
+                let charge = |model| usage(&model, &[yaml(document)]).file_applications;
+                charge(cost_model(&schema)) - charge(cost_model(&schema).without_visits())
+            };
+            assert_eq!(extra(nested), extra(empty) + 2 * visits, "{nested}");
+        }
+    }
+
+    /// Items under `outer` closing `allOf` levels around `closed` closed `$ref` levels and
+    /// `plain` plain ones.
+    fn marking_chain(outer: usize, closed: usize, plain: usize) -> Json {
+        let mut definitions = serde_json::Map::new();
+        for i in 0..plain {
+            let next = format!("#/$defs/m{}", i + 1);
+            definitions.insert(format!("m{i}"), serde_json::json!({"$ref": next}));
+        }
+        definitions.insert(format!("m{plain}"), serde_json::json!({}));
+        for i in 0..closed {
+            let next = if i + 1 == closed {
+                "#/$defs/m0".to_owned()
+            } else {
+                format!("#/$defs/d{}", i + 1)
+            };
+            let level = serde_json::json!({"unevaluatedProperties": {}, "$ref": next});
+            definitions.insert(format!("d{i}"), level);
+        }
+        let items = nest(serde_json::json!({"$ref": "#/$defs/d0"}), outer);
+        serde_json::json!({"items": items, "$defs": definitions})
+    }
+
+    /// One empty object makes jsonschema 0.66.1 apply 31 468 subschemas and visit 876 649 to mark
+    /// what they cover (measured with an instrumented build: measure again when it is bumped).
+    #[test]
+    fn the_marking_visits_of_followed_refs_are_charged() {
+        let model = cost_model(&marking_chain(4, 40, 400));
+        let charged = usage(&model, &[yaml("[{}]")]).file_applications;
+        assert!(charged >= 908_000, "{charged}");
+    }
+
+    /// Each visit of a marking walk hashes the names of the mapping.
+    #[test]
+    fn a_long_member_name_is_charged_at_each_marking_visit() {
+        let model = cost_model(&serde_json::json!({"unevaluatedProperties": {}, "anyOf": [{}]}));
+        let entry = (Value::String("k".repeat(1 << 20)), Value::Int(1));
+        let document = Value::Mapping(std::iter::once(entry).collect());
+        // The schema and its branch each visit the mapping
+        let scanned = usage(&model, &[document]).scanned_bytes;
+        assert_eq!(scanned, 2 * (1 + (1 << 20) / NAME_BYTES_PER_UNIT));
     }
 }

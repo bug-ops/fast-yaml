@@ -12,7 +12,7 @@ use fast_yaml_core::host_load::{HostBuilder, Merge, Pair, load_documents};
 use fast_yaml_core::merge::{MergeError, MergeSource, MergeTarget, merge_into};
 use fast_yaml_core::{
     DocumentIndex, KeyDomain, KeyError, KeyGuard, NormalizedInput, ParseError, ParseLimits,
-    SourcePosition, Value, resolve_scalar,
+    ResolvedScalar, SourcePosition, Value, resolve_scalar,
 };
 use napi::{Env, bindgen_prelude::*};
 
@@ -115,18 +115,23 @@ enum Handle {
     Null,
     Bool(bool),
     Int(i64),
-    /// A scalar that owns memory, shared with its aliases.
+    /// A string, shared with its aliases.
+    Str(Rc<str>),
+    /// A float or a big integer, shared with its aliases.
     Shared(Rc<Value>),
     Container(Container),
 }
 
 impl Handle {
-    fn scalar(value: Value) -> Self {
-        match value {
-            Value::Null => Self::Null,
-            Value::Bool(b) => Self::Bool(b),
-            Value::Int(i) => Self::Int(i),
-            other => Self::Shared(Rc::new(other)),
+    fn scalar(resolved: ResolvedScalar<'_>) -> Self {
+        match resolved {
+            ResolvedScalar::Null => Self::Null,
+            ResolvedScalar::Bool(b) => Self::Bool(b),
+            ResolvedScalar::Int(i) => Self::Int(i),
+            ResolvedScalar::Str(text) => Self::Str(Rc::from(text)),
+            other @ (ResolvedScalar::BigInt(_) | ResolvedScalar::Float(_)) => {
+                Self::Shared(Rc::new(Value::from(other)))
+            }
         }
     }
 
@@ -136,6 +141,7 @@ impl Handle {
             Self::Null => Cow::Owned(Value::Null),
             Self::Bool(b) => Cow::Owned(Value::Bool(*b)),
             Self::Int(i) => Cow::Owned(Value::Int(*i)),
+            Self::Str(text) => Cow::Owned(Value::String(text.to_string())),
             Self::Shared(value) => Cow::Borrowed(value),
             Self::Container(_) => return None,
         })
@@ -147,9 +153,39 @@ impl Handle {
     }
 }
 
+/// The collision check of the keys of one mapping or set.
+///
+/// String keys alone never collide, so their texts are not copied into [`Value`]s until a key of
+/// another type arrives.
+enum Collisions {
+    StringKeysOnly,
+    Mixed(KeyGuard),
+}
+
+impl Collisions {
+    /// Checks `key` against `prior`, the keys already in the container.
+    fn check<'k>(
+        &mut self,
+        key: &Handle,
+        prior: impl Iterator<Item = &'k Handle>,
+    ) -> std::result::Result<(), KeyError> {
+        let check = |guard: &mut KeyGuard| guard.check(&key_value(key), prior.map(key_value));
+        match self {
+            Self::StringKeysOnly if matches!(key, Handle::Str(_)) => Ok(()),
+            Self::StringKeysOnly => {
+                let mut guard = KeyGuard::new(KeyDomain::StringKeys);
+                let checked = check(&mut guard);
+                *self = Self::Mixed(guard);
+                checked
+            }
+            Self::Mixed(guard) => check(guard),
+        }
+    }
+}
+
 /// Keys of one open mapping or set, checked as they arrive.
 struct OpenKeys {
-    guard: KeyGuard,
+    collisions: Collisions,
     seen: Vec<Handle>,
 }
 
@@ -157,7 +193,8 @@ struct OpenKeys {
 ///
 /// Containers refer to each other by index, so cycles cost nothing to free.
 struct Sequence<'env> {
-    array: Object<'env>,
+    /// Created with its length when the sequence ends, or empty for an earlier alias to it.
+    array: Option<Array<'env>>,
     /// The leading container items. A merge fails at the first scalar, so nothing after it is
     /// needed.
     items: Vec<Container>,
@@ -213,16 +250,26 @@ impl<'env> JsBuilder<'env> {
         }
     }
 
-    fn js(&self, handle: &Handle) -> napi::Result<Unknown<'env>> {
+    /// The array of a sequence, created with `length` elements when it does not exist yet.
+    fn array(&mut self, id: SequenceId, length: u32) -> napi::Result<Array<'env>> {
+        let slot = &mut self.sequences[id.0].array;
+        Ok(match slot {
+            Some(array) => *array,
+            None => *slot.insert(self.env.create_array(length)?),
+        })
+    }
+
+    fn js(&mut self, handle: &Handle) -> napi::Result<Unknown<'env>> {
         match handle {
             Handle::Container(container) => match *container {
-                Container::Sequence(id) => self.sequences[id.0].array.into_unknown(self.env),
+                Container::Sequence(id) => self.array(id, 0)?.into_unknown(self.env),
                 Container::Mapping(id) => self.mappings[id.0].object.into_unknown(self.env),
                 Container::Set(id) => self.sets[id.0].into_unknown(self.env),
             },
             Handle::Null => scalar_to_js(self.env, &Value::Null),
             Handle::Bool(b) => scalar_to_js(self.env, &Value::Bool(*b)),
             Handle::Int(i) => scalar_to_js(self.env, &Value::Int(*i)),
+            Handle::Str(text) => text.as_ref().into_unknown(self.env),
             Handle::Shared(value) => scalar_to_js(self.env, value),
         }
     }
@@ -254,7 +301,7 @@ impl<'env> JsBuilder<'env> {
 
     fn open_keys(&mut self) -> OpenKeys {
         OpenKeys {
-            guard: KeyGuard::new(KeyDomain::StringKeys),
+            collisions: Collisions::StringKeysOnly,
             seen: self.spare_keys.pop().unwrap_or_default(),
         }
     }
@@ -300,9 +347,7 @@ impl<'env> JsBuilder<'env> {
             self.complex_key.get_or_insert(document);
             return Ok(());
         }
-        let checked = keys
-            .guard
-            .check(&key_value(key), keys.seen.iter().map(key_value));
+        let checked = keys.collisions.check(key, keys.seen.iter());
         keys.seen.push(key.clone());
         checked.map_err(|error| {
             LoadError::Parse(ParseError::Key {
@@ -314,7 +359,7 @@ impl<'env> JsBuilder<'env> {
     }
 
     fn documents(
-        &self,
+        &mut self,
         roots: &[Handle],
         wanted: Wanted,
     ) -> std::result::Result<Vec<Unknown<'env>>, LoadError> {
@@ -343,6 +388,10 @@ fn key_value(key: &Handle) -> Cow<'_, Value> {
 
 /// The property name of a key.
 fn property_name(key: &Handle) -> Cow<'_, str> {
+    // `key_value` would copy the string.
+    if let Handle::Str(text) = key {
+        return Cow::Borrowed(text);
+    }
     let text = match key_value(key) {
         Cow::Borrowed(value) => value.key_text(),
         Cow::Owned(value) => value.key_text().map(|text| Cow::Owned(text.into_owned())),
@@ -387,7 +436,7 @@ struct Entries<'n, 'env> {
     mappings: &'n [Mapping<'env>],
     pairs: Vec<(Handle, Handle)>,
     index: HashMap<String, usize>,
-    guard: KeyGuard,
+    collisions: Collisions,
 }
 
 impl Entries<'_, '_> {
@@ -397,11 +446,8 @@ impl Entries<'_, '_> {
         value: Handle,
         replace: bool,
     ) -> std::result::Result<(), MergeFailure> {
-        self.guard
-            .check(
-                &key_value(&key),
-                self.pairs.iter().map(|(seen, _)| key_value(seen)),
-            )
+        self.collisions
+            .check(&key, self.pairs.iter().map(|(seen, _)| seen))
             .map_err(MergeFailure::Clash)?;
         match self.index.entry(property_name(&key).into_owned()) {
             Entry::Occupied(at) if replace => self.pairs[*at.get()].1 = value,
@@ -485,15 +531,13 @@ impl HostBuilder for JsBuilder<'_> {
         style: ScalarStyle,
         tag: Option<&Tag<'_>>,
     ) -> std::result::Result<Handle, LoadError> {
-        Ok(Handle::scalar(Value::from(resolve_scalar(
-            value, style, tag,
-        ))))
+        Ok(Handle::scalar(resolve_scalar(value, style, tag)))
     }
 
     fn open_sequence(&mut self) -> std::result::Result<(Handle, OpenSequence), LoadError> {
         let id = SequenceId(self.sequences.len());
         self.sequences.push(Sequence {
-            array: self.env.create_array(0)?.coerce_to_object()?,
+            array: None,
             items: Vec::new(),
             has_scalar: false,
         });
@@ -550,10 +594,14 @@ impl HostBuilder for JsBuilder<'_> {
         OpenSequence(id): OpenSequence,
         children: Vec<Handle>,
     ) -> std::result::Result<(), LoadError> {
-        let values = children
-            .iter()
-            .map(|child| self.js(child))
-            .collect::<napi::Result<Vec<_>>>()?;
+        let length = u32::try_from(children.len()).map_err(|_| {
+            napi::Error::from_reason("array too large for JavaScript (max 2^32 elements)")
+        })?;
+        let mut array = self.array(id, length)?;
+        for (index, child) in (0..length).zip(&children) {
+            let value = self.js(child)?;
+            array.set_element(index, value)?;
+        }
         // A sequence inside a sequence is no merge source.
         for child in &children {
             if matches!(child, Handle::Container(Container::Sequence(_))) {
@@ -561,16 +609,8 @@ impl HostBuilder for JsBuilder<'_> {
             }
         }
         let Sequence {
-            array,
-            items,
-            has_scalar,
+            items, has_scalar, ..
         } = &mut self.sequences[id.0];
-        for (index, value) in values.into_iter().enumerate() {
-            let index = u32::try_from(index).map_err(|_| {
-                napi::Error::from_reason("array too large for JavaScript (max 2^32 elements)")
-            })?;
-            array.set_element(index, value)?;
-        }
         *items = children
             .iter()
             .map_while(|child| match child {
@@ -621,7 +661,7 @@ impl HostBuilder for JsBuilder<'_> {
             mappings: &self.mappings,
             pairs: Vec::with_capacity(explicit.len()),
             index: HashMap::with_capacity(explicit.len()),
-            guard: KeyGuard::new(KeyDomain::StringKeys),
+            collisions: Collisions::StringKeysOnly,
         };
         merge_into(&mut entries, Some(merge), explicit).map_err(|failure| match failure {
             MergeFailure::Rejected(error) => ParseError::Merge {

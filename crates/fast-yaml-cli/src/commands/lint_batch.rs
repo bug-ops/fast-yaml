@@ -38,7 +38,7 @@ use crate::commands::lint::{Verdict, report_source};
 use crate::commands::ordered::{NodeShare, run_ordered};
 use crate::config::CommonConfig;
 use crate::discovery::FileDiscovery;
-use crate::error::{Doing, ExitCode, RaiseHint, Result, WhileDoing as _};
+use crate::error::{Doing, ExitCode, RaiseHint, Result, WhileDoing as _, names_its_path};
 use crate::invocation::BatchTarget;
 use crate::io::OutputWriter;
 use crate::io::output::{OutputSink, stderr_sink};
@@ -72,11 +72,7 @@ impl FileFailure {
 impl fmt::Display for FileFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            // `Io` already names the path, the other variants do not
-            Self::Read {
-                source: source @ ParallelError::Io { .. },
-                ..
-            } => write!(f, "error: {source}")?,
+            Self::Read { source, .. } if names_its_path(source) => write!(f, "error: {source}")?,
             Self::Read { path, source } => {
                 write!(f, "error: '{}': {source}", DisplayPath::new(path))?;
             }

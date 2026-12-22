@@ -200,40 +200,6 @@ pub struct EventItem<'a> {
     pub role: Option<NodeRole>,
 }
 
-impl Event<'_> {
-    /// Detaches the event from the input text.
-    fn into_owned(self) -> Event<'static> {
-        match self {
-            Self::Scalar {
-                value,
-                style,
-                anchor,
-                tag,
-            } => Event::Scalar {
-                value: Cow::Owned(value.into_owned()),
-                style,
-                anchor,
-                tag: tag.map(Tag::into_owned),
-            },
-            Self::SequenceStart { anchor, tag } => Event::SequenceStart {
-                anchor,
-                tag: tag.map(Tag::into_owned),
-            },
-            Self::MappingStart { anchor, tag } => Event::MappingStart {
-                anchor,
-                tag: tag.map(Tag::into_owned),
-            },
-            Self::StreamStart => Event::StreamStart,
-            Self::StreamEnd => Event::StreamEnd,
-            Self::DocumentStart { explicit } => Event::DocumentStart { explicit },
-            Self::DocumentEnd => Event::DocumentEnd,
-            Self::Alias(id) => Event::Alias(id),
-            Self::SequenceEnd => Event::SequenceEnd,
-            Self::MappingEnd => Event::MappingEnd,
-        }
-    }
-}
-
 /// Parser events of one input with limits and merge key validation applied.
 ///
 /// Each item carries the event, the position of its start and, for an event that starts a node,
@@ -409,8 +375,10 @@ impl<'a> Iterator for EventStream<'a> {
     }
 }
 
-/// The recorded events of one chunk of a stream, or of a run of consecutive chunks, detached from
-/// the input so they can cross threads and be loaded on the thread that owns the host values.
+/// Recorded parser events that can cross threads.
+///
+/// A tape holds one chunk of a stream, a run of consecutive chunks or a slice of one chunk,
+/// detached from the input, so it can be loaded on the thread that owns the host values.
 ///
 /// Recording links recursive aliases (see
 /// [`EventStream::linking_recursive_aliases`]), and a failure is kept in its place, so replaying
@@ -420,36 +388,294 @@ impl<'a> Iterator for EventStream<'a> {
 pub struct EventTape {
     segments: Segments,
     error: Option<ParseError>,
-    /// Documents started on the tape.
+    start: TapeStart,
+    /// Documents started since the start of the chunk the tape begins in.
     documents: usize,
 }
 
-/// The size of one segment of a tape. A single growing buffer would, for a large stream, allocate
-/// blocks the macOS large-allocation cache keeps after they are freed.
+/// Where the first event of a tape stands.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum TapeStart {
+    #[default]
+    ChunkStart,
+    /// The tape continues the chunk of the tape before it, so its error counts documents from
+    /// where that chunk began.
+    WithinChunk,
+}
+
+/// The size of one segment of a tape, for its records and, apart, for its text. A single growing
+/// buffer would, for a large stream, allocate blocks the macOS large-allocation cache keeps after
+/// they are freed.
 const SEGMENT_BYTES: usize = 16 * 1024;
 
 /// The most events one segment holds.
-const SEGMENT_ITEMS: usize = SEGMENT_BYTES / size_of::<EventItem<'static>>();
+const SEGMENT_ITEMS: usize = SEGMENT_BYTES / size_of::<Record>();
+
+/// The records a tape first has room for: most chunks are a single short document.
+const FIRST_ITEMS: usize = 4;
+
+/// The anchor and tag of a node; boxed in a [`Record`], as most nodes have neither.
+#[derive(Debug)]
+struct Props {
+    anchor: Option<AnchorId>,
+    tag: Option<Tag<'static>>,
+}
+
+impl Props {
+    fn boxed(anchor: Option<AnchorId>, tag: Option<Tag<'_>>) -> Option<Box<Self>> {
+        (anchor.is_some() || tag.is_some()).then(|| {
+            Box::new(Self {
+                anchor,
+                tag: tag.map(Tag::into_owned),
+            })
+        })
+    }
+
+    fn unboxed(props: Option<Box<Self>>) -> (Option<AnchorId>, Option<Tag<'static>>) {
+        props.map_or((None, None), |props| {
+            let Self { anchor, tag } = *props;
+            (anchor, tag)
+        })
+    }
+
+    fn bytes(&self) -> usize {
+        let tag = self.tag.as_ref();
+        size_of::<Self>() + tag.map_or(0, |tag| tag.handle().len() + tag.suffix().len())
+    }
+}
+
+/// An [`Event`] inside a tape: the stream markers are never recorded, and the text of a scalar is
+/// in the segment.
+#[derive(Debug)]
+enum Recorded {
+    DocumentStart {
+        explicit: bool,
+    },
+    DocumentEnd,
+    Alias(AnchorId),
+    Scalar {
+        /// Bytes of the segment's text, right after those of the scalar before.
+        len: usize,
+        style: ScalarStyle,
+        props: Option<Box<Props>>,
+    },
+    SequenceStart(Option<Box<Props>>),
+    SequenceEnd,
+    MappingStart(Option<Box<Props>>),
+    MappingEnd,
+}
+
+impl Recorded {
+    /// Splits an event into its record and its text; `None` for a stream marker.
+    fn split(event: Event<'_>) -> Option<(Self, Cow<'_, str>)> {
+        let recorded = match event {
+            Event::StreamStart | Event::StreamEnd => return None,
+            Event::DocumentStart { explicit } => Self::DocumentStart { explicit },
+            Event::DocumentEnd => Self::DocumentEnd,
+            Event::Alias(id) => Self::Alias(id),
+            Event::Scalar {
+                value,
+                style,
+                anchor,
+                tag,
+            } => {
+                let recorded = Self::Scalar {
+                    len: value.len(),
+                    style,
+                    props: Props::boxed(anchor, tag),
+                };
+                return Some((recorded, value));
+            }
+            Event::SequenceStart { anchor, tag } => Self::SequenceStart(Props::boxed(anchor, tag)),
+            Event::SequenceEnd => Self::SequenceEnd,
+            Event::MappingStart { anchor, tag } => Self::MappingStart(Props::boxed(anchor, tag)),
+            Event::MappingEnd => Self::MappingEnd,
+        };
+        Some((recorded, Cow::Borrowed("")))
+    }
+
+    fn props(&self) -> Option<&Props> {
+        match self {
+            Self::Scalar { props, .. } | Self::SequenceStart(props) | Self::MappingStart(props) => {
+                props.as_deref()
+            }
+            Self::DocumentStart { .. }
+            | Self::DocumentEnd
+            | Self::Alias(_)
+            | Self::SequenceEnd
+            | Self::MappingEnd => None,
+        }
+    }
+}
+
+/// One [`EventItem`] of a tape.
+#[derive(Debug)]
+struct Record {
+    event: Recorded,
+    at: SourcePosition,
+    end: SourcePosition,
+    role: Option<NodeRole>,
+}
+
+/// Records with the texts of their scalars back to back in one buffer.
+#[derive(Debug, Default)]
+struct Segment {
+    records: Vec<Record>,
+    text: String,
+}
+
+impl Segment {
+    const fn is_full(&self) -> bool {
+        self.records.len() >= SEGMENT_ITEMS || self.text.len() >= SEGMENT_BYTES
+    }
+}
 
 /// Recorded events in segments of at most [`SEGMENT_ITEMS`]; no segment is empty.
 #[derive(Debug, Default)]
-struct Segments(Vec<Vec<EventItem<'static>>>);
+struct Segments(Vec<Segment>);
 
 impl Segments {
-    fn push(&mut self, item: EventItem<'static>) {
-        match self.0.last_mut() {
-            Some(segment) if segment.len() < SEGMENT_ITEMS => {
-                if segment.len() == segment.capacity() {
-                    segment.reserve_exact(segment.len().min(SEGMENT_ITEMS - segment.len()));
+    /// Stores `item`, shifted down by `lines`, and returns the bytes of tape it takes: none for a
+    /// stream marker, which is not stored.
+    fn push(&mut self, item: EventItem<'_>, lines: LineCount) -> usize {
+        let Some((event, text)) = Recorded::split(item.event) else {
+            return 0;
+        };
+        let bytes = size_of::<Record>() + text.len() + event.props().map_or(0, Props::bytes);
+        if self.0.last().is_none_or(Segment::is_full) {
+            let capacity = if let Some(full) = self.0.last_mut() {
+                // Long texts close a segment early, so its spare capacity would add up and the
+                // next one likely holds as few records.
+                full.records.shrink_to_fit();
+                full.text.shrink_to_fit();
+                full.records.len().max(FIRST_ITEMS)
+            } else {
+                // A stream of small documents holds many tapes of one segment.
+                self.0.reserve_exact(1);
+                FIRST_ITEMS
+            };
+            self.0.push(Segment {
+                records: Vec::with_capacity(capacity),
+                text: String::new(),
+            });
+        }
+        let last = self.0.len() - 1;
+        let segment = &mut self.0[last];
+        let len = segment.records.len();
+        // Grown by half, not doubled: a stream of small documents holds the spare slots of each.
+        if len == segment.records.capacity() {
+            segment
+                .records
+                .reserve_exact((len / 2).min(SEGMENT_ITEMS - len));
+        }
+        segment.text.push_str(&text);
+        segment.records.push(Record {
+            event,
+            at: item.at.below(lines),
+            end: item.end.below(lines),
+            role: item.role,
+        });
+        bytes
+    }
+}
+
+/// Records one chunk of a stream slice by slice, so a consumer on one thread can replay a chunk of
+/// any size without holding all of its events at once.
+///
+/// The slices of one recorder, replayed in order by one [`TapeReader`], yield what
+/// [`EventTape::record`] of the chunk yields. Replayed out of order or with gaps, they yield an
+/// unspecified event sequence.
+///
+/// # Examples
+///
+/// ```
+/// use std::num::NonZeroUsize;
+/// use fast_yaml_core::{LineCount, NormalizedInput, ParseLimits, StreamBudget};
+/// use fast_yaml_core::events::{TapeReader, TapeRecorder};
+///
+/// let budget = StreamBudget::new(ParseLimits::default());
+/// let input = NormalizedInput::new("[1, 2, 3]")?;
+/// let mut recorder = TapeRecorder::new(&input, &budget, LineCount::ZERO);
+/// let slices = std::iter::from_fn(|| recorder.next_slice(NonZeroUsize::MIN));
+/// // One byte of tape holds one event: a document around a sequence of three scalars.
+/// assert_eq!(TapeReader::over(slices).count(), 7);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+#[derive(Debug)]
+pub struct TapeRecorder<'a> {
+    stream: EventStream<'a>,
+    lines: LineCount,
+    /// Where the next slice stands in the chunk.
+    next: TapeStart,
+    /// Documents started in the slices recorded so far.
+    documents: usize,
+}
+
+impl<'a> TapeRecorder<'a> {
+    /// Creates a recorder of `input`, a chunk that starts `lines` line breaks into its stream,
+    /// drawing on the stream's shared `budget` with the limits it was created with.
+    #[must_use]
+    pub fn new(input: &'a NormalizedInput<'_>, budget: &StreamBudget, lines: LineCount) -> Self {
+        Self {
+            stream: EventStream::with_budget(input, budget.clone(), *budget.limits())
+                .linking_recursive_aliases(),
+            lines,
+            next: TapeStart::ChunkStart,
+            documents: 0,
+        }
+    }
+
+    /// The next events of the chunk, up to the one that brings the tape to `bytes` or beyond, so a
+    /// slice exceeds `bytes` by less than one event. A failure ends the last slice.
+    ///
+    /// Returns `None` once the chunk has ended or failed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::num::NonZeroUsize;
+    /// use fast_yaml_core::{LineCount, NormalizedInput, ParseLimits, StreamBudget};
+    /// use fast_yaml_core::events::TapeRecorder;
+    ///
+    /// let budget = StreamBudget::new(ParseLimits::default());
+    /// let input = NormalizedInput::new("a: [")?;
+    /// let mut recorder = TapeRecorder::new(&input, &budget, LineCount::ZERO);
+    /// let slice = recorder.next_slice(NonZeroUsize::MAX).expect("events and the failure");
+    /// assert!(slice.is_failed());
+    /// assert!(recorder.next_slice(NonZeroUsize::MAX).is_none());
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn next_slice(&mut self, bytes: NonZeroUsize) -> Option<EventTape> {
+        let mut tape = EventTape {
+            start: self.next,
+            documents: self.documents,
+            ..EventTape::default()
+        };
+        self.record_into(&mut tape, DocumentCount::ZERO, bytes.get());
+        if tape.is_empty() {
+            return None;
+        }
+        self.next = TapeStart::WithinChunk;
+        self.documents = tape.documents;
+        Some(tape)
+    }
+
+    /// Records events onto `tape` until they take `bytes` of it or the chunk ends or fails; an
+    /// error counts the `preceding` documents the tape held before the chunk.
+    fn record_into(&mut self, tape: &mut EventTape, preceding: DocumentCount, bytes: usize) {
+        let mut recorded = 0;
+        while recorded < bytes {
+            match self.stream.next() {
+                None => return,
+                Some(Ok(item)) => {
+                    tape.documents +=
+                        usize::from(matches!(item.event, Event::DocumentStart { .. }));
+                    recorded += tape.segments.push(item, self.lines);
                 }
-                segment.push(item);
-            }
-            last => {
-                // Only the first segment starts small: most chunks are a single short document.
-                let capacity = if last.is_some() { SEGMENT_ITEMS } else { 4 };
-                let mut segment = Vec::with_capacity(capacity);
-                segment.push(item);
-                self.0.push(segment);
+                Some(Err(failure)) => {
+                    tape.error = Some(failure.relocated(self.lines, preceding));
+                    return;
+                }
             }
         }
     }
@@ -504,24 +730,7 @@ impl EventTape {
             return;
         }
         let preceding = DocumentCount::new(self.documents);
-        let stream = EventStream::with_budget(input, budget.clone(), *budget.limits())
-            .linking_recursive_aliases();
-        for item in stream {
-            match item {
-                Ok(item) if matches!(item.event, Event::StreamStart | Event::StreamEnd) => {}
-                Ok(item) => {
-                    self.documents +=
-                        usize::from(matches!(item.event, Event::DocumentStart { .. }));
-                    self.segments.push(EventItem {
-                        event: item.event.into_owned(),
-                        at: item.at.below(lines),
-                        end: item.end.below(lines),
-                        role: item.role,
-                    });
-                }
-                Err(failure) => self.error = Some(failure.relocated(lines, preceding)),
-            }
-        }
+        TapeRecorder::new(input, budget, lines).record_into(self, preceding, usize::MAX);
     }
 
     /// Whether the chunk holds neither an event nor an error, so replaying it yields nothing.
@@ -551,6 +760,70 @@ impl EventTape {
     }
 }
 
+/// Turns the records of one segment back into events.
+#[derive(Debug, Default)]
+struct SegmentReader {
+    records: std::vec::IntoIter<Record>,
+    text: String,
+    /// Bytes of `text` already handed out.
+    read: usize,
+}
+
+impl SegmentReader {
+    fn new(segment: Segment) -> Self {
+        Self {
+            records: segment.records.into_iter(),
+            text: segment.text,
+            read: 0,
+        }
+    }
+}
+
+impl Iterator for SegmentReader {
+    type Item = EventItem<'static>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let Record {
+            event,
+            at,
+            end,
+            role,
+        } = self.records.next()?;
+        let event = match event {
+            Recorded::DocumentStart { explicit } => Event::DocumentStart { explicit },
+            Recorded::DocumentEnd => Event::DocumentEnd,
+            Recorded::Alias(id) => Event::Alias(id),
+            Recorded::Scalar { len, style, props } => {
+                let from = self.read;
+                self.read += len;
+                let (anchor, tag) = Props::unboxed(props);
+                Event::Scalar {
+                    value: Cow::Owned(self.text[from..self.read].to_owned()),
+                    style,
+                    anchor,
+                    tag,
+                }
+            }
+            Recorded::SequenceStart(props) => {
+                let (anchor, tag) = Props::unboxed(props);
+                Event::SequenceStart { anchor, tag }
+            }
+            Recorded::SequenceEnd => Event::SequenceEnd,
+            Recorded::MappingStart(props) => {
+                let (anchor, tag) = Props::unboxed(props);
+                Event::MappingStart { anchor, tag }
+            }
+            Recorded::MappingEnd => Event::MappingEnd,
+        };
+        Some(EventItem {
+            event,
+            at,
+            end,
+            role,
+        })
+    }
+}
+
 /// The tapes of one stream read back in order, as one event sequence without the stream markers.
 ///
 /// The tapes come from any iterator, so they can be read while later ones are still being
@@ -561,11 +834,11 @@ impl EventTape {
 pub struct TapeReader<I = std::vec::IntoIter<EventTape>> {
     /// `None` once the reader is done.
     tapes: Option<I>,
-    segments: std::vec::IntoIter<Vec<EventItem<'static>>>,
-    items: std::vec::IntoIter<EventItem<'static>>,
+    segments: std::vec::IntoIter<Segment>,
+    items: SegmentReader,
     error: Option<ParseError>,
     cursor: DocumentCursor,
-    /// Documents of the tapes before the current one.
+    /// Documents of the stream before the chunk the current tape belongs to.
     preceding: usize,
 }
 
@@ -597,7 +870,7 @@ impl<I: Iterator<Item = EventTape>> TapeReader<I> {
         Self {
             tapes: Some(source),
             segments: Vec::new().into_iter(),
-            items: Vec::new().into_iter(),
+            items: SegmentReader::default(),
             error: None,
             cursor: DocumentCursor::default(),
             preceding: 0,
@@ -628,7 +901,7 @@ impl<I: Iterator<Item = EventTape>> Iterator for TapeReader<I> {
                 return Some(Ok(item));
             }
             if let Some(segment) = self.segments.next() {
-                self.items = segment.into_iter();
+                self.items = SegmentReader::new(segment);
                 continue;
             }
             if let Some(error) = self.error.take() {
@@ -640,7 +913,9 @@ impl<I: Iterator<Item = EventTape>> Iterator for TapeReader<I> {
                 self.tapes = None;
                 return None;
             };
-            self.preceding = self.cursor.index();
+            if tape.start == TapeStart::ChunkStart {
+                self.preceding = self.cursor.index();
+            }
             self.segments = tape.segments.0.into_iter();
             self.error = tape.error;
         }
@@ -654,6 +929,40 @@ mod tests {
     use crate::limits::{LimitKind, MaxAliasBytes};
     use std::assert_matches;
     use std::fmt::Write;
+
+    impl Event<'_> {
+        /// Detaches the event from the input text.
+        fn into_owned(self) -> Event<'static> {
+            match self {
+                Self::Scalar {
+                    value,
+                    style,
+                    anchor,
+                    tag,
+                } => Event::Scalar {
+                    value: Cow::Owned(value.into_owned()),
+                    style,
+                    anchor,
+                    tag: tag.map(Tag::into_owned),
+                },
+                Self::SequenceStart { anchor, tag } => Event::SequenceStart {
+                    anchor,
+                    tag: tag.map(Tag::into_owned),
+                },
+                Self::MappingStart { anchor, tag } => Event::MappingStart {
+                    anchor,
+                    tag: tag.map(Tag::into_owned),
+                },
+                Self::StreamStart => Event::StreamStart,
+                Self::StreamEnd => Event::StreamEnd,
+                Self::DocumentStart { explicit } => Event::DocumentStart { explicit },
+                Self::DocumentEnd => Event::DocumentEnd,
+                Self::Alias(id) => Event::Alias(id),
+                Self::SequenceEnd => Event::SequenceEnd,
+                Self::MappingEnd => Event::MappingEnd,
+            }
+        }
+    }
 
     fn stream<'a>(input: &'a NormalizedInput<'_>) -> EventStream<'a> {
         EventStream::new(input, ParseLimits::default())
@@ -684,7 +993,12 @@ mod tests {
         let budget = StreamBudget::new(ParseLimits::default());
         let tape = EventTape::record(&input, &budget, LineCount::ZERO);
         assert!(tape.segments.0.len() > 3);
-        assert!(tape.segments.0.iter().all(|s| s.len() <= SEGMENT_ITEMS));
+        assert!(
+            tape.segments
+                .0
+                .iter()
+                .all(|s| s.records.len() <= SEGMENT_ITEMS)
+        );
         let replayed: Vec<_> = TapeReader::new(vec![tape])
             .map(|item| item.unwrap().event)
             .collect();
@@ -693,6 +1007,63 @@ mod tests {
             .filter(|event| !matches!(event, Event::StreamStart | Event::StreamEnd))
             .collect();
         assert_eq!(replayed, live);
+    }
+
+    #[test]
+    fn a_record_stays_small() {
+        assert!(size_of::<Record>() <= 72, "{}", size_of::<Record>());
+    }
+
+    #[test]
+    fn long_texts_close_a_segment_before_it_holds_all_its_records() {
+        let text = format!("- {}\n", "x".repeat(SEGMENT_BYTES)).repeat(4);
+        let input = NormalizedInput::new(&text).unwrap();
+        let budget = StreamBudget::new(ParseLimits::default());
+        let tape = EventTape::record(&input, &budget, LineCount::ZERO);
+        // One segment per scalar, and one for the two closing events.
+        assert_eq!(tape.segments.0.len(), 5);
+        let scalars = TapeReader::new(vec![tape])
+            .filter(|item| {
+                matches!(&item.as_ref().unwrap().event, Event::Scalar { value, .. } if value.len() == SEGMENT_BYTES)
+            })
+            .count();
+        assert_eq!(scalars, 4);
+    }
+
+    #[test]
+    fn a_tape_of_long_texts_holds_little_more_than_it_uses() {
+        // 1000 bytes is no power of two, so a doubled text buffer overshoots the segment.
+        for length in [1000, SEGMENT_BYTES] {
+            let text = format!("- {}\n", "x".repeat(length)).repeat(200);
+            let input = NormalizedInput::new(&text).unwrap();
+            let budget = StreamBudget::new(ParseLimits::default());
+            let tape = EventTape::record(&input, &budget, LineCount::ZERO);
+            let (mut held, mut used) = (0, 0);
+            for segment in &tape.segments.0 {
+                held += segment.records.capacity() * size_of::<Record>() + segment.text.capacity();
+                used += segment.records.len() * size_of::<Record>() + segment.text.len();
+            }
+            assert!(
+                held <= used + used / 10,
+                "texts of {length} bytes: {held} bytes held, {used} used"
+            );
+        }
+    }
+
+    #[test]
+    fn a_chunk_appended_to_a_later_slice_counts_the_documents_of_the_earlier_ones() {
+        let budget = StreamBudget::new(ParseLimits::default());
+        let first = NormalizedInput::new("a\n---\nb\n").unwrap();
+        let mut recorder = TapeRecorder::new(&first, &budget, LineCount::ZERO);
+        let mut slices: Vec<_> =
+            std::iter::from_fn(|| recorder.next_slice(NonZeroUsize::MIN)).collect();
+        slices.last_mut().unwrap().append(
+            &NormalizedInput::new("---\n[\n").unwrap(),
+            &budget,
+            LineCount::new(3),
+        );
+        let error = TapeReader::new(slices).find_map(Result::err).unwrap();
+        assert_eq!(error.document_index().get(), 2);
     }
 
     #[test]

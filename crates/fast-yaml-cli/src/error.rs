@@ -21,6 +21,43 @@ pub fn stderr_line(args: std::fmt::Arguments<'_>) {
     let _ = writeln!(std::io::stderr().lock(), "{args}");
 }
 
+/// Whether the message the CLI prints for a failed file already names that file.
+///
+/// A caller adds the path, or a headline that holds it, only when this is `false`, so that a
+/// failure names its file once. The messages of [`ParallelError::Format`] and
+/// [`ParallelError::Markdown`] hold the path, but the CLI prints only their source, so they
+/// count as not naming it.
+///
+/// # Examples
+///
+/// ```
+/// use fast_yaml_cli::error::names_its_path;
+/// use fast_yaml_parallel::Error;
+///
+/// assert!(names_its_path(&Error::EmptyDocument { path: "a.yaml".into() }));
+/// assert!(!names_its_path(&Error::Parse {
+///     index: 0,
+///     source: fast_yaml_core::Parser::parse_str("a: [").unwrap_err(),
+/// }));
+/// ```
+#[must_use]
+pub const fn names_its_path(error: &ParallelError) -> bool {
+    match error {
+        ParallelError::Io { .. }
+        | ParallelError::Write { .. }
+        | ParallelError::ReadSymlinkRefused { .. }
+        | ParallelError::WriteSymlinkRefused { .. }
+        | ParallelError::HardLinkRefused { .. }
+        | ParallelError::EmptyDocument { .. } => true,
+        ParallelError::Parse { .. }
+        | ParallelError::Decode { .. }
+        | ParallelError::Format { .. }
+        | ParallelError::Markdown { .. }
+        | ParallelError::InputTooLarge(_)
+        | ParallelError::ThreadPool(_) => false,
+    }
+}
+
 /// Exit codes for CLI application
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExitCode {
@@ -519,6 +556,7 @@ impl RaiseHint {
                 Self::of_emit(error)
             }
             CliError::InputTooLarge(error) => Self::of_input(*error),
+            CliError::Markdown(error) => Self::of_markdown(error),
             CliError::Parallel(error) => Self::of_parallel(error),
             #[cfg(feature = "linter")]
             CliError::Lint(error) => Self::of_lint(error),
@@ -527,7 +565,6 @@ impl RaiseHint {
                 | JsonToYamlError::TooMuchIndentation { .. }
                 | JsonToYamlError::Parse(_),
             )
-            | CliError::Markdown(_)
             | CliError::Decode(_)
             | CliError::ReadInput(_)
             | CliError::Discovery(_)
@@ -552,9 +589,9 @@ impl RaiseHint {
             ParallelError::Parse { source, .. } => Self::of_parse(source),
             ParallelError::Format { source, .. } => Self::of_emit(source),
             ParallelError::InputTooLarge(error) => Self::of_input(*error),
+            ParallelError::Markdown { source, .. } => Self::of_markdown(source),
             ParallelError::Io { .. }
             | ParallelError::Decode { .. }
-            | ParallelError::Markdown { .. }
             | ParallelError::EmptyDocument { .. }
             | ParallelError::Write { .. }
             | ParallelError::ReadSymlinkRefused { .. }
@@ -581,6 +618,13 @@ impl RaiseHint {
             Some(Self::MaxInputBytes)
         } else {
             None
+        }
+    }
+
+    const fn of_markdown(error: &MarkdownError<EmitError>) -> Option<Self> {
+        match error {
+            MarkdownError::Block { cause, .. } => Self::of_emit(cause),
+            MarkdownError::Unstable { .. } => None,
         }
     }
 
@@ -861,6 +905,72 @@ mod tests {
             err.one_line().matches("invalid utf-8 sequence").count(),
             1,
             "{err:?}"
+        );
+    }
+
+    #[test]
+    fn test_names_its_path_agrees_with_the_messages() {
+        let path = || PathBuf::from("named.yaml");
+        let io = || std::io::Error::other("denied");
+        let bytes = std::hint::black_box(vec![0xFF]);
+        let decode = fast_yaml_core::DecodeError::from(std::str::from_utf8(&bytes).unwrap_err());
+        let errors = [
+            ParallelError::Io {
+                path: path(),
+                source: io(),
+            },
+            ParallelError::Write {
+                path: path(),
+                source: io(),
+            },
+            ParallelError::ReadSymlinkRefused { path: path() },
+            ParallelError::WriteSymlinkRefused { path: path() },
+            ParallelError::EmptyDocument { path: path() },
+            ParallelError::Decode {
+                path: path(),
+                source: decode,
+            },
+            ParallelError::InputTooLarge(InputTooLarge {
+                size: 3,
+                limit: MaxInputBytes::new(2).unwrap(),
+            }),
+        ];
+        for error in errors {
+            let message = error.to_string();
+            assert_eq!(
+                names_its_path(&error),
+                message.contains("named.yaml"),
+                "{message}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_markdown_block_failures_carry_the_hint_of_their_cause() {
+        let block = |limit| MarkdownError::Block {
+            line: 1,
+            cause: EmitError::Parse(ParseError::LimitExceeded {
+                kind: LimitKind::Depth(limit),
+                at: fast_yaml_core::SourcePosition::START,
+                document: fast_yaml_core::DocumentIndex::FIRST,
+            }),
+        };
+        let batch = |source| ParallelError::Markdown {
+            path: "a.md".into(),
+            source,
+        };
+        assert_eq!(
+            RaiseHint::of(&block(MaxDepth::DEFAULT).into()),
+            Some(RaiseHint::MaxDepth)
+        );
+        assert_eq!(
+            RaiseHint::of_parallel(&batch(block(MaxDepth::DEFAULT))),
+            Some(RaiseHint::MaxDepth)
+        );
+        assert_eq!(RaiseHint::of(&block(MaxDepth::MAX).into()), None);
+        assert_eq!(
+            RaiseHint::of_parallel(&batch(MarkdownError::Unstable { line: 1 })),
+            None
         );
     }
 

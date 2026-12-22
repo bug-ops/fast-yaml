@@ -774,7 +774,9 @@ fn test_file_not_found() {
         .assert()
         .failure()
         .code(1)
-        .stderr(predicate::str::contains("Failed to read file"));
+        .stderr(predicate::str::contains(
+            "failed to read '/nonexistent/file.yaml'",
+        ));
 }
 
 #[test]

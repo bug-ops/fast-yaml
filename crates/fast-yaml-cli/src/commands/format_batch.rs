@@ -9,7 +9,7 @@ use fast_yaml_parallel::{
 use crate::commands::format::error_message;
 use crate::config::{CommonConfig, FormatterConfig, ParallelConfig};
 use crate::discovery::FileDiscovery;
-use crate::error::{Doing, ExitCode, Result, WhileDoing as _};
+use crate::error::{Doing, ExitCode, RaiseHint, Result, WhileDoing as _, names_its_path};
 use crate::invocation::BatchTarget;
 use crate::io::in_place::{HARD_LINK_HINT, WriteAdvice, hard_link_policy, write_advice};
 use crate::io::input::InputOrigin;
@@ -26,11 +26,14 @@ pub enum BatchWrite {
 }
 
 fn batch_error_message(error: &ParallelError) -> String {
-    let message = error_message(error);
-    match write_advice(error) {
-        Some(WriteAdvice::HardLink) => format!("{message}; {HARD_LINK_HINT}"),
-        Some(WriteAdvice::Symlink) | None => message,
+    let mut message = error_message(error);
+    if write_advice(error) == Some(WriteAdvice::HardLink) {
+        message = format!("{message}; {HARD_LINK_HINT}");
     }
+    if let Some(hint) = RaiseHint::of_parallel(error) {
+        message = format!("{message} ({hint})");
+    }
+    message
 }
 
 /// Execute batch formatting on multiple files.
@@ -105,7 +108,7 @@ pub fn execute_batch(
     // Report errors
     for (path, error) in result.errors() {
         reporter.report(ReportEvent::Error {
-            path: Some(path),
+            path: (!names_its_path(error)).then_some(path),
             message: &batch_error_message(error),
         })?;
     }
