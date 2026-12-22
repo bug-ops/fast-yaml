@@ -111,7 +111,7 @@ fn test_lint_refuses_unique_items_on_large_array() {
     let schema = repeated(DRAFT_07, r#"{"uniqueItems":true}"#, 1000);
     let mut doc = String::from("v:\n");
     for i in 0..2000 {
-        writeln!(doc, "- {i:0>512}").unwrap();
+        writeln!(doc, "- s{i:0>511}").unwrap();
     }
     assert_refused(&lint(&schema, &doc), SCANNED);
 }
