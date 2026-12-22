@@ -388,10 +388,15 @@ Objects are written with their own enumerable string keys only, in `Object.keys`
 ```typescript
 import { safeDump } from 'fastyaml-rs';
 
-safeDump(Object.create({ inherited: 1 }));
-// throws: cannot serialize to YAML: a JavaScript object instance has no own enumerable properties
-safeDump(new URL('https://example.com'));
-// throws: cannot serialize to YAML: a JavaScript URL instance has no own enumerable properties
+for (const value of [Object.create({ inherited: 1 }), new URL('https://example.com')]) {
+  try {
+    safeDump(value);
+  } catch (error) {
+    console.log(String(error));
+  }
+}
+// Error: cannot serialize to YAML: a JavaScript object instance has no own enumerable properties
+// Error: cannot serialize to YAML: a JavaScript URL instance has no own enumerable properties
 ```
 
 On Node.js 22.0 to 22.2, boxed primitives, `WeakMap`, `WeakSet` and `Promise` are recognised only when they come from the current realm (not from a `node:vm` context). On every version, a `WeakRef` from another realm is not recognised; it has no own keys, so it throws the no-own-enumerable-properties error.

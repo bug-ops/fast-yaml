@@ -111,7 +111,7 @@ describe('parseParallelAsync', () => {
   });
 });
 
-describe('parseParallel over many batches of documents', () => {
+describe('parseParallel over many batches of documents', { timeout: 30_000 }, () => {
   // Long enough that recording runs ahead of the replay by more than one window.
   const stream = Array.from(
     { length: 20_000 },
@@ -122,7 +122,7 @@ describe('parseParallel over many batches of documents', () => {
     for (const threadCount of [0, 1, 4]) {
       expect(parseParallel(stream, { threadCount })).toEqual(safeLoadAll(stream));
     }
-  }, 30_000);
+  });
 
   it('raises the error of a late document', () => {
     expect(() => parseParallel(`${stream}---\n{unclosed\n`, { threadCount: 4 })).toThrow(
