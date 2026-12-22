@@ -1,7 +1,6 @@
 //! Holdout acceptance test: a link swapped in before the write is a typed refusal (#868).
 #![cfg(unix)]
 
-use std::convert::Infallible;
 use std::fs;
 use std::os::unix::fs::symlink;
 
@@ -23,7 +22,7 @@ fn test_rewrite_symlink_swapped_in_is_a_typed_write_refusal() {
     let done = target.rewrite(MaxInputBytes::DEFAULT, |_| {
         fs::remove_file(&path).unwrap();
         symlink(&other, &path).unwrap();
-        Ok::<_, Infallible>(Some("a: 2\n".to_owned()))
+        Ok::<_, !>(Some("a: 2\n".to_owned()))
     });
 
     let Err(RewriteError::File(error)) = done else {

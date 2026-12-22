@@ -460,7 +460,7 @@ npm refuses to install the package on other operating systems or CPU architectur
 ### Prerequisites
 
 - Node.js >= 22
-- Rust >= 1.99.0
+- Rust >= 1.100.0
 - NAPI-RS CLI (`npm install -g @napi-rs/cli`)
 
 ### Build from Source

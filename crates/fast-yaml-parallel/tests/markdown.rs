@@ -45,10 +45,7 @@ fn many_blocks_are_processed_in_linear_time() {
     let started = std::time::Instant::now();
 
     assert_eq!(embedded_yaml(&markdown).len(), 20_000);
-    let formatted = format_embedded(&markdown, |text| {
-        Ok::<_, std::convert::Infallible>(text.to_owned())
-    })
-    .unwrap();
+    let formatted = format_embedded(&markdown, |text| Ok::<_, !>(text.to_owned())).unwrap();
 
     assert_eq!(formatted, markdown);
     assert!(

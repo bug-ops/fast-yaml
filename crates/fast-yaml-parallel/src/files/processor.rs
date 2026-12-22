@@ -110,7 +110,7 @@ impl InPlaceTarget {
     ///
     /// let target = InPlaceTarget::new("a.yaml".into(), HardLinkPolicy::Refuse);
     /// let done = target.rewrite(MaxInputBytes::DEFAULT, |text| {
-    ///     Ok::<_, std::convert::Infallible>(Some(text.replace("\r\n", "\n")))
+    ///     Ok::<_, !>(Some(text.replace("\r\n", "\n")))
     /// });
     /// ```
     pub fn rewrite<E>(

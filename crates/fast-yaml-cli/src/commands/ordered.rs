@@ -3,6 +3,7 @@
 //! Also the share of the lint budget that decides which files may run only one at a time.
 
 use std::collections::HashMap;
+use std::mem::DropGuard;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -44,7 +45,7 @@ pub fn run_ordered<T: Send, R>(
     pool.in_place_scope(|scope| {
         // Dropped before the scope joins its jobs, on return and on unwind (a re-raised panic),
         // so the queued work is skipped instead of run
-        let _cancel = CancelOnDrop(&cancelled);
+        let _cancel = DropGuard::new(&cancelled, |flag| flag.store(true, Ordering::Relaxed));
         let (sender, receiver) = mpsc::channel::<(usize, std::thread::Result<T>)>();
         let mut ordered = Ordered {
             scope,
@@ -60,15 +61,6 @@ pub fn run_ordered<T: Send, R>(
         };
         consume(&mut ordered)
     })
-}
-
-/// Sets the flag when dropped.
-struct CancelOnDrop<'a>(&'a AtomicBool);
-
-impl Drop for CancelOnDrop<'_> {
-    fn drop(&mut self) {
-        self.0.store(true, Ordering::Relaxed);
-    }
 }
 
 /// Iterator over the results of a [`run_ordered`] call, in index order.

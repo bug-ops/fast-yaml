@@ -37,14 +37,14 @@ fn rewrite(
     base: &BaseDir,
     target: PathBuf,
     symlinks: SymlinkPolicy,
-) -> Result<Rewrite, RewriteError<std::convert::Infallible>> {
+) -> Result<Rewrite, RewriteError<!>> {
     InPlaceTarget::new(target, HardLinkPolicy::Refuse)
         .with_symlinks(symlinks)
         .with_base_dir(base.clone())
         .rewrite(MaxInputBytes::DEFAULT, |_| Ok(Some("a: 2\n".to_owned())))
 }
 
-fn refusal(result: Result<Rewrite, RewriteError<std::convert::Infallible>>) -> BaseDirRefused {
+fn refusal(result: Result<Rewrite, RewriteError<!>>) -> BaseDirRefused {
     let Err(RewriteError::File(Error::Io { source, .. })) = result else {
         panic!("expected a refused read, got {result:?}");
     };

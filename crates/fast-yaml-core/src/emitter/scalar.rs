@@ -92,7 +92,7 @@ fn has_reason_to_escape(s: &str) -> bool {
 /// Whether a YAML 1.1 reader (`PyYAML`) resolves the plain scalar `s` to a number or timestamp
 /// that the core schema leaves a string: `1_000`, `1_0.5`, `0b1010`, `2001-12-14`.
 fn reads_as_yaml_11_number_or_date(s: &str) -> bool {
-    let unsigned = s.strip_prefix(['-', '+']).unwrap_or(s);
+    let unsigned = s.trim_prefix(['-', '+']);
     let underscored_number = unsigned.starts_with(|c: char| c.is_ascii_digit())
         && unsigned.contains('_')
         && unsigned

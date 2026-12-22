@@ -74,12 +74,12 @@ impl RootNode {
     /// The node a header token such as `|-` or `>2+` announces.
     fn header(token: &str) -> Option<Self> {
         let mut rest = token.strip_prefix(['|', '>'])?;
-        rest = rest.strip_prefix(['-', '+']).unwrap_or(rest);
+        rest = rest.trim_prefix(['-', '+']);
         let indent = rest.chars().next().and_then(|c| c.to_digit(10));
         if let Some(indent) = indent.filter(|&indent| indent > 0) {
             rest = &rest[1..];
             if !token[1..].starts_with(['-', '+']) {
-                rest = rest.strip_prefix(['-', '+']).unwrap_or(rest);
+                rest = rest.trim_prefix(['-', '+']);
             }
             return rest
                 .is_empty()

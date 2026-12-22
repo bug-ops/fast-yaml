@@ -9,7 +9,6 @@ use crate::error::{ParseError, ParseResult, SyntaxError};
 use crate::position::SourcePosition;
 use saphyr_parser::{Event, ScanError, Span, Tag};
 use std::collections::HashMap;
-use std::convert::Infallible;
 use std::fmt;
 use std::marker::PhantomData;
 use std::sync::Arc;
@@ -156,23 +155,23 @@ impl<K: Bounds> fmt::Display for Bounded<K> {
 
 /// Marker for [`MaxDepth`]; uninhabited, used only as a type parameter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Depth(Infallible);
+pub struct Depth(!);
 
 /// Marker for [`MaxAliasBytes`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AliasBytes(Infallible);
+pub struct AliasBytes(!);
 
 /// Marker for [`MaxInputBytes`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct InputBytes(Infallible);
+pub struct InputBytes(!);
 
 /// Marker for [`MaxScanAhead`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ScanAhead(Infallible);
+pub struct ScanAhead(!);
 
 /// Marker for [`MaxDocuments`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Documents(Infallible);
+pub struct Documents(!);
 
 impl sealed::Sealed for Depth {}
 impl sealed::Sealed for AliasBytes {}

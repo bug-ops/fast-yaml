@@ -1,7 +1,6 @@
 //! `fy lint --fix` and `--diff`: applies the safe fixes of the linter.
 
 use std::collections::HashMap;
-use std::convert::Infallible;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
@@ -123,9 +122,9 @@ struct Deferred;
 /// Admits a file of any size: nothing is deferred.
 #[expect(
     clippy::unnecessary_wraps,
-    reason = "the signature of an admission check; `Infallible` proves it never defers"
+    reason = "the signature of an admission check; the never type proves it never defers"
 )]
-const fn any_size(_len: usize) -> Result<(), Infallible> {
+const fn any_size(_len: usize) -> Result<(), !> {
     Ok(())
 }
 

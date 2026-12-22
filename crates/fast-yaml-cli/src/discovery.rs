@@ -448,8 +448,7 @@ impl FileDiscovery {
     }
 
     fn is_excluded(&self, path: &Path) -> bool {
-        self.exclude_matcher
-            .is_match(path.strip_prefix(".").unwrap_or(path))
+        self.exclude_matcher.is_match(path.trim_prefix("."))
     }
 
     /// Matches the file name against the include patterns.
@@ -839,7 +838,7 @@ impl GlobSplit {
 
     fn display_path<'a>(&self, path: &'a Path) -> &'a Path {
         if self.implicit_base {
-            path.strip_prefix(".").unwrap_or(path)
+            path.trim_prefix(".")
         } else {
             path
         }

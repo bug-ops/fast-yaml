@@ -495,10 +495,10 @@ fn gaps<'a>(body: &'a str, blocks: &[EmbeddedYaml]) -> Vec<&'a str> {
 /// use fast_yaml_parallel::markdown::format_embedded;
 ///
 /// let formatted = format_embedded("```yaml\na:   1\n```\n", |_| {
-///     Ok::<_, std::convert::Infallible>("a: 1\n".to_string())
+///     Ok::<_, !>("a: 1\n".to_string())
 /// })?;
 /// assert_eq!(formatted, "```yaml\na: 1\n```\n");
-/// # Ok::<(), fast_yaml_parallel::markdown::MarkdownError<std::convert::Infallible>>(())
+/// # Ok::<(), fast_yaml_parallel::markdown::MarkdownError<!>>(())
 /// ```
 pub fn format_embedded<E>(
     markdown: &str,
@@ -603,9 +603,7 @@ mod tests {
     #[test]
     fn a_block_formatted_to_nothing_is_kept() {
         let markdown = "```yaml\n# only a comment\n```\n";
-        let kept = format_embedded(markdown, |_| {
-            Ok::<_, std::convert::Infallible>(String::new())
-        });
+        let kept = format_embedded(markdown, |_| Ok::<_, !>(String::new()));
         assert_eq!(kept.unwrap(), markdown);
     }
 
@@ -630,9 +628,7 @@ mod tests {
     #[test]
     fn unchanged_blocks_keep_their_bytes() {
         let markdown = "\u{feff}```yaml\r\na: 1\r\n\r\nb: 2\r\n```\r\n";
-        let kept = format_embedded(markdown, |text| {
-            Ok::<_, std::convert::Infallible>(text.to_owned())
-        });
+        let kept = format_embedded(markdown, |text| Ok::<_, !>(text.to_owned()));
         assert_eq!(kept.unwrap(), markdown);
     }
 
@@ -654,7 +650,7 @@ mod tests {
     #[test]
     fn output_that_leaves_the_block_is_refused() {
         let result = format_embedded("```yaml\na: 1\n```\n", |_| {
-            Ok::<_, std::convert::Infallible>("a: 1\n```\n".to_owned())
+            Ok::<_, !>("a: 1\n```\n".to_owned())
         });
         assert!(matches!(result, Err(MarkdownError::Unstable { line: 2 })));
     }

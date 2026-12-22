@@ -1,7 +1,6 @@
 //! Acceptance tests: refused writes are typed variants of an exhaustive error enum (#868).
 #![cfg(unix)]
 
-use std::convert::Infallible;
 use std::fs;
 use std::os::unix::fs::symlink;
 
@@ -15,7 +14,7 @@ use fast_yaml_parallel::{
 
 fn rewrite(target: &InPlaceTarget) -> Error {
     let done = target.rewrite(MaxInputBytes::DEFAULT, |_| {
-        Ok::<_, Infallible>(Some("a: 2\n".to_owned()))
+        Ok::<_, !>(Some("a: 2\n".to_owned()))
     });
     match done {
         Err(RewriteError::File(error)) => error,

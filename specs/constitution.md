@@ -37,7 +37,7 @@ Value proposition: correct YAML 1.2.2 semantics, bounded resource use on hostile
 6. **Deterministic output.** Batch and parallel runs produce the same ordered output as a sequential run.
 7. **Atomic writes.** File rewrites and `-o` outputs go through a temp file plus rename (`write_atomic`, `AtomicFile`); a failed run leaves originals intact. The one exception is a hard-linked target owned by the caller, written in place (see [[005-batch-parallel/spec]] FR-008).
 8. **Safe Rust.** `unsafe_code = deny` workspace-wide; `fast-yaml-core` and `fast-yaml-linter` set `forbid(unsafe_code)`; `fast-yaml-parallel` forbids unsafe except one Windows-only module (`atomic::win_acl`, DACL copy) that documents every block with a SAFETY comment; other local `allow` only at FFI boundaries, each justified and pinned by `scripts/unsafe-allow.allowlist` (checked in CI; the gate scans every `unsafe_code` occurrence against an exact allowlist, and `.github/CODEOWNERS` routes the gate, mise config and workflows to the code owner, enforced only once the `master` ruleset requires Code Owners review). `allow_attributes_without_reason` is enforced, so every `allow`/`expect` carries a `reason`. `fast-yaml-core`, `fast-yaml-linter`, `fast-yaml-parallel` and `fast-yaml-cli` deny `clippy::unwrap_used`, `expect_used` and `panic` outside test code; a justified exception uses `#[expect(..., reason)]` (#734). There is no memory mapping.
-9. **Quality gate.** `cargo +nightly fmt --check`, `clippy -D warnings` (pedantic and nursery), `cargo nextest`, rustdoc without broken links; clippy also runs on Windows (non-FFI crates) and on `wasm32-wasip1`, and the MSRV (1.99.0) is type-checked. Every public item is documented.
+9. **Quality gate.** `cargo +nightly fmt --check`, `clippy -D warnings` (pedantic and nursery), `cargo nextest`, rustdoc without broken links; clippy also runs on Windows (non-FFI crates) and on `wasm32-wasip1`, and the MSRV (`rust-version` 1.100.0, on the latest 1.100 patch) is type-checked. Every public item is documented.
 10. **Pre-1.0 policy.** Breaking changes are allowed and recorded in `CHANGELOG.md`; no deprecation shims.
 
 ## 3. Architecture on one page
@@ -72,7 +72,7 @@ graph TD
 
 Data flow of every command: bytes -> input checks (size, NUL, encoding/BOM) -> `NormalizedInput` -> bounded scanner -> events -> resolved `Value` (or lint context) -> emitter / report.
 
-Toolchain: Rust edition 2024, MSRV 1.99, workspace version 0.8.0, license MIT OR Apache-2.0. FFI crates build separately (`maturin`, `napi`).
+Toolchain: Rust edition 2024, MSRV 1.100, workspace version 0.8.0, license MIT OR Apache-2.0. FFI crates build separately (`maturin`, `napi`).
 
 ## 4. Spec map
 
