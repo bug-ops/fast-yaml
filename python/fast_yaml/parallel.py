@@ -14,12 +14,8 @@ Example:
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-
 from ._core import parallel as _parallel_module
-
-if TYPE_CHECKING:
-    from ._types import YamlValue
+from ._types import YamlValue  # noqa: TC001  # resolved at runtime by typing.get_type_hints
 
 # Re-export from the submodule
 ParallelConfig = _parallel_module.ParallelConfig

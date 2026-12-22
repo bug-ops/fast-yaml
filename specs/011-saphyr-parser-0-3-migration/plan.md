@@ -111,7 +111,7 @@ No public API change planned. Possible user-visible effects: BOM errors (OQ-2), 
 | Suite | yaml-test-suite harness | xfail list after the bump; verify it shrinks or is unchanged and explained | no new unexplained xfail |
 | Manual E2E | `fy`, Python, Node.js | formatting with anchors, merge keys, BOM cases, empty block scalar, alias bomb | per spec SC-004; log in `.local/testing/journal.md`, reset rows in `coverage-status.md` to Untested first |
 | Cross-binding | CLI, `maturin develop`, `npm run build` | identical result for anchors, BOM, empty scalar (NFR-004) | all three agree |
-| CI | `mise run ci` plus `lint:clippy-hack`, `test:core-no-arena`, MSRV, `MISE_ENV=py310/py314/node22` | full gate | green |
+| CI | `mise run ci` plus `lint:clippy-hack`, `test:core-no-arena`, MSRV, `MISE_ENV=py312/py315/py315t/py314t/node22/node26` | full gate | green |
 
 Baseline: save the scratch failure list (`/private/tmp/claude-501/-Users-rabax-Dev-fast-yaml/895c5bf6-ebde-459b-be5e-1a419923d8bc/scratchpad/saph-fails.txt`) into `.local/testing/` and diff after each step.
 

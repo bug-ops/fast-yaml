@@ -21,7 +21,8 @@ For drop-in replacement of PyYAML:
 from __future__ import annotations
 
 import inspect
-from typing import IO, TYPE_CHECKING, overload
+from collections.abc import Callable, Iterable, Iterator  # noqa: TC003  # resolved at runtime by typing.get_type_hints
+from typing import IO, overload
 
 from . import batch, lint, parallel
 
@@ -57,11 +58,8 @@ from ._core import safe_load_all as _safe_load_all
 from ._core import version as _version
 from ._types import YamlScalar, YamlValue
 
-if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Iterator
-
-    _LoaderArg = type[SafeLoader | FullLoader | Loader] | SafeLoader | FullLoader | Loader | None
-    _DumperArg = type[SafeDumper | Dumper] | SafeDumper | Dumper | None
+type _LoaderArg = type[SafeLoader | FullLoader | Loader] | SafeLoader | FullLoader | Loader | None
+type _DumperArg = type[SafeDumper | Dumper] | SafeDumper | Dumper | None
 
 __version__ = _version()
 __all__ = [

@@ -155,20 +155,21 @@ CI tests other Python and Node.js versions through mise environments. `MISE_ENV`
 
 | `MISE_ENV` | Config | Lockfile | Overrides |
 |------------|--------|----------|-----------|
-| `py311` | `.config/mise/config.py311.toml` | `.config/mise/mise.py311.lock` | Python 3.11 |
-| `py314` | `.config/mise/config.py314.toml` | `.config/mise/mise.py314.lock` | Python 3.14 |
+| `py312` | `.config/mise/config.py312.toml` | `.config/mise/mise.py312.lock` | Python 3.12 (the minimum supported version) |
+| `py315` | `.config/mise/config.py315.toml` | `.config/mise/mise.py315.lock` | Python 3.15 |
 | `py314t` | `.config/mise/config.py314t.toml` | `.config/mise/mise.py314t.lock` | Free-threaded Python 3.14t (downloaded by uv, not pinned by mise) |
+| `py315t` | `.config/mise/config.py315t.toml` | `.config/mise/mise.py315t.lock` | Free-threaded Python 3.15t (downloaded by uv; mise pins 3.15) |
 | `node22` | `.config/mise/config.node22.toml` | `.config/mise/mise.node22.lock` | Node.js 22 |
 | `node26` | `.config/mise/config.node26.toml` | `.config/mise/mise.node26.lock` | Node.js 26 |
 
 Run a leg locally:
 
 ```bash
-MISE_ENV=py311 mise install --locked
-MISE_ENV=py311 mise run test:python
+MISE_ENV=py315 mise install --locked
+MISE_ENV=py315 mise run test:python
 ```
 
-Environment names must not contain dots (`py3.11` would write into `.config/mise/mise.lock`). Node.js 24 and Python 3.12 are the defaults in `.config/mise/config.toml`. All mise files live in `.config/mise/`; tasks still run from the repository root.
+Environment names must not contain dots (`py3.12` would write into `.config/mise/mise.lock`). Node.js 24 and Python 3.12 are the defaults in `.config/mise/config.toml`. All mise files live in `.config/mise/`; tasks still run from the repository root.
 
 ##### Adding or updating a tool
 
@@ -178,12 +179,12 @@ Environment names must not contain dots (`py3.11` would write into `.config/mise
    ```bash
    P=linux-x64,linux-arm64,macos-arm64,windows-x64
    mise lock --platform $P
-   for env in py311 py314 py314t node22 node26; do MISE_ENV=$env mise lock --platform $P; done
+   for env in py312 py314t py315 py315t node22 node26; do MISE_ENV=$env mise lock --platform $P; done
    ```
 
 3. Verify with `mise install --locked`; confirm `git diff` touches only the intended lock entries.
 4. If CI needs the tool in a job, add it to that job's `install_args` in `.github/workflows/ci.yml`. Jobs set `MISE_TASK_RUN_AUTO_INSTALL=false`, so a tool missing from `install_args` fails the job instead of being installed silently.
-5. `jdx/mise-action` steps pin `version: 2026.10.25` (the mise release the lockfiles were generated with). Dependabot does not bump it: when regenerating lockfiles with a newer mise, change all 13 occurrences in `.github/workflows/ci.yml` together and keep them equal to that mise version.
+5. `jdx/mise-action` steps pin `version: 2026.10.25` (the mise release the lockfiles were generated with). Dependabot does not bump it: when regenerating lockfiles with a newer mise, change all occurrences in `.github/workflows/ci.yml` together and keep them equal to that mise version.
 
 To see what is stale, run `mise outdated`. A tool bump changes `.config/mise/mise.lock` (and the `.config/mise/mise.<env>.lock` files if a leg is affected); `.config/mise/**` is in the CI path filter, so such a PR runs the full pipeline.
 

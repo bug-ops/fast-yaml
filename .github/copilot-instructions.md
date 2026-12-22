@@ -155,7 +155,7 @@ cargo llvm-cov nextest --workspace --html
 - Pytest tests cover normal and error cases
 - Tests verify error messages are helpful
 - Round-trip tests (serialize → deserialize → compare)
-- Tests run on all supported Python versions (3.9+)
+- Tests run on all supported Python versions (3.12+)
 
 ### Node.js Bindings Review Points
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import TYPE_CHECKING, get_args, get_type_hints, is_typeddict
+from typing import TYPE_CHECKING, TypeAliasType, get_args, get_type_hints, is_typeddict
 
 import pytest
 
@@ -32,7 +32,10 @@ def _yamllint_names() -> list[str]:
 
 def _option_keys(rule: str) -> Iterator[str]:
     """The option keys ``RulesConfig`` declares for ``rule``."""
-    entries = [arg for arg in get_args(get_type_hints(RulesConfig)[rule]) if is_typeddict(arg)]
+    hint = get_type_hints(RulesConfig)[rule]
+    if isinstance(hint, TypeAliasType):
+        hint = hint.__value__
+    entries = [arg for arg in get_args(hint) if is_typeddict(arg)]
     assert len(entries) == 1, rule
     yield from set(get_type_hints(entries[0])) - COMMON_KEYS
 

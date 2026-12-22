@@ -68,9 +68,9 @@ Reproduction:
 
 Environment:
 - OS: Ubuntu 22.04
-- Rust: 1.91.0
+- Rust: 1.99.0
 - fast-yaml: 0.7.0
-- Python: 3.11
+- Python: 3.15
 
 PoC: [Attached or link to private repository]
 ```
