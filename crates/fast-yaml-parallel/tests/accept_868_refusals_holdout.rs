@@ -1,6 +1,7 @@
 //! Holdout acceptance test: a link swapped in before the write is a typed refusal (#868).
 #![cfg(unix)]
 
+use std::assert_matches;
 use std::fs;
 use std::os::unix::fs::symlink;
 
@@ -36,9 +37,6 @@ fn test_rewrite_symlink_swapped_in_is_a_typed_write_refusal() {
             path.display()
         )
     );
-    assert!(
-        matches!(error, Error::WriteSymlinkRefused { .. }),
-        "{error:?}"
-    );
+    assert_matches!(error, Error::WriteSymlinkRefused { .. });
     assert_eq!(fs::read_to_string(&other).unwrap(), "keep: 1\n");
 }

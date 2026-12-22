@@ -376,6 +376,32 @@ fn measure_keywords(dir: &Path, text: usize, on_strings: f64) -> Result<(), Stri
     check("mixed enum", mixed_enum_rate(dir, 1 << 17))
 }
 
+/// Member names looked up among `properties` names that agree in length and both ends, so that
+/// each comparison reads a name whole: per unit charged for a lookup.
+fn name_lookup_rate(dir: &Path) -> f64 {
+    const NAMES: usize = 2000;
+    const MEMBERS: usize = 4000;
+    const LEN: usize = 64;
+    let name = |i: usize| format!("{}{i:08}{}", "n".repeat(8), "n".repeat(LEN - 16));
+    let properties: serde_json::Map<String, Value> =
+        (0..NAMES).map(|i| (name(i), json!({}))).collect();
+    let mut yaml = String::new();
+    for i in NAMES..NAMES + MEMBERS {
+        writeln!(yaml, "{}: 1", name(i)).unwrap();
+    }
+    // One unit and one for every 8 names, and the bytes past the first 16 of each name by 32
+    let per_lookup = 1 + NAMES / 8 + NAMES * (LEN - 16) / 32;
+    rate(
+        dir,
+        |count| {
+            let part = |i: usize| json!({"title": i.to_string(), "properties": properties});
+            json!({"allOf": (0..count).map(part).collect::<Vec<_>>()})
+        },
+        &yaml,
+        MEMBERS * per_lookup,
+    )
+}
+
 /// Measures every family once, and says which is charged too little.
 fn measure() -> Result<(), String> {
     let dir = tempfile::tempdir().unwrap();
@@ -444,6 +470,12 @@ fn measure() -> Result<(), String> {
         2 * short * 64,
     );
     measure_keywords(dir.path(), text / 16, on_strings)?;
+    let looked_up = name_lookup_rate(dir.path());
+    if looked_up > allowed {
+        return Err(format!(
+            "member name lookups: {looked_up} ns/unit, strings {on_strings} ns/byte"
+        ));
+    }
     if on_boundary > allowed {
         return Err(format!(
             "word boundary: {on_boundary} ns/byte, strings {on_strings}"

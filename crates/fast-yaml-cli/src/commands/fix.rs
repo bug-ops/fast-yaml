@@ -19,7 +19,9 @@ use crate::commands::diff::write_unified;
 use crate::commands::lint::LintCommand;
 use crate::commands::ordered::{NodeShare, run_ordered};
 use crate::discovery::{BatchSource, DiscoveryOrigin, FileDiscovery, InputPath};
-use crate::error::{self, CliError, Doing, ExitCode, Result, WhileDoing as _, names_its_path};
+use crate::error::{
+    self, CliError, Doing, ExitCode, RaiseHint, Result, WhileDoing as _, names_its_path,
+};
 use crate::invocation::{BatchTarget, Target};
 use crate::io::InputSource;
 use crate::io::in_place::{HARD_LINK_HINT, WriteAdvice, hard_link_policy, write_advice};
@@ -130,13 +132,7 @@ const fn any_size(_len: usize) -> Result<(), !> {
 
 /// Admits a file that fits a worker's `share` of the lint budget.
 fn within(share: NodeShare) -> impl Fn(usize) -> Result<(), Deferred> {
-    move |len| {
-        if share.is_heavy(len) {
-            Err(Deferred)
-        } else {
-            Ok(())
-        }
-    }
+    move |len| (!share.is_heavy(len)).ok_or(Deferred)
 }
 
 /// The outcome of `--fix` on one file.
@@ -268,12 +264,12 @@ fn fix_file<D>(
     })
 }
 
-/// Whether a file failed to decode or exceeded `max_input_bytes`, which the same limit makes the
-/// lint run report as well.
+/// Whether a file could not be read, failed to decode or exceeded `max_input_bytes`, all of
+/// which the lint run meets and reports as well. A failed write is never one of these.
 const fn is_unreadable(error: &ParallelError) -> bool {
     matches!(
         error,
-        ParallelError::Decode { .. } | ParallelError::InputTooLarge(_)
+        ParallelError::Io { .. } | ParallelError::Decode { .. } | ParallelError::InputTooLarge(_)
     )
 }
 
@@ -302,11 +298,20 @@ fn report_fix(file: &FixFile, outcome: FileFix) -> bool {
 
 /// The message of a failed file, which names it once.
 fn failure_message(path: &Path, error: &ParallelError) -> String {
-    match write_advice(error) {
+    let message = match write_advice(error) {
         Some(WriteAdvice::Symlink) => format!("'{}': {SymlinkRefused}", DisplayPath::new(path)),
         Some(WriteAdvice::HardLink) => format!("{error}; {HARD_LINK_HINT}"),
         None if names_its_path(error) => error.to_string(),
         None => format!("'{}': {error}", DisplayPath::new(path)),
+    };
+    with_hint(message, RaiseHint::of_parallel(error))
+}
+
+/// `message` followed by the option that raises the limit it reports, as batch lint prints it.
+fn with_hint(message: String, hint: Option<RaiseHint>) -> String {
+    match hint {
+        Some(hint) => format!("{message} ({hint})"),
+        None => message,
     }
 }
 
@@ -522,7 +527,10 @@ pub fn preview(cmd: &LintCommand, target: &Target) -> Result<ExitCode> {
                         failed = true;
                     }
                     Err(PreviewError::Lint(err)) => {
-                        error::stderr_line(format_args!("error: {}", err.one_line()));
+                        error::stderr_line(format_args!(
+                            "error: {}",
+                            with_hint(err.one_line(), RaiseHint::of(&err))
+                        ));
                         failed = true;
                     }
                 }

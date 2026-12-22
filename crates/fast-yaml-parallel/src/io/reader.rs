@@ -32,6 +32,7 @@ use crate::error::{Error, Result};
 /// # Examples
 ///
 /// ```
+/// use std::assert_matches;
 /// use fast_yaml_core::limits::MaxInputBytes;
 /// use fast_yaml_parallel::{Error, read_file};
 ///
@@ -40,10 +41,10 @@ use crate::error::{Error, Result};
 /// assert_eq!(read_file(temp_file.path(), MaxInputBytes::DEFAULT)?, "key: value\n");
 ///
 /// let max = MaxInputBytes::new(4).unwrap();
-/// assert!(matches!(
+/// assert_matches!(
 ///     read_file(temp_file.path(), max),
 ///     Err(Error::InputTooLarge(_))
-/// ));
+/// );
 /// # Ok::<(), Error>(())
 /// ```
 pub fn read_file(path: &Path, max: MaxInputBytes) -> Result<String> {

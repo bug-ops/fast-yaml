@@ -44,12 +44,13 @@ pub enum KeyDomain {
 /// # Examples
 ///
 /// ```
+/// use std::assert_matches;
 /// use fast_yaml_core::{DuplicateMergeKeys, LoadOptions, MergeError, ParseError, Parser};
 /// use fast_yaml_core::limits::ParseLimits;
 ///
 /// let yaml = "a: &a {x: 1}\nb: &b {y: 2}\nc: {<<: *a, <<: *b}\n";
 /// let err = Parser::parse_all(yaml).unwrap_err();
-/// assert!(matches!(err, ParseError::Merge { error: MergeError::DuplicateKey, .. }));
+/// assert_matches!(err, ParseError::Merge { error: MergeError::DuplicateKey, .. });
 ///
 /// let lenient = LoadOptions::new().with_duplicate_merge_keys(DuplicateMergeKeys::LastWins);
 /// assert!(Parser::parse_all_with_options(yaml, &ParseLimits::default(), lenient).is_ok());
@@ -72,12 +73,13 @@ pub enum DuplicateMergeKeys {
 /// # Examples
 ///
 /// ```
+/// use std::assert_matches;
 /// use fast_yaml_core::{LoadOptions, ParseError, Parser, SetValues};
 /// use fast_yaml_core::limits::ParseLimits;
 ///
 /// let yaml = "!!set {a: 1}\n";
 /// let err = Parser::parse_all(yaml).unwrap_err();
-/// assert!(matches!(err, ParseError::SetValue { at, .. } if at.line().get() == 1));
+/// assert_matches!(err, ParseError::SetValue { at, .. } if at.line().get() == 1);
 ///
 /// let lenient = LoadOptions::new().with_set_values(SetValues::Ignore);
 /// assert!(Parser::parse_all_with_options(yaml, &ParseLimits::default(), lenient).is_ok());

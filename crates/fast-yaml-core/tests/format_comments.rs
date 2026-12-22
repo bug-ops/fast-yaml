@@ -1,5 +1,7 @@
 //! Comment, blank line and style behavior of the formatter.
 
+use std::assert_matches;
+
 use fast_yaml_core::{
     BlankLines, CommentPolicy, EmitError, EmitResult, Emitter, EmitterConfig, FormatStyle,
     MaxScanAhead, Parser, QuoteStyle, UnsupportedCommentKind, find_comments,
@@ -192,10 +194,10 @@ fn format_ignore_keeps_the_next_entry_verbatim() {
 #[test]
 fn format_ignore_inside_a_flow_collection_is_an_error() {
     let source = "a: [1,\n  # fy: format-ignore\n  2]\n";
-    assert!(matches!(
+    assert_matches!(
         format_with(source, &EmitterConfig::default()),
         Err(EmitError::UnsupportedComment { .. })
-    ));
+    );
 }
 
 #[test]
@@ -209,14 +211,12 @@ fn format_ignore_that_would_change_the_data_is_an_error() {
         // The comment would be written both above the entry and inside it.
         "# fy: format-ignore\n-\n  # c\n  - a\n",
     ] {
-        assert!(
-            matches!(
-                format_with(source, &EmitterConfig::default()),
-                Err(EmitError::UnsupportedComment {
-                    kind: UnsupportedCommentKind::FormatIgnore,
-                    ..
-                })
-            ),
+        assert_matches!(
+            format_with(source, &EmitterConfig::default()),
+            Err(EmitError::UnsupportedComment {
+                kind: UnsupportedCommentKind::FormatIgnore,
+                ..
+            }),
             "{source:?}"
         );
     }
@@ -291,13 +291,13 @@ fn injected_comments_are_written_or_refused() {
 
 #[test]
 fn comment_that_would_end_up_inside_an_explicit_key_is_refused_at_once() {
-    assert!(matches!(
+    assert_matches!(
         format_with("? [a, b] #C1\n: c\n", &EmitterConfig::default()),
         Err(EmitError::UnsupportedComment {
             kind: UnsupportedCommentKind::ExplicitKey,
             ..
         })
-    ));
+    );
 }
 
 #[test]
@@ -319,14 +319,12 @@ fn format_ignore_before_a_root_block_scalar_that_cannot_be_copied_is_an_error() 
         "# fy: format-ignore\n--- >\n  a\n    b\n      c\n  d\n",
         "# fy: format-ignore\n--- |2\n    a\n  ---\n",
     ] {
-        assert!(
-            matches!(
-                format_with(source, &EmitterConfig::default()),
-                Err(EmitError::UnsupportedComment {
-                    kind: UnsupportedCommentKind::FormatIgnore,
-                    ..
-                })
-            ),
+        assert_matches!(
+            format_with(source, &EmitterConfig::default()),
+            Err(EmitError::UnsupportedComment {
+                kind: UnsupportedCommentKind::FormatIgnore,
+                ..
+            }),
             "{source:?}"
         );
     }

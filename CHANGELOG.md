@@ -10,6 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Breaking Changes
 
 - The minimum supported Rust version is now 1.100.0 (#916) (#937)
+- Node.js: `safeDump`/`safeDumpAll` throw on a lone surrogate instead of writing U+FFFD (#896) (#938)
+- Linter: a discovered schema that is too costly to prepare, list errors for or look up member names in is now refused (#893) (#894) (#938)
+- CLI: batch `lint --fix` with an unreadable file exits 2 instead of 1 (#900) (#938)
 - CLI: file errors name the path once, so missing, unreadable and directory inputs no longer start with `Failed to read file:` (#887) (#903)
 - Linter: the discovered-schema budget counts conditions checked beside `anyOf`/`oneOf` and the members and long names `unevaluated*` walks read, so some schemas and wide files near the limit are newly refused, and some invalid files get the short refusal instead of their errors (#888) (#903)
 - Linter: discovered schemas can be refused for the cost of `format`, content, length, `const`, `enum`, `uniqueItems` and `unevaluated*`; some recursive `anyOf`/`oneOf` unions under `unevaluatedProperties` accepted before are refused (#879) (#878) (#892)
@@ -91,6 +94,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Release: wheels are built by one platform matrix, smoke-tested on every platform, and checked by tested scripts (#919) (#913) (#937)
+- Tooling: mise lockfile pins uv 0.14.0 and cargo-nextest 0.9.154 (#867) (#938)
+- Internal: use `bool::ok_or` and `assert_matches!` available within the MSRV (#871) (#938)
 - Core/Python/Node.js: event tapes use less memory for large single documents and `parseParallelAsync` (#889) (#903)
 - Node.js: `safeLoadAll` loads many small mappings faster and with lower peak memory (#890) (#903)
 - CLI: the batch lint output formats share one failure and verdict driver, and `FileFix::Failed` holds the typed error (#870) (#882)
@@ -125,6 +130,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Release: PyPI publishing now fails on a mismatched or incomplete wheel set (#906) (#914)
 - Release: cross-compiled wheel builds no longer fail on linker warnings (#915)
 - Release: the tag must equal an X.Y.Z `project.version` of `python/pyproject.toml`; pre-release and post-release tags are rejected (#904) (#914)
+- Node.js: `safeDump` no longer writes null-prototype `Date`, `Map`, `Set` or cross-realm `WeakRef` values as `{}`, and proxied `Map`/`Set` raise a project error (#858) (#938)
+- Parallel: a large document inside a multi-document stream no longer holds its whole event tape in memory (#898) (#938)
+- CLI: batch `lint --diff` and `lint --markdown` name the option that raises an exceeded limit (#901) (#938)
+- CLI: `lint --fix` reports an unreadable file once (#900) (#938)
 - Linter: discovered schemas with recursive `anyOf`/`oneOf` closed by `unevaluated*` are no longer refused at moderate depth (#888) (#903)
 - CLI: `fy format` suggests the option that raises a limit for batch and Markdown errors (#886) (#903)
 - Node.js: `safeDump` no longer loses the value of a lone-surrogate key or fails on a NUL key (#891) (#903)

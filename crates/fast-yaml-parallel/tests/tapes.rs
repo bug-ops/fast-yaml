@@ -13,7 +13,7 @@ use fast_yaml_core::host_load::{HostBuilder, Merge, Pair, load_documents};
 use fast_yaml_core::{DocumentIndex, NormalizedInput, ParseError, ParseLimits, SourcePosition};
 use fast_yaml_parallel::{
     Config, DirectLoad, Inline, MIN_PARALLEL_ITEMS, ParallelLoad, WorkerCount, Workers,
-    load_parallel, parse_parallel_tapes,
+    load_parallel, parse_parallel_tapes, shared_pool,
 };
 
 type Cell = Rc<RefCell<Mock>>;
@@ -411,4 +411,45 @@ fn an_empty_input_is_replayed_even_when_a_direct_load_is_allowed() {
         });
         assert_matches!(loaded, Ok(ParallelLoad::Loaded(0)), "{config:?}");
     }
+}
+
+/// A stream with a document above the byte window of the pipeline, which is recorded and replayed
+/// slice by slice, between small ones.
+fn around_a_large_document(tail: &str) -> String {
+    let large = "- [a, 1]\n".repeat(32 * 1024);
+    format!("---\nfirst\n---\n{large}{tail}---\nb\n---\nc\n---\nd\n")
+}
+
+#[test]
+fn a_large_document_between_small_ones_loads_like_sequentially() {
+    assert_parity(&around_a_large_document(""));
+}
+
+#[test]
+fn a_failure_in_a_later_slice_loads_like_sequentially() {
+    for tail in ["- [\n", "- *missing\n", "- {<<: 1}\n"] {
+        let stream = around_a_large_document(tail);
+        assert!(sequential(&stream).is_err(), "{tail}");
+        assert_parity(&stream);
+    }
+}
+
+/// A slice task never blocks, so a replay may stop inside a large document and may wait for the
+/// one thread that records it.
+#[test]
+fn a_replay_inside_a_large_document_neither_blocks_nor_is_blocked() {
+    let stream = around_a_large_document("");
+    let one = WorkerCount::new(1).unwrap();
+    let config = Config::new()
+        .with_sequential_threshold(0)
+        .with_workers(Workers::Fixed(one));
+    let pool = shared_pool(one).unwrap();
+    let loaded = load_parallel(&stream, &config, DirectLoad::Refused, &Inline, |events| {
+        events
+            .inspect(|_| pool.install(|| ()))
+            .take(64)
+            .flatten()
+            .count()
+    });
+    assert_matches!(loaded, Ok(ParallelLoad::Loaded(64)));
 }

@@ -38,9 +38,10 @@ use napi::{Result as NapiResult, bindgen_prelude::*};
 ///
 /// Returns an error if the JavaScript value contains non-serializable types (including binary
 /// data, `RegExp`, `Error`, `WeakMap`, `WeakSet`, `WeakRef`, `Promise`, boxed `Symbol`, async
-/// iterables and invalid `Date`s, which would otherwise be emitted lossily), an instance without
-/// own enumerable properties, two `Set` members or `Map` keys are the same YAML value, a cycle
-/// runs through one, or converting it would exceed `budget`.
+/// iterables and invalid `Date`s, which would otherwise be emitted lossily), a string or key with a
+/// lone surrogate (named by its UTF-16 position), an instance without own enumerable properties, an
+/// object that claims to be a `Set` or `Map` without being one, two `Set` members or `Map` keys are
+/// the same YAML value, a cycle runs through one, or converting it would exceed `budget`.
 pub fn js_to_yaml(
     env: Env,
     js_value: Unknown,
@@ -163,9 +164,9 @@ impl<'a> JsHost<'a> {
         let mut children = Vec::with_capacity(len as usize * 2);
         for i in 0..len {
             let key: Unknown = names.get_element(i).map_err(Failure::Host)?;
-            let name: String = FromNapiValue::from_unknown(key).map_err(Failure::Host)?;
+            let name = read_text(key).map_err(Failure::Host)?;
             budget.charge(name.len())?;
-            // By `key`, not `name`: UTF-8 replaces a lone surrogate, and a C string ends at NUL.
+            // By `key`, not `name`: a C string ends at NUL.
             let value: Unknown = object.get_property(key).map_err(Failure::Host)?;
             children.push(JsItem::Key(name));
             children.push(JsItem::Value(value));
@@ -288,7 +289,7 @@ fn scalar(value: Unknown, js_type: ValueType, budget: &mut DumpBudget) -> Walk<V
             bigint_to_scalar(&digits).map_err(Failure::Host)?
         }
         ValueType::String => {
-            let text: String = FromNapiValue::from_unknown(value).map_err(Failure::Host)?;
+            let text = read_text(value).map_err(Failure::Host)?;
             budget.charge(text.len())?;
             Value::String(text)
         }
@@ -298,6 +299,53 @@ fn scalar(value: Unknown, js_type: ValueType, budget: &mut DumpBudget) -> Walk<V
             ))));
         }
     })
+}
+
+/// Reads a JavaScript string, refusing a lone surrogate: it has no UTF-8 form, and Node-API would
+/// silently replace it with U+FFFD.
+fn read_text(value: Unknown) -> NapiResult<String> {
+    let text = String::from_unknown(value)?;
+    // Only a replacement can hide a lone surrogate, so other strings are read once.
+    if text.contains(char::REPLACEMENT_CHARACTER)
+        && let Some(lone) = LoneSurrogate::find(&Utf16String::from_unknown(value)?)
+    {
+        return Err(lone.rejection());
+    }
+    Ok(text)
+}
+
+/// An unpaired UTF-16 surrogate and where it stands in its string.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LoneSurrogate {
+    code: u16,
+    /// Index in UTF-16 code units, as JavaScript counts.
+    position: usize,
+}
+
+impl LoneSurrogate {
+    /// The first unpaired surrogate of `units`.
+    fn find(units: &[u16]) -> Option<Self> {
+        let mut position = 0;
+        for unit in char::decode_utf16(units.iter().copied()) {
+            match unit {
+                Ok(decoded) => position += decoded.len_utf16(),
+                Err(error) => {
+                    return Some(Self {
+                        code: error.unpaired_surrogate(),
+                        position,
+                    });
+                }
+            }
+        }
+        None
+    }
+
+    fn rejection(self) -> napi::Error {
+        napi::Error::from_reason(format!(
+            "cannot serialize to YAML: a string holds a lone surrogate U+{:04X} at position {}",
+            self.code, self.position
+        ))
+    }
 }
 
 /// Which keyed built-in a `Symbol.toStringTag` names.
@@ -400,6 +448,18 @@ impl TryFrom<&str> for Brand {
     }
 }
 
+impl Brand {
+    /// The built-in's name, for one that is writable only through its brand.
+    const fn writable_name(&self) -> Option<&'static str> {
+        match self {
+            Self::Keyed(kind) => Some(kind.name()),
+            Self::Date => Some("Date"),
+            Self::Boxed => Some("boxed primitive"),
+            Self::Unsupported(_) | Self::None => None,
+        }
+    }
+}
+
 impl KeyedKind {
     const fn name(self) -> &'static str {
         match self {
@@ -424,9 +484,10 @@ impl KeyedKind {
 /// works, and the user's own `size`, `length` and `Symbol.iterator` are never consulted. `entries`
 /// takes at most `size` steps of the built-in iterator. `brand` reports which built-in, if any,
 /// an object is an instance of (`'Set'`, `'Map'`, `'Boxed'`, `'Date'`, an unrepresentable
-/// built-in, or `'None'`), whatever its `Symbol.toStringTag` says. `isoString` returns the ISO
-/// 8601 form of a `Date` through the built-ins, never its own methods, and `null` for an invalid
-/// one. `unbox` returns the primitive
+/// built-in, or `'None'`), whatever its `Symbol.toStringTag` says; `emptyBrand` does the same for
+/// an object without own keys, also probing for a `WeakRef` whose tag is gone with its prototype.
+/// `isoString` returns the ISO 8601 form of a `Date` through the built-ins, never its own methods,
+/// and `null` for an invalid one. `unbox` returns the primitive
 /// of a boxed object. `drain` takes at most `max` items of an iterator, fewer once their strings are large, and `close` calls its `return`. `keys` is `Object.keys`. `instanceName` returns `null` for a plain object (a `null` prototype, or the `Object.prototype` of any realm), else the name of the prototype's own `constructor`, falling back to `object`; it asks `Object.getPrototypeOf`, so a `Proxy` answers for its target, and reads through property descriptors, so no user getter runs. Without `node:util` (Node 22.0-22.2), only same-realm objects are recognised.
 const KEYED_INTRINSICS: &str = r"(() => {
   const apply = Reflect.apply;
@@ -490,13 +551,24 @@ const KEYED_INTRINSICS: &str = r"(() => {
       return false;
     }
   });
+  const { deref } = WeakRef.prototype;
+  // `deref` is the only brand test of a `WeakRef`, and it throws, slowly, for anything else.
+  const isWeakRef = (object) => {
+    try {
+      apply(deref, object, []);
+      return true;
+    } catch {
+      return false;
+    }
+  };
   const brandOf = (object) => {
     if (isView(object)) {
       if (isBuffer(object)) return 'Buffer';
       return apply(typedArrayName, object, []) === undefined ? 'DataView' : 'TypedArray';
     }
-    if (inherits(asyncIteratorPrototype, object)
-      || object[Symbol.toStringTag] === 'AsyncGenerator') return 'AsyncIterator';
+    if (inherits(asyncIteratorPrototype, object)) return 'AsyncIterator';
+    const tag = object[Symbol.toStringTag];
+    if (tag === 'AsyncGenerator') return 'AsyncIterator';
     if (!types || types.isBoxedPrimitive(object)) {
       const boxed = unbox(object);
       if (boxed) return typeof boxed.value === 'symbol' ? 'Symbol' : 'Boxed';
@@ -505,6 +577,7 @@ const KEYED_INTRINSICS: &str = r"(() => {
       const [name, is, proto] = opaque[i];
       if (is ? is(object) : inherits(proto, object)) return name;
     }
+    if (tag === 'WeakRef' && isWeakRef(object)) return 'WeakRef';
     if (isDate(object)) return 'Date';
     if (predicates && !predicates.some((is) => is(object))) return 'None';
     for (let i = 0; i < 2; i++) {
@@ -538,6 +611,11 @@ const KEYED_INTRINSICS: &str = r"(() => {
     keys,
     instanceName,
     brand: brandOf,
+    emptyBrand: (object) => {
+      const brand = brandOf(object);
+      return brand === 'None' && protoOf(object) !== localPrototype && isWeakRef(object)
+        ? 'WeakRef' : brand;
+    },
     isoString: (object) => {
       const time = apply(getTime, object, []);
       return Number.isNaN(time) ? null : apply(toISOString, object, []);
@@ -591,7 +669,8 @@ struct KeyedHandles<'a> {
     object_prototype: Unknown<'a>,
     keys: Function<'a, FnArgs<(Object<'a>,)>, Object<'a>>,
     instance_name: Function<'a, FnArgs<(Object<'a>,)>, Option<String>>,
-    brand: Function<'a, FnArgs<(Object<'a>,)>, String>,
+    brand: BrandProbe<'a>,
+    empty_brand: BrandProbe<'a>,
     unbox: Function<'a, FnArgs<(Object<'a>,)>, Unknown<'a>>,
     iso_string: Function<'a, FnArgs<(Object<'a>,)>, Option<String>>,
     size: Function<'a, FnArgs<(bool, Object<'a>)>, f64>,
@@ -600,6 +679,9 @@ struct KeyedHandles<'a> {
     claim: Function<'a, FnArgs<(Object<'a>,)>, bool>,
     close: Function<'a, FnArgs<(Object<'a>,)>, ()>,
 }
+
+/// A JavaScript function naming the built-in an object is.
+type BrandProbe<'a> = Function<'a, FnArgs<(Object<'a>,)>, String>;
 
 /// The iterator, its `next` and the most items to take.
 type Drain<'a> = Function<'a, FnArgs<(Object<'a>, Unknown<'a>, u32)>, Object<'a>>;
@@ -633,6 +715,7 @@ impl<'a> KeyedCollections<'a> {
                 keys: intrinsics.get_named_property("keys")?,
                 instance_name: intrinsics.get_named_property("instanceName")?,
                 brand: intrinsics.get_named_property("brand")?,
+                empty_brand: intrinsics.get_named_property("emptyBrand")?,
                 unbox: intrinsics.get_named_property("unbox")?,
                 iso_string: intrinsics.get_named_property("isoString")?,
                 size: intrinsics.get_named_property("size")?,
@@ -656,14 +739,23 @@ impl<'a> KeyedCollections<'a> {
         self.handles()?.keys.apply(object, FnArgs::from((object,)))
     }
 
-    /// Refuses an object that is not plain, naming its type.
+    /// Refuses an object without own keys that is a built-in or not plain, naming its type.
     fn require_plain(&mut self, object: Object<'a>) -> NapiResult<()> {
-        let name = self
-            .handles()?
-            .instance_name
-            .apply(object, FnArgs::from((object,)))?;
-        let Some(name) = name else {
-            return Ok(());
+        let handles = self.handles()?;
+        let brand = read_brand(&handles.empty_brand, object)?;
+        if let Brand::Unsupported(unsupported) = brand {
+            return Err(unsupported.rejection());
+        }
+        let name = match brand.writable_name() {
+            // Its prototype was replaced by the plain one.
+            Some(name) => name.to_owned(),
+            None => match handles
+                .instance_name
+                .apply(object, FnArgs::from((object,)))?
+            {
+                Some(name) => name,
+                None => return Ok(()),
+            },
         };
         Err(napi::Error::from_reason(format!(
             "cannot serialize to YAML: a JavaScript {name} instance has no own enumerable \
@@ -689,11 +781,9 @@ impl<'a> KeyedCollections<'a> {
         let env = self.env;
         let handles = self.handles()?;
         let prototype = object.get_prototype()?;
-        let plain = prototype.get_type()? == ValueType::Null
-            || env.strict_equals(prototype, handles.object_prototype)?;
-        if !plain {
-            let brand = Brand::try_from(handles.brand.call(FnArgs::from((object,)))?.as_str())?;
-            match brand {
+        // A `null` prototype, which is also what Node-API reports for a `Proxy`, hides no brand.
+        if !env.strict_equals(prototype, handles.object_prototype)? {
+            match read_brand(&handles.brand, object)? {
                 Brand::Keyed(kind) => return Ok(ObjectKind::Keyed(kind)),
                 Brand::Boxed => return Ok(ObjectKind::Boxed),
                 Brand::Date => return Ok(ObjectKind::Date),
@@ -805,7 +895,17 @@ impl<'a> KeyedCollections<'a> {
     fn declared_size(&mut self, object: Object<'a>, kind: KeyedKind) -> NapiResult<usize> {
         let is_map = matches!(kind, KeyedKind::Map);
         let handles = self.handles()?;
-        let size = handles.size.call(FnArgs::from((is_map, object)))?;
+        // The built-in getter throws only for a receiver that is not one, a `Proxy` included.
+        let size = handles
+            .size
+            .call(FnArgs::from((is_map, object)))
+            .map_err(|_| {
+                napi::Error::from_reason(format!(
+                    "cannot serialize to YAML: an object tagged {name} is not a {name} \
+                     (incompatible receiver)",
+                    name = kind.name()
+                ))
+            })?;
         if !(size.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(&size)) {
             return Err(napi::Error::from_reason(format!(
                 "cannot serialize to YAML: a {} reports an invalid size",
@@ -844,6 +944,11 @@ impl<'a> KeyedCollections<'a> {
         }
         (0..len).map(|i| list.get_element(i)).collect()
     }
+}
+
+/// Runs a brand probe; `apply`, so an exception of a proxy trap reaches the caller unchanged.
+fn read_brand<'a>(probe: &BrandProbe<'a>, object: Object<'a>) -> NapiResult<Brand> {
+    Brand::try_from(probe.apply(object, FnArgs::from((object,)))?.as_str())
 }
 
 /// Integral numbers within the exact `f64` range become integers; the rest stay floats.
@@ -891,6 +996,15 @@ mod tests {
         assert_matches!(Brand::try_from("Boxed"), Ok(Brand::Boxed));
         assert_matches!(Brand::try_from("Date"), Ok(Brand::Date));
         assert!(Brand::try_from("Unknown").is_err());
+    }
+
+    #[test]
+    fn lone_surrogate_is_found_by_utf16_position() {
+        let find = |units: &[u16]| LoneSurrogate::find(units).map(|l| (l.code, l.position));
+        assert_eq!(find(&[0xD800]), Some((0xD800, 0)));
+        assert_eq!(find(&[0x61, 0xDC00]), Some((0xDC00, 1)));
+        assert_eq!(find(&[0xD83D, 0xDE00, 0xDBFF, 0x61]), Some((0xDBFF, 2)));
+        assert_eq!(find(&[0xD83D, 0xDE00, 0xFFFD]), None);
     }
 
     #[test]

@@ -1,5 +1,7 @@
 //! Acceptance test: a `HostBuilder` opens and closes containers through per-kind tokens (#869).
 
+use std::assert_matches;
+
 use fast_yaml_core::events::{EventStream, ScalarStyle, Tag};
 use fast_yaml_core::host_load::{HostBuilder, Merge, Pair, load_documents};
 use fast_yaml_core::{DocumentIndex, NormalizedInput, ParseError, ParseLimits, SourcePosition};
@@ -137,8 +139,8 @@ fn test_load_documents_closes_each_kind_with_its_own_token() {
         panic!("root is a mapping: {:?}", arena.nodes[roots[0]]);
     };
     let values: Vec<usize> = pairs.iter().map(|&(_, value)| value).collect();
-    assert!(matches!(&arena.nodes[values[0]], Node::Sequence(items) if items.len() == 1));
-    assert!(matches!(&arena.nodes[values[1]], Node::Set(members) if members.len() == 1));
+    assert_matches!(&arena.nodes[values[0]], Node::Sequence(items) if items.len() == 1);
+    assert_matches!(&arena.nodes[values[1]], Node::Set(members) if members.len() == 1);
     assert_eq!(values[2], roots[0], "the alias shares the open mapping");
     assert_eq!(arena.checked_at_close, [3]);
     assert!(

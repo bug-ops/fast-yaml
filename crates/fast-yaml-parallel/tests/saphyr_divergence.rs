@@ -4,6 +4,8 @@
 //! Column-0 `---` ends an unindented top-level block scalar in both engines since saphyr 0.3.4
 //! (#552). Update deliberately.
 
+use std::assert_matches;
+
 use fast_yaml_core::limits::{MaxDocuments, ParseLimits};
 use fast_yaml_core::{LimitKind, ParseError, Parser, Value};
 use fast_yaml_parallel::{Config, Error, Workers, parse_parallel, parse_parallel_with_config};
@@ -243,7 +245,7 @@ fn max_documents_counts_documents_after_a_top_level_block_scalar() {
         max_documents: MaxDocuments::new(2).unwrap(),
         ..ParseLimits::default()
     });
-    assert!(matches!(
+    assert_matches!(
         parse_parallel_with_config(input, &config),
         Err(Error::Parse {
             source: ParseError::LimitExceeded {
@@ -252,7 +254,7 @@ fn max_documents_counts_documents_after_a_top_level_block_scalar() {
             },
             ..
         })
-    ));
+    );
 }
 
 #[test]

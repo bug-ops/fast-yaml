@@ -1,5 +1,7 @@
 //! The shared host-graph walker: collisions, depth, and cycles as anchors and aliases.
 
+use std::assert_matches;
+
 use fast_yaml_core::{
     DumpBudget, DumpDocument, DumpError, Emitter, EmitterConfig, Failure, HostShape, HostTracker,
     HostWalker, Layout, LimitKind, MaxDepth, MaxDumpNodes, MaxOutputBytes, Step, Value, walk_host,
@@ -219,7 +221,7 @@ fn a_deep_acyclic_graph_is_listed_once() {
         listed: 0,
     };
     let result: Result<_, DumpError> = walk_host(&mut graph, 0, &mut DumpBudget::default());
-    assert!(matches!(result, Err(DumpError::Limit(LimitKind::Depth(_)))));
+    assert_matches!(result, Err(DumpError::Limit(LimitKind::Depth(_))));
     assert_eq!(graph.listed, MaxDepth::DEFAULT.get());
 }
 

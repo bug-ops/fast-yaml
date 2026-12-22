@@ -58,12 +58,13 @@ impl Parser {
     /// # Examples
     ///
     /// ```
+    /// use std::assert_matches;
     /// use fast_yaml_core::{ParseError, Parser};
     /// use fast_yaml_core::limits::{MaxDepth, ParseLimits};
     ///
     /// let limits = ParseLimits { max_depth: MaxDepth::new(1).unwrap(), ..ParseLimits::default() };
     /// let err = Parser::parse_str_with_limits("[[1]]", &limits).unwrap_err();
-    /// assert!(matches!(err, ParseError::LimitExceeded { .. }));
+    /// assert_matches!(err, ParseError::LimitExceeded { .. });
     /// ```
     pub fn parse_str_with_limits(input: &str, limits: &ParseLimits) -> ParseResult<Option<Value>> {
         let docs = Self::parse_all_with_budget(input, &StreamBudget::new(*limits))?;

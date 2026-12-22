@@ -790,6 +790,7 @@ pub struct ParseLimits {
 /// Documents are counted per stream, so clones used for separate chunks share one count:
 ///
 /// ```
+/// use std::assert_matches;
 /// use fast_yaml_core::{LimitKind, ParseError, Parser};
 /// use fast_yaml_core::limits::{MaxDocuments, ParseLimits, StreamBudget};
 ///
@@ -797,7 +798,7 @@ pub struct ParseLimits {
 /// let budget = StreamBudget::new(limits);
 /// assert!(Parser::parse_all_with_budget("a: 1\n---\nb: 2\n", &budget).is_ok());
 /// let err = Parser::parse_all_with_budget("---\nc: 3\n---\nd: 4\n", &budget.clone()).unwrap_err();
-/// assert!(matches!(err, ParseError::LimitExceeded { kind: LimitKind::Documents(_), .. }));
+/// assert_matches!(err, ParseError::LimitExceeded { kind: LimitKind::Documents(_), .. });
 /// ```
 #[derive(Debug, Clone)]
 pub struct StreamBudget {
