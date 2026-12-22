@@ -13,7 +13,6 @@ use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
-use anyhow::{Context, Result};
 use fast_yaml_core::fs::DisplayPath;
 use fast_yaml_core::limits::{MaxInputBytes, ParseLimits};
 use fast_yaml_core::{LimitKind, ParseError};
@@ -39,7 +38,7 @@ use crate::commands::lint::{Verdict, report_source};
 use crate::commands::ordered::{NodeShare, run_ordered};
 use crate::config::CommonConfig;
 use crate::discovery::FileDiscovery;
-use crate::error::{ExitCode, RaiseHint};
+use crate::error::{Doing, ExitCode, RaiseHint, Result, WhileDoing as _};
 use crate::invocation::BatchTarget;
 use crate::io::OutputWriter;
 use crate::io::output::{OutputSink, stderr_sink};
@@ -62,10 +61,10 @@ enum FileFailure {
 }
 
 impl FileFailure {
-    fn hint(&self) -> Option<RaiseHint> {
+    const fn hint(&self) -> Option<RaiseHint> {
         match self {
-            Self::Read { source, .. } => RaiseHint::of(source),
-            Self::Lint { source, .. } => RaiseHint::of(source),
+            Self::Read { source, .. } => RaiseHint::of_parallel(source),
+            Self::Lint { source, .. } => RaiseHint::of_lint(source),
         }
     }
 }
@@ -128,7 +127,7 @@ fn drive<P, X, E: Write>(
             Err(failed) => {
                 let Failed { failure, salvage } = *failed;
                 verdict = verdict.worst(Verdict::Fail);
-                writeln!(err, "{failure}").context("Failed to write to stderr")?;
+                writeln!(err, "{failure}").doing(|| Doing::WriteStderr)?;
                 Entry::Failed(salvage)
             }
             Ok(Linted {
@@ -353,12 +352,11 @@ pub fn execute_lint_batch(
     scan_ahead: ScanAheadPolicy,
     output: &OutputWriter,
 ) -> Result<ExitCode> {
-    let discovery = FileDiscovery::new(target.discovery.clone())
-        .context("Failed to initialize file discovery")?;
+    let discovery = FileDiscovery::new(target.discovery.clone()).doing(|| Doing::InitDiscovery)?;
 
     let files = discovery
         .discover_source(&target.source)
-        .context("Failed to discover files")?;
+        .doing(|| Doing::DiscoverFiles)?;
 
     let workers = target.workers.threads();
     tracing::debug!(
@@ -366,7 +364,7 @@ pub fn execute_lint_batch(
         workers = workers.get(),
         "discovered files for a lint batch"
     );
-    let pool = shared_pool(workers).context("Failed to build thread pool")?;
+    let pool = shared_pool(workers).doing(|| Doing::BuildThreadPool)?;
 
     let mut file_paths: Vec<PathBuf> = files.iter().map(|f| f.path.clone()).collect();
     // Every format lists files in path order, whatever order they were named or found in
@@ -455,7 +453,7 @@ impl OutputFormat for TextOutput {
                 writeln!(out, "{}:", DisplayPath::new(path))
                     .and_then(|()| write!(out, "{rendered}"))
                     .and_then(|()| out.flush())
-                    .context("Failed to write lint output")?;
+                    .doing(|| Doing::WriteLintOutput)?;
             }
             Ok(Verdict::Pass)
         })
@@ -494,10 +492,7 @@ impl OutputFormat for ReportOutput {
         err: E,
         reports: impl Iterator<Item = FileReport<Vec<Diagnostic>, Diagnostic>>,
     ) -> Result<Verdict> {
-        let mut writer = self
-            .format
-            .writer(out)
-            .context("Failed to write lint output")?;
+        let mut writer = self.format.writer(out).doing(|| Doing::WriteLintOutput)?;
         let verdict = drive(reports, err, |path, entry, err| {
             let diagnostics = match entry {
                 Entry::Linted(diagnostics) => diagnostics,
@@ -510,16 +505,16 @@ impl OutputFormat for ReportOutput {
                             source: &source,
                             diagnostics: &diagnostics,
                         })
-                        .context("Failed to write lint output")?;
+                        .doing(|| Doing::WriteLintOutput)?;
                     Ok(Verdict::Pass)
                 }
                 Err(error) => {
-                    writeln!(err, "error: {error:#}").context("Failed to write to stderr")?;
+                    writeln!(err, "error: {}", error.one_line()).doing(|| Doing::WriteStderr)?;
                     Ok(Verdict::Fail)
                 }
             }
         })?;
-        writer.finish().context("Failed to write lint output")?;
+        writer.finish().doing(|| Doing::WriteLintOutput)?;
         Ok(verdict)
     }
 }
@@ -551,7 +546,7 @@ impl OutputFormat for JsonOutput {
         let mut serializer = serde_json::Serializer::with_formatter(out, PrettyFormatter::new());
         let mut array = (&mut serializer)
             .serialize_seq(None)
-            .context("Failed to write lint output")?;
+            .doing(|| Doing::WriteLintOutput)?;
 
         let verdict = drive(reports, err, |path, entry, _err| {
             let file = path.display().to_string();
@@ -562,16 +557,16 @@ impl OutputFormat for JsonOutput {
             for finding in Findings::Given(&findings).iter() {
                 array
                     .serialize_element(&JsonDiagnostic::new(&finding, Some(&file)))
-                    .context("Failed to write lint output")?;
+                    .doing(|| Doing::WriteLintOutput)?;
             }
             Ok(Verdict::Pass)
         })?;
 
-        array.end().context("Failed to write lint output")?;
+        array.end().doing(|| Doing::WriteLintOutput)?;
         let mut out = serializer.into_inner();
         writeln!(out)
             .and_then(|()| out.flush())
-            .context("Failed to write lint output")?;
+            .doing(|| Doing::WriteLintOutput)?;
         Ok(verdict)
     }
 }

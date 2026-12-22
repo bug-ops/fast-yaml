@@ -30,6 +30,10 @@ const TEXT: usize = 256 << 10;
 const SLOWER_THAN_REFERENCE: u32 = 200;
 /// Below this a time is noise, however many times the reference it is.
 const NOISE: Duration = Duration::from_millis(50);
+/// Most schemas nested around the leaf of a rescanned schema.
+const SHAPE_LEVELS: usize = 24;
+/// Most time a file within every budget may take, sanitizers included.
+const ACCEPTED_TIME: Duration = Duration::from_secs(30);
 
 fn schema_of(count: usize, pattern: &str) -> String {
     let properties: serde_json::Map<String, serde_json::Value> = (0..count)
@@ -55,7 +59,56 @@ fn lint_time(dir: &Path, pattern: &str, text: &str) -> Option<Duration> {
     Some(started.elapsed())
 }
 
-// The input is a pattern, then a NUL byte, then the text it is matched against. The pattern is
+/// A schema whose `unevaluated*`, `if` and `anyOf` make jsonschema validate subschemas again,
+/// nested as the letters of `shape` say around a leaf that recurses.
+fn rescanned_schema(shape: &str) -> String {
+    let mut schema = serde_json::json!({
+        "properties": {"a": {"pattern": "^[a-z]*$"}, "child": {"$ref": "#/$defs/t"}},
+        "items": {"type": "integer"}
+    });
+    let mut definitions = serde_json::Map::new();
+    for (level, letter) in shape.chars().take(SHAPE_LEVELS).enumerate() {
+        schema = match letter {
+            'i' => serde_json::json!({"unevaluatedItems": false, "allOf": [schema]}),
+            'o' => serde_json::json!({"anyOf": [schema, {"type": "null"}]}),
+            'f' => serde_json::json!({"if": {"required": ["a"]}, "then": schema}),
+            'r' => {
+                let name = format!("r{level}");
+                definitions.insert(name.clone(), schema);
+                serde_json::json!({"$ref": format!("#/$defs/{name}")})
+            }
+            _ => serde_json::json!({"unevaluatedProperties": {}, "allOf": [schema]}),
+        };
+    }
+    definitions.insert("t".into(), schema);
+    serde_json::json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$ref": "#/$defs/t",
+        "$defs": definitions
+    })
+    .to_string()
+}
+
+/// A rescanned schema that loads is validated, or refused, in bounded time.
+fn check_rescans(dir: &Path, shape: &str) {
+    let Ok(schema) = load(dir, &rescanned_schema(shape)) else {
+        return;
+    };
+    let text = "a".repeat(64 << 10);
+    let mut document = format!("{{a: {text}}}");
+    for _ in 0..shape.len().min(SHAPE_LEVELS) {
+        document = format!("{{a: {text:.64}, child: {document}}}");
+    }
+    let linter = Linter::with_config(LintConfig::new().with_schema(Arc::new(schema)));
+    let started = Instant::now();
+    let _ = linter.lint(&document);
+    let taken = started.elapsed();
+    assert!(taken <= ACCEPTED_TIME, "{shape:?} took {taken:?}");
+}
+
+// A leading `~` makes the rest the shape of a rescanned schema (see `rescanned_schema`).
+//
+// Otherwise the input is a pattern, then a NUL byte, then the text it is matched against. The pattern is
 // put in a confined schema, as a discovered config file's is, and two things that the loader's
 // budgets promise are checked:
 // - what the loader accepts, repeated until it refuses, never held more than its bound;
@@ -63,6 +116,10 @@ fn lint_time(dir: &Path, pattern: &str, text: &str) -> Option<Duration> {
 //   text, so that a pattern the cost model undercounts is found by the ratio, not by an absolute
 //   ceiling that an input of fuzzer size cannot reach.
 fuzz_target!(|input: &str| {
+    if let Some(shape) = input.strip_prefix('~') {
+        check_rescans(SCHEMA_DIR.path(), shape);
+        return;
+    }
     let (pattern, text) = input.split_once('\0').unwrap_or((input, input));
     let dir = SCHEMA_DIR.path();
 

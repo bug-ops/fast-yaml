@@ -9,8 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Breaking Changes
 
+- Linter: discovered schemas can be refused for the cost of `format`, content, length, `const`, `enum`, `uniqueItems` and `unevaluated*`; some recursive `anyOf`/`oneOf` unions under `unevaluatedProperties` accepted before are refused (#879) (#878)
+- Linter: very long property names and numeric literals of a discovered schema are charged by their length (#879)
+- Linter: `patternProperties` on every mapping, `dependentRequired`/`dependencies` entries and JSON-escaped copied text are now charged to the discovered-schema limits, so some previously accepted files are refused (#879)
+- Node.js: `safeDump` writes own enumerable string keys only (#875)
+- Node.js: `safeDump` throws for a non-plain object with no own enumerable key instead of writing `{}` (#856)
+- Rust: `fast_yaml_parallel::Error`, `ParseError`, `EmitError`, `LintError` and `ConfigFileError` are exhaustive, and refused symlinks and hard links are separate `Error` variants (#868)
+- Rust: `fast_yaml_cli` functions return `CliError` instead of `anyhow::Error`; `error::format_error` and `RaiseHint::of` take `&CliError` (#868)
+- Rust core: `HostBuilder` uses a token per container kind, `check_pair` is split, `ContainerKind` is removed and `TapeReader` is generic (#869)
+- Rust parallel: `plan_parallel_load` and `ParallelPlan` are replaced by `load_parallel` (#876) (#854)
 - CLI: explicit file arguments and `--stdin-files` of batch `lint` are reported in path order instead of argument order (#874) (#882)
-- Linter: schema patterns of a discovered schema beyond the pattern budgets, and Unicode word-boundary patterns above 64 NFA states, are refused (#872) (#873) (#882)
+- Linter: schema patterns of a discovered schema beyond the pattern budgets are refused (#872) (#873) (#882)
 - Core/Python/Node.js/CLI: blank, BOM-only, comment-only and `...`-only streams load as zero documents; `fy convert` rejects them, `fy parse --stats` prints nothing, and the schema rule and custom `DocumentRule`s skip them (#844) (#859)
 - Rust core: `EventSource::null_when_empty` and `EventTape::implicit_null` are removed, `EventTape::is_empty` is added (#844) (#859)
 - Node.js: `safeDump` writes `Date` as an ISO 8601 string and throws for an invalid `Date`, `WeakRef` and async iterables (#843) (#859)
@@ -53,6 +62,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Rust core: `EventTape::append` and `Default` for `EventTape` (#876)
 - Python: public `fast_yaml.batch` module (#841) (#859)
 - Linter: `ReportFormat::writer` and `ReportWriter` for file-by-file reports (#853) (#859)
 - CLI: `fy lint --markdown` and `fy format --markdown` handle YAML front matter and fenced blocks in Markdown (#769) (#845)
@@ -99,6 +109,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Linter: Unicode word-boundary patterns above 64 NFA states in discovered schemas are no longer refused (#881)
+- CLI: a single-file error no longer repeats its cause (#880)
+- Python/Node.js: `parse_parallel`/`parseParallel` use less peak memory and load many small documents faster (#876) (#854)
 - CLI: batch `lint`, `--fix` and `--diff` list files in path order in every format, and a failing file is named once (#874) (#857) (#882)
 - CLI: batch `fy lint --format json` output is buffered (#850) (#859)
 - Linter: `fy lint --fix` applies all safe fixes in linear time, without the 100,000 fixes-per-pass cap; peak memory can be up to ~1.5x on some inputs (#851) (#859)

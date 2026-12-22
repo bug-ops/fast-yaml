@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
-use regex_automata::dfa::dense;
+use regex_automata::dfa::{dense, onepass};
 use regex_automata::nfa::thompson;
 use serde_json::Value as Json;
 
@@ -28,6 +28,8 @@ pub(super) const ENGINE_BYTES: usize = 1 << 20;
 /// Lazy DFA cache of one pattern, four times the dense DFA a pattern may need, so that the
 /// states of any search fit it.
 pub(super) const CACHE_BYTES: usize = 4 * DFA_BYTES;
+/// The matcher's default limit of the one-pass DFA it builds.
+const ONE_PASS_BYTES: usize = 1 << 20;
 /// Most bytes of the dense DFA of one pattern.
 const DFA_BYTES: usize = 256 << 10;
 /// The validator node of a pattern and the engine's fixed buffers.
@@ -41,13 +43,11 @@ const STRATEGY_BYTES: usize = 8192;
 const NFA_COPIES: usize = 2;
 const DFA_COPIES: usize = 4;
 
-/// Times one byte costs more when a search of a pattern with a Unicode word boundary leaves the
-/// DFA: it quits on any byte outside ASCII, and the search starts again on the NFA simulation,
-/// which runs at a few MB/s where a DFA runs at hundreds.
+/// Least times one byte costs more when a search of a pattern with a Unicode word boundary leaves
+/// the DFA: it quits on any byte outside ASCII, and the search starts again on the NFA
+/// simulation, which runs at a few MB/s where a DFA runs at hundreds. Its time per byte grows
+/// with the states of the NFA, so a larger NFA weighs one per state.
 const NFA_SEARCH_WEIGHT: usize = 64;
-/// Most states of the NFA of such a pattern: the simulation takes time per byte in proportion to
-/// them, which [`NFA_SEARCH_WEIGHT`] covers for this many.
-const NFA_SEARCH_STATES: usize = 64;
 
 /// Why a pattern is not accepted.
 #[derive(Clone, Copy)]
@@ -138,15 +138,10 @@ fn analyze_uncached(part: &str) -> Analysis {
         return Analysis::COUNTED;
     };
     // The DFA quits on any byte outside ASCII at a Unicode word boundary, and the search then
-    // runs on the NFA simulation, which takes time per byte in proportion to its states
-    let scan = if nfa.look_set_any().contains_word_unicode() {
-        if nfa.states().len() > NFA_SEARCH_STATES {
-            return Analysis {
-                bytes: Err(Refusal::TooComplex),
-                scan: 1,
-            };
-        }
-        NFA_SEARCH_WEIGHT
+    // runs on the NFA simulation
+    let word_boundary = nfa.look_set_any().contains_word_unicode();
+    let scan = if word_boundary {
+        NFA_SEARCH_WEIGHT.max(nfa.states().len())
     } else {
         1
     };
@@ -154,6 +149,17 @@ fn analyze_uncached(part: &str) -> Analysis {
         .unicode_word_boundary(true)
         .dfa_size_limit(Some(DFA_BYTES))
         .determinize_size_limit(Some(DFA_BYTES));
+    // A pattern anchored at a Unicode word boundary is also searched by a one-pass DFA, which the
+    // dense one, quitting outside ASCII, says nothing about
+    let one_pass = if word_boundary {
+        let config = onepass::Config::new().size_limit(Some(ONE_PASS_BYTES));
+        let built = onepass::Builder::new()
+            .configure(config)
+            .build_from_nfa(nfa.clone());
+        built.map_or(0, |dfa| dfa.memory_usage())
+    } else {
+        0
+    };
     let bytes = dense::Builder::new()
         .configure(config)
         .build_from_nfa(&nfa)
@@ -163,6 +169,7 @@ fn analyze_uncached(part: &str) -> Analysis {
                 .saturating_add(STRATEGY_BYTES)
                 .saturating_add(NFA_COPIES.saturating_mul(nfa.memory_usage()))
                 .saturating_add(DFA_COPIES.saturating_mul(dfa.memory_usage()))
+                .saturating_add(one_pass)
         });
     Analysis { bytes, scan }
 }
@@ -336,8 +343,6 @@ mod tests {
             assert!(pattern_bytes(pattern).is_err(), "{pattern}");
         }
         assert!(pattern_bytes("^[ab]*a[ab]{3}c$").is_ok());
-        // A search that leaves the DFA runs on the NFA, which only a small one may
-        assert!(pattern_bytes(r"\b(?:a |b ){1,200}0|Q0").is_err());
     }
 
     #[test]
@@ -357,6 +362,7 @@ mod tests {
             r".*foo",
             r"\bfoo\b",
             r"^\w+\b$",
+            r"^[\p{L}]+\b",
             r"(?-u:\b)a",
             r"(?m)^a$",
             r"\Aab\z",
@@ -376,6 +382,32 @@ mod tests {
         assert_eq!(scan_weight("^[a-z]+$"), 1);
         // Each part of `^(?=X)Y` scans the string
         assert_eq!(scan_weight("^(?=[a-z])(?=.*b)[a-z]+$"), 3);
+    }
+
+    #[test]
+    fn the_weight_of_a_word_boundary_grows_with_the_states() {
+        assert!(pattern_bytes(r"^[\p{L}]+\b").is_ok());
+        assert!(scan_weight(r"^[\p{L}]+\b") > NFA_SEARCH_WEIGHT);
+        let weights: Vec<usize> = [1, 8, 16, 32, 64]
+            .into_iter()
+            .map(|most| scan_weight(&format!(r"\b(?:a |b ){{1,{most}}}0")))
+            .collect();
+        assert!(weights.is_sorted(), "{weights:?}");
+        assert!(weights[4] > weights[0], "{weights:?}");
+
+        // Accepted whatever the size of its NFA, and charged a unit per state
+        let large = r"\b(?:a |b ){1,200}0|Q0";
+        assert!(pattern_bytes(large).is_ok());
+        let Form::Engine(text) = form(large) else {
+            panic!("{large} is not searched by the engine");
+        };
+        let states = thompson::Compiler::new()
+            .build(&text)
+            .unwrap()
+            .states()
+            .len();
+        assert!(states > NFA_SEARCH_WEIGHT);
+        assert!(scan_weight(large) >= states);
     }
 
     #[test]

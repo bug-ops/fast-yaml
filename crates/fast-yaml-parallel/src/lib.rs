@@ -86,6 +86,7 @@ mod io;
 #[cfg(feature = "markdown")]
 #[cfg_attr(docsrs, doc(cfg(feature = "markdown")))]
 pub mod markdown;
+mod pipeline;
 mod pool;
 mod result;
 mod scan_ahead;
@@ -102,7 +103,7 @@ pub use error::{Error, ErrorKind, Result};
 pub use fast_yaml_core::Value;
 pub use fast_yaml_core::events::EventTape;
 pub use fast_yaml_core::limits::{MaxDocuments, MaxInputBytes};
-pub use processor::ParallelPlan;
+pub use pipeline::{Blocking, DirectLoad, Inline, ParallelLoad, load_parallel};
 
 // File-level parallelism
 pub use files::{
@@ -191,6 +192,9 @@ pub fn parse_parallel_with_config(input: &str, config: &Config) -> Result<Vec<Va
 /// Records the parser events of multi-document YAML in parallel, for a binding that builds its own
 /// values on the calling thread.
 ///
+/// All tapes are recorded before this returns; [`load_parallel`] overlaps recording with the replay
+/// and holds only a window of tapes.
+///
 /// Replay the tapes with a [`TapeReader`](fast_yaml_core::events::TapeReader) and
 /// [`load_documents`](fast_yaml_core::host_load::load_documents). Replay raises the error a
 /// sequential load raises, at the same position: a stream that fails in any chunk is recorded
@@ -217,26 +221,6 @@ pub fn parse_parallel_with_config(input: &str, config: &Config) -> Result<Vec<Va
 /// ```
 pub fn parse_parallel_tapes(input: &str, config: &Config) -> Result<Vec<EventTape>> {
     processor::record_parallel(input, config)
-}
-
-/// Like [`parse_parallel_tapes`] for a host that can load text itself: when nothing would run in
-/// parallel it records no events and answers [`ParallelPlan::Direct`].
-///
-/// # Errors
-///
-/// Like [`parse_parallel_tapes`].
-///
-/// # Examples
-///
-/// ```
-/// use fast_yaml_parallel::{Config, ParallelPlan, plan_parallel_load};
-///
-/// let plan = plan_parallel_load("foo: 1", &Config::default())?;
-/// assert!(matches!(plan, ParallelPlan::Direct));
-/// # Ok::<(), Box<dyn std::error::Error>>(())
-/// ```
-pub fn plan_parallel_load(input: &str, config: &Config) -> Result<ParallelPlan> {
-    processor::plan_parallel(input, config)
 }
 
 /// Process multiple YAML files in parallel.

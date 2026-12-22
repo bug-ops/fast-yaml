@@ -1,6 +1,6 @@
-use anyhow::{Context, Result};
+use crate::error::{CliError, Doing, Result, WhileDoing as _};
 use fast_yaml_core::decode_input_owned;
-use fast_yaml_core::fs::{DisplayPath, ReadFileError, read_bounded};
+use fast_yaml_core::fs::{ReadFileError, read_bounded};
 use fast_yaml_core::limits::MaxInputBytes;
 use fast_yaml_parallel::{FileId, read_file_identified};
 use std::io;
@@ -64,8 +64,8 @@ impl InputSource {
 
     /// Read from file; the read never buffers more than `max` bytes plus one
     pub fn from_file(path: &Path, max: MaxInputBytes) -> Result<Self> {
-        let (content, id) = read_file_identified(path, max)
-            .with_context(|| format!("Failed to read file: {}", DisplayPath::new(path)))?;
+        let (content, id) =
+            read_file_identified(path, max).doing(|| Doing::ReadFile(path.to_path_buf()))?;
 
         Ok(Self {
             content,
@@ -80,13 +80,13 @@ impl InputSource {
     pub fn from_stdin(max: MaxInputBytes) -> Result<Self> {
         let bytes = read_bounded(io::stdin().lock(), max, 0)
             .map_err(|error| match error {
-                // typed causes stay downcastable for the raise hint
-                ReadFileError::TooLarge(too_large) => anyhow::Error::new(too_large),
-                ReadFileError::Io(io) => anyhow::Error::new(io),
-                other => anyhow::Error::new(other),
+                // the typed causes keep their raise hint
+                ReadFileError::TooLarge(too_large) => CliError::InputTooLarge(too_large),
+                ReadFileError::Io(io) => CliError::Io(io),
+                other => CliError::ReadInput(other),
             })
-            .context("Failed to read from stdin")?;
-        let content = decode_input_owned(bytes).context("Failed to read from stdin")?;
+            .doing(|| Doing::ReadStdin)?;
+        let content = decode_input_owned(bytes).doing(|| Doing::ReadStdin)?;
 
         Ok(Self {
             content,
@@ -148,10 +148,7 @@ mod tests {
         assert!(InputSource::from_file(temp_file.path(), exact).is_ok());
         let below = MaxInputBytes::new(6).unwrap();
         let err = InputSource::from_file(temp_file.path(), below).unwrap_err();
-        assert!(
-            crate::error::RaiseHint::of(err.as_ref()).is_some(),
-            "{err:?}"
-        );
+        assert!(crate::error::RaiseHint::of(&err).is_some(), "{err:?}");
     }
 
     #[test]

@@ -1,9 +1,9 @@
-use anyhow::{Context, Result};
 use fast_yaml_cli::convert::json_to_yaml;
 use fast_yaml_core::limits::ParseLimits;
 use fast_yaml_core::{KeyDomain, LoadOptions, Parser, value_to_json};
 
 use crate::cli::{ConvertFormat, JsonOutput};
+use crate::error::{CliError, Doing, Result, WhileDoing as _};
 use crate::io::{InputSource, OutputWriter};
 
 /// Convert command implementation
@@ -35,10 +35,10 @@ impl ConvertCommand {
         // Parse all YAML documents to support multi-document streams
         let options = LoadOptions::new().with_keys(KeyDomain::StringKeys);
         let docs = Parser::parse_all_with_options(input.as_str(), &self.limits, options)
-            .context("Failed to parse YAML")?;
+            .doing(|| Doing::ParseYaml)?;
 
         if docs.is_empty() {
-            return Err(anyhow::anyhow!("Empty YAML document"));
+            return Err(CliError::EmptyStream);
         }
 
         let json_value = if docs.len() == 1 {
@@ -55,7 +55,7 @@ impl ConvertCommand {
             JsonOutput::Pretty => serde_json::to_string_pretty(&json_value),
             JsonOutput::Compact => serde_json::to_string(&json_value),
         }
-        .context("Failed to serialize JSON")?;
+        .doing(|| Doing::SerializeJson)?;
 
         // Add trailing newline for JSON
         json_string.push('\n');
@@ -103,8 +103,8 @@ mod tests {
         let err = cmd.execute(&input, &output).unwrap_err();
 
         assert!(
-            format!("{err:#}").contains("is not the file that was read"),
-            "{err:#}"
+            err.one_line().contains("is not the file that was read"),
+            "{err:?}"
         );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "REPLACEMENT\n");
     }

@@ -10,11 +10,12 @@
 use crate::event_loader;
 use crate::limits;
 use crate::{check_output_len, check_output_size};
+use fast_yaml_core::events::TapeReader;
 use fast_yaml_core::limits::{AliasBytes, Depth, Documents, InputBytes, ScanAhead};
 use fast_yaml_core::{DumpDocument, Emitter, EmitterConfig, Layout, MaxDocuments};
 use fast_yaml_parallel::{
-    Config as RustParallelConfig, Error as ParallelError, MIN_PARALLEL_ITEMS, ParallelPlan,
-    WorkerCount, Workers, parse_parallel_tapes, plan_parallel_load, shared_pool,
+    Blocking, Config as RustParallelConfig, DirectLoad, Error as ParallelError, MIN_PARALLEL_ITEMS,
+    ParallelLoad, WorkerCount, Workers, load_parallel, shared_pool,
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -237,6 +238,15 @@ fn auto_tune_threads(doc_count: usize, avg_doc_size: usize) -> WorkerCount {
 /// GIL, which at this size is shorter than the interpreter's switch interval.
 const MAX_DIRECT_LOAD_BYTES: usize = 64 * 1024;
 
+/// Releases the GIL while [`load_parallel`] parses or waits.
+struct Detached<'py>(Python<'py>);
+
+impl Blocking for Detached<'_> {
+    fn run<T: Send>(&self, work: impl FnOnce() -> T + Send) -> T {
+        self.0.detach(work)
+    }
+}
+
 /// Parse multi-document YAML in parallel.
 ///
 /// Automatically splits YAML documents at '---' boundaries and
@@ -272,23 +282,24 @@ fn parse_parallel(
     config: Option<PyParallelConfig>,
 ) -> PyResult<Py<PyAny>> {
     let config = config.map_or_else(RustParallelConfig::new, |cfg| cfg.inner);
-    let plan = py
-        .detach(|| {
-            if source.len() <= MAX_DIRECT_LOAD_BYTES {
-                plan_parallel_load(source, &config)
-            } else {
-                parse_parallel_tapes(source, &config).map(ParallelPlan::Tapes)
-            }
-        })
-        .map_err(|error| match error {
-            // Worded like the sequential loaders.
-            ParallelError::Parse { source, .. } => event_loader::limit_err(&source),
-            other => PyValueError::new_err(other.to_string()),
-        })?;
+    let direct = if source.len() <= MAX_DIRECT_LOAD_BYTES {
+        DirectLoad::Allowed
+    } else {
+        DirectLoad::Refused
+    };
+    let loaded = load_parallel(source, &config, direct, &Detached(py), |events| {
+        event_loader::load_tapes(py, events)
+    })
+    .map_err(|error| match error {
+        // Worded like the sequential loaders.
+        ParallelError::Parse { source, .. } => event_loader::limit_err(&source),
+        other => PyValueError::new_err(other.to_string()),
+    })?;
 
-    let documents = match plan {
-        ParallelPlan::Direct => event_loader::load_all(py, source, config.parse_limits())?,
-        ParallelPlan::Tapes(tapes) => event_loader::load_tapes(py, tapes)?,
+    let documents = match loaded {
+        ParallelLoad::Direct => event_loader::load_all(py, source, config.parse_limits())?,
+        ParallelLoad::Loaded(documents) => documents?,
+        ParallelLoad::Failed(tapes) => event_loader::load_tapes(py, TapeReader::new(tapes))?,
     };
     Ok(PyList::new(py, &documents)?.into_any().unbind())
 }

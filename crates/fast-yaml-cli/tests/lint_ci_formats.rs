@@ -146,6 +146,22 @@ fn unreadable_input_still_prints_a_report() {
 }
 
 #[test]
+fn unreadable_input_prints_its_cause_once_per_stream() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("latin1.yaml");
+    fs::write(&path, b"a: \xff\xfe\xff\n").unwrap();
+    let out = run("parsable", &[&path], None);
+    assert_eq!(out.code, Some(1), "{}", out.stderr);
+    for stream in [&out.stdout, &out.stderr] {
+        assert_eq!(
+            stream.matches("invalid utf-8 sequence").count(),
+            1,
+            "{stream}"
+        );
+    }
+}
+
+#[test]
 fn batch_results_are_sorted_by_path() {
     let dir = TempDir::new().unwrap();
     for name in ["c.yaml", "a.yaml", "b.yaml"] {

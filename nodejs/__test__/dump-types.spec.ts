@@ -33,6 +33,98 @@ describe('safeDump rejects values with no YAML form', () => {
   });
 });
 
+describe('plain objects and instances without own keys', () => {
+  const empty = (name: string) =>
+    `cannot serialize to YAML: a JavaScript ${name} instance has no own enumerable properties`;
+
+  it.each([
+    ['Object.create(Object.prototype)', Object.create(Object.prototype)],
+    ['a null-prototype object of another realm', runInNewContext('Object.create(null)')],
+  ])('writes %s as an empty mapping', (_, value) => {
+    expect(safeDump(value)).toBe('{}\n');
+  });
+
+  const nullPrototype = Object.assign(Object.create(null), { a: 1 });
+  class Base {}
+
+  it.each([
+    ['an object over a null-prototype object with data', Object.create(nullPrototype), 'object'],
+    ['an object over a literal', Object.create({ a: 1 }), 'object'],
+    [
+      'an object over a literal of another realm',
+      runInNewContext('Object.create({a:1})'),
+      'object',
+    ],
+    ['a class instance of another realm', runInNewContext('new (class Far {})()'), 'Far'],
+    ['an instance of an anonymous class', new (class {})(), 'object'],
+    ['an instance of a subclass', new (class Derived extends Base {})(), 'Derived'],
+  ])('rejects %s', (_, value, name) => {
+    expect(() => safeDump(value)).toThrow(empty(name));
+  });
+
+  it('writes only own keys while Object.prototype carries an enumerable one', () => {
+    let output: string;
+    // Writable, or the assertion library itself cannot assign its own properties.
+    Object.defineProperty(Object.prototype, 'polluted', {
+      value: 'yes',
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+    try {
+      output = safeDump({ a: 1, b: [{}] });
+    } finally {
+      Reflect.deleteProperty(Object.prototype, 'polluted');
+    }
+    expect(output).toBe('a: 1\nb:\n  - {}\n');
+  });
+
+  class Hidden {
+    #x = 1;
+    read(): number {
+      return this.#x;
+    }
+  }
+
+  it.each([
+    ['a URL', new URL('http://a.b/'), 'URL'],
+    ['a Date', new Date(0), 'Date'],
+    ['a private-field instance', new Hidden(), 'Hidden'],
+    ['a proxy of a private-field instance', new Proxy(new Hidden(), {}), 'Hidden'],
+  ])('rejects a proxy around %s', (_, target, name) => {
+    expect(() => safeDump(new Proxy(target, {}))).toThrow(empty(name));
+    expect(() => safeDumpAll([{ v: new Proxy(target, {}) }])).toThrow(empty(name));
+  });
+
+  it.each([
+    ['a literal', {}],
+    ['a null-prototype object', Object.create(null)],
+    ['a literal of another realm', runInNewContext('({})')],
+  ])('writes a proxy around %s as an empty mapping', (_, target) => {
+    expect(safeDump(new Proxy(target, {}))).toBe('{}\n');
+  });
+
+  it('writes the own fields of a proxied instance', () => {
+    class Point {
+      x = 1;
+    }
+    expect(safeDump(new Proxy(new Point(), {}))).toBe('x: 1\n');
+  });
+
+  it('lets an exception of a proxy trap reach the caller unchanged', () => {
+    class TrapError extends Error {}
+    const proxy = new Proxy(
+      {},
+      {
+        ownKeys: () => {
+          throw new TrapError('trap');
+        },
+      }
+    );
+    expect(() => safeDump(proxy)).toThrow(TrapError);
+  });
+});
+
 describe('safeDumpAll budget', () => {
   it.each([5e7, 2 ** 32 - 1])('rejects a sparse array of length %d at once', (length) => {
     const documents: unknown[] = [];

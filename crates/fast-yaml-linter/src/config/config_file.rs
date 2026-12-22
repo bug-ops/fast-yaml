@@ -189,7 +189,6 @@ impl std::fmt::Display for TopLevelKey {
 
 /// Errors from config file loading.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum ConfigFileError {
     /// I/O error reading config file.
     #[error("failed to read config file '{}'", DisplayPath::new(.path))]

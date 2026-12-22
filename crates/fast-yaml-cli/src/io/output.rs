@@ -1,11 +1,10 @@
-use anyhow::{Context, Result};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use fast_yaml_core::fs::DisplayPath;
 use fast_yaml_parallel::{AtomicFile, FileId};
 
 use super::input::InputOrigin;
+use crate::error::{Doing, Result, UsageError, WhileDoing as _};
 
 /// Destination for output data
 #[derive(Debug)]
@@ -105,9 +104,7 @@ impl OutputWriter {
                 Ok(writer)
             }
             WriteTarget::InPlace => {
-                let path = origin
-                    .path()
-                    .ok_or_else(|| anyhow::anyhow!("--in-place requires a file argument"))?;
+                let path = origin.path().ok_or(UsageError::InPlaceWithoutFile)?;
                 Ok(Self {
                     destination: OutputDestination::File(path.to_path_buf()),
                     read_as: origin.file_id(),
@@ -147,7 +144,7 @@ impl OutputWriter {
                 let mut sink = self.sink()?;
                 sink.write_all(content.as_bytes())
                     .and_then(|()| sink.flush())
-                    .context("Failed to write output")?;
+                    .doing(|| Doing::WriteOutput)?;
                 sink.finish()
             }
         }
@@ -163,7 +160,7 @@ impl OutputWriter {
         let mut sink = self.sink()?;
         sink.write_all(content.as_bytes())
             .and_then(|()| sink.flush())
-            .context("Failed to write lint output")?;
+            .doing(|| Doing::WriteLintOutput)?;
         sink.finish()
     }
 
@@ -179,10 +176,9 @@ impl OutputWriter {
     /// Returns an error if the temporary file for a file destination cannot be created.
     pub fn sink(&self) -> Result<OutputSink> {
         let kind = match &self.destination {
-            OutputDestination::File(path) => SinkKind::File(
-                AtomicFile::create(path)
-                    .with_context(|| format!("Failed to write file: {}", DisplayPath::new(path)))?,
-            ),
+            OutputDestination::File(path) => {
+                SinkKind::File(AtomicFile::create(path).doing(|| Doing::WriteFile(path.clone()))?)
+            }
             OutputDestination::Stdout => SinkKind::Stdout,
             OutputDestination::Stderr => SinkKind::Stderr,
             OutputDestination::Null => SinkKind::Null,
@@ -213,10 +209,7 @@ impl OutputWriter {
         };
         let identity = FileIdentity::of(destination);
         if inputs.into_iter().any(|input| identity.is(input)) {
-            anyhow::bail!(
-                "--output '{}' is also an input file; refusing to overwrite it",
-                DisplayPath::new(destination)
-            );
+            return Err(UsageError::OutputIsInput(destination.clone()).into());
         }
         Ok(())
     }
@@ -229,7 +222,7 @@ impl OutputWriter {
             fast_yaml_parallel::HardLinkPolicy::WriteInPlace,
             read_as,
         )
-        .with_context(|| format!("Failed to write file: {}", DisplayPath::new(path)))
+        .doing(|| Doing::WriteFile(path.to_path_buf()))
     }
 }
 
@@ -302,7 +295,7 @@ impl OutputSink {
     /// Returns an error if the file cannot be written.
     pub fn finish(self) -> Result<()> {
         match self.kind {
-            SinkKind::File(file) => file.commit().context("Failed to write the output file"),
+            SinkKind::File(file) => file.commit().doing(|| Doing::WriteOutputFile),
             SinkKind::Stdout | SinkKind::Stderr | SinkKind::Null => Ok(()),
         }
     }
@@ -447,6 +440,7 @@ mod tests {
     #[cfg(any(unix, windows))]
     #[test]
     fn test_in_place_write_refuses_a_file_swapped_after_the_read() {
+        use crate::error::CliError;
         use fast_yaml_core::limits::MaxInputBytes;
         use fast_yaml_parallel::AtomicWriteError;
 
@@ -461,9 +455,15 @@ mod tests {
 
         let err = writer.write("a: 1\n").unwrap_err();
 
+        let CliError::Context { source, .. } = err else {
+            panic!("{err:?}");
+        };
+        let CliError::Io(io_error) = *source else {
+            panic!("{source:?}");
+        };
         assert_matches!(
-            err.downcast_ref::<io::Error>()
-                .and_then(io::Error::get_ref)
+            io_error
+                .get_ref()
                 .and_then(|e| e.downcast_ref::<AtomicWriteError>()),
             Some(AtomicWriteError::TargetChanged(_))
         );

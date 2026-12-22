@@ -3,7 +3,7 @@
 use std::assert_matches;
 
 use fast_yaml_core::events::{EventStream, ScalarStyle, Tag};
-use fast_yaml_core::host_load::{ContainerKind, HostBuilder, Merge, Pair, load_documents};
+use fast_yaml_core::host_load::{HostBuilder, Merge, Pair, load_documents};
 use fast_yaml_core::{DocumentIndex, NormalizedInput, ParseError, ParseLimits, SourcePosition};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -16,7 +16,7 @@ enum Node {
         pairs: Vec<(usize, usize)>,
     },
     Set(Vec<usize>),
-    Open(ContainerKind),
+    Open,
 }
 
 #[derive(Debug)]
@@ -40,11 +40,19 @@ impl Arena {
         self.0.push(node);
         self.0.len() - 1
     }
+
+    fn open(&mut self) -> (usize, usize) {
+        let id = self.push(Node::Open);
+        (id, id)
+    }
 }
 
 impl HostBuilder for Arena {
     type Node = usize;
     type Error = Failure;
+    type OpenSequence = usize;
+    type OpenMapping = usize;
+    type OpenSet = usize;
 
     fn share(&mut self, node: &usize) -> usize {
         *node
@@ -63,8 +71,16 @@ impl HostBuilder for Arena {
         Ok(self.push(Node::Scalar(value.to_owned())))
     }
 
-    fn open(&mut self, kind: ContainerKind) -> Result<usize, Failure> {
-        Ok(self.push(Node::Open(kind)))
+    fn open_sequence(&mut self) -> Result<(usize, usize), Failure> {
+        Ok(self.open())
+    }
+
+    fn open_mapping(&mut self) -> Result<(usize, usize), Failure> {
+        Ok(self.open())
+    }
+
+    fn open_set(&mut self) -> Result<(usize, usize), Failure> {
+        Ok(self.open())
     }
 
     fn check_key(&mut self, key: &usize) -> Result<(), Failure> {
@@ -74,19 +90,19 @@ impl HostBuilder for Arena {
         }
     }
 
-    fn close_sequence(&mut self, sequence: &usize, items: Vec<usize>) -> Result<(), Failure> {
-        self.0[*sequence] = Node::Sequence(items);
+    fn close_sequence(&mut self, sequence: usize, items: Vec<usize>) -> Result<(), Failure> {
+        self.0[sequence] = Node::Sequence(items);
         Ok(())
     }
 
     fn close_mapping(
         &mut self,
-        mapping: &usize,
+        mapping: usize,
         merge: Option<Merge<usize>>,
         pairs: Vec<Pair<usize>>,
         _: DocumentIndex,
     ) -> Result<(), Failure> {
-        self.0[*mapping] = Node::Mapping {
+        self.0[mapping] = Node::Mapping {
             merge: merge.map(|merge| merge.value),
             pairs: pairs
                 .into_iter()
@@ -98,11 +114,11 @@ impl HostBuilder for Arena {
 
     fn close_set(
         &mut self,
-        set: &usize,
+        set: usize,
         members: Vec<(usize, SourcePosition)>,
         _: DocumentIndex,
     ) -> Result<(), Failure> {
-        self.0[*set] = Node::Set(members.into_iter().map(|(member, _)| member).collect());
+        self.0[set] = Node::Set(members.into_iter().map(|(member, _)| member).collect());
         Ok(())
     }
 }

@@ -1,13 +1,11 @@
 use std::time::Duration;
 
-use anyhow::{Context, Result};
-use fast_yaml_core::fs::DisplayPath;
 use fast_yaml_core::{Emitter, NormalizedInput};
 use fast_yaml_parallel::markdown::{MarkdownFiles, format_embedded};
 use fast_yaml_parallel::{CommentPolicy, Error as ParallelError};
 
 use crate::config::{CommonConfig, FormatterConfig};
-use crate::error::ExitCode;
+use crate::error::{Doing, ExitCode, Result, WhileDoing as _};
 use crate::io::{InputOrigin, InputSource, OutputWriter, WriteTarget};
 use crate::reporter::{BatchStats, ReportEvent, Reporter};
 
@@ -164,14 +162,13 @@ impl FormatCommand {
             |path| self.markdown.embeds(path),
         );
         let formatted = if embedded {
-            format_embedded(input.as_str(), format).with_context(|| {
-                input.file_path().map_or_else(
-                    || "Failed to format YAML".to_string(),
-                    |path| format!("Failed to format '{}'", DisplayPath::new(path)),
-                )
+            format_embedded(input.as_str(), format).doing(|| {
+                input.file_path().map_or(Doing::FormatYaml, |path| {
+                    Doing::FormatFile(path.to_path_buf())
+                })
             })?
         } else {
-            format(input.as_str()).context("Failed to format YAML")?
+            format(input.as_str()).doing(|| Doing::FormatYaml)?
         };
 
         let status = if formatted == input.as_str() {

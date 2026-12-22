@@ -5,7 +5,7 @@
 //! core-schema collection tags (`!!set`, `!!omap`, …).
 
 use fast_yaml_core::events::{EventStream, EventTape, ScalarStyle, Tag, TapeReader};
-use fast_yaml_core::host_load::{ContainerKind, HostBuilder, Merge, Pair, load_documents};
+use fast_yaml_core::host_load::{HostBuilder, Merge, Pair, load_documents};
 use fast_yaml_core::merge::{MergeError, MergeSource, MergeTarget, merge_into};
 use fast_yaml_core::{
     DocumentIndex, KeyError, NormalizedInput, ParseError, ParseLimits, SourcePosition,
@@ -41,8 +41,11 @@ pub fn load_all(py: Python<'_>, input: &str, limits: ParseLimits) -> PyResult<Ve
 /// # Errors
 ///
 /// Returns the first error in document order, as [`load_all`] would.
-pub fn load_tapes(py: Python<'_>, tapes: Vec<EventTape>) -> PyResult<Vec<Py<PyAny>>> {
-    load_documents(&mut PyBuilder::new(py), &mut TapeReader::new(tapes)).map_err(|e| e.0)
+pub fn load_tapes(
+    py: Python<'_>,
+    mut tapes: TapeReader<impl Iterator<Item = EventTape>>,
+) -> PyResult<Vec<Py<PyAny>>> {
+    load_documents(&mut PyBuilder::new(py), &mut tapes).map_err(|e| e.0)
 }
 
 /// A Python exception as the builder's error.
@@ -85,9 +88,12 @@ impl<'py> PyBuilder<'py> {
     }
 }
 
-impl HostBuilder for PyBuilder<'_> {
+impl<'py> HostBuilder for PyBuilder<'py> {
     type Node = Py<PyAny>;
     type Error = LoadError;
+    type OpenSequence = Bound<'py, PyList>;
+    type OpenMapping = Bound<'py, PyDict>;
+    type OpenSet = Bound<'py, PySet>;
 
     fn share(&mut self, node: &Py<PyAny>) -> Py<PyAny> {
         node.clone_ref(self.py)
@@ -107,13 +113,19 @@ impl HostBuilder for PyBuilder<'_> {
         Ok(self.share_nan(value))
     }
 
-    fn open(&mut self, kind: ContainerKind) -> Result<Py<PyAny>, LoadError> {
-        Ok(match kind {
-            ContainerKind::Sequence => PyList::empty(self.py).into_any(),
-            ContainerKind::Mapping => PyDict::new(self.py).into_any(),
-            ContainerKind::Set => PySet::empty(self.py)?.into_any(),
-        }
-        .unbind())
+    fn open_sequence(&mut self) -> Result<(Py<PyAny>, Bound<'py, PyList>), LoadError> {
+        let list = PyList::empty(self.py);
+        Ok((list.clone().into_any().unbind(), list))
+    }
+
+    fn open_mapping(&mut self) -> Result<(Py<PyAny>, Bound<'py, PyDict>), LoadError> {
+        let dict = PyDict::new(self.py);
+        Ok((dict.clone().into_any().unbind(), dict))
+    }
+
+    fn open_set(&mut self) -> Result<(Py<PyAny>, Bound<'py, PySet>), LoadError> {
+        let set = PySet::empty(self.py)?;
+        Ok((set.clone().into_any().unbind(), set))
     }
 
     fn check_key(&mut self, key: &Py<PyAny>) -> Result<(), LoadError> {
@@ -122,13 +134,9 @@ impl HostBuilder for PyBuilder<'_> {
 
     fn close_sequence(
         &mut self,
-        sequence: &Py<PyAny>,
+        list: Bound<'py, PyList>,
         items: Vec<Py<PyAny>>,
     ) -> Result<(), LoadError> {
-        let list = sequence
-            .bind(self.py)
-            .cast::<PyList>()
-            .map_err(PyErr::from)?;
         for item in items {
             list.append(item)?;
         }
@@ -137,30 +145,25 @@ impl HostBuilder for PyBuilder<'_> {
 
     fn close_mapping(
         &mut self,
-        mapping: &Py<PyAny>,
+        dict: Bound<'py, PyDict>,
         merge: Option<Merge<Py<PyAny>>>,
         pairs: Vec<Pair<Py<PyAny>>>,
         document: DocumentIndex,
     ) -> Result<(), LoadError> {
-        let dict = mapping
-            .bind(self.py)
-            .cast::<PyDict>()
-            .map_err(PyErr::from)?;
-        Ok(fill_mapping(dict, merge, &pairs, document)?)
+        Ok(fill_mapping(&dict, merge, &pairs, document)?)
     }
 
     fn close_set(
         &mut self,
-        set: &Py<PyAny>,
+        set: Bound<'py, PySet>,
         members: Vec<(Py<PyAny>, SourcePosition)>,
         document: DocumentIndex,
     ) -> Result<(), LoadError> {
-        let set = set.bind(self.py).cast::<PySet>().map_err(PyErr::from)?;
         let keys: Vec<_> = members
             .iter()
             .map(|(key, _)| key.bind(self.py).clone())
             .collect();
-        match fill_set(set, &keys)? {
+        match fill_set(&set, &keys)? {
             Ok(()) => Ok(()),
             Err((index, error)) => Err(key_err(error, members[index].1, document).into()),
         }

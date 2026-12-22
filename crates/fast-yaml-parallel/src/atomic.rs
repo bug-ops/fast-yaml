@@ -217,12 +217,14 @@ pub enum SymlinkPolicy {
     /// Read and write the file the link points to.
     #[default]
     Follow,
-    /// Fail the file with [`SymlinkRefused`] without reading or writing what the link names.
+    /// Fail the file as [`SymlinkRefused`] without reading or writing what the link names.
     Refuse,
 }
 
-/// The payload of the [`io::ErrorKind::InvalidInput`] error returned for
-/// [`SymlinkPolicy::Refuse`], found with [`io::Error::get_ref`] and `downcast_ref`.
+/// Why [`SymlinkPolicy::Refuse`] failed a file.
+///
+/// [`Error::ReadSymlinkRefused`](crate::Error::ReadSymlinkRefused) and
+/// [`Error::WriteSymlinkRefused`](crate::Error::WriteSymlinkRefused) end with its message.
 ///
 /// # Examples
 ///

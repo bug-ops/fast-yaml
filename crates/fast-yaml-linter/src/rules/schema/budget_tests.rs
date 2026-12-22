@@ -158,6 +158,23 @@ accepted_within_the_bound! {
     large_anchored_dfa: |i| format!("^[ab]*a[ab]{{10}}c{i:x}$");
 }
 
+/// Outside ASCII the search of a word boundary runs on the NFA, whose caches grow with it.
+#[test]
+fn word_boundary_searched_on_the_nfa() {
+    assert_accepted_within_the_bound(
+        "word_boundary_searched_on_the_nfa",
+        &|i| format!(r"^[\p{{L}}]+\b-{i:x}$"),
+        &|count| {
+            let text = "é".repeat(TEXT / 2);
+            let mut yaml = String::new();
+            for i in 0..count.min(MATCHED) {
+                writeln!(yaml, "p{i}: {text}-{i:x}").unwrap();
+            }
+            yaml
+        },
+    );
+}
+
 #[test]
 fn a_refusal_costs_little_memory() {
     let dir = tempfile::tempdir().unwrap();

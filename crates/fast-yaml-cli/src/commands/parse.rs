@@ -1,10 +1,10 @@
 use std::io;
 
-use anyhow::{Context, Result};
 use fast_yaml_core::Parser;
 use fast_yaml_core::limits::ParseLimits;
 
 use crate::config::CommonConfig;
+use crate::error::{Doing, Result, WhileDoing as _};
 use crate::io::InputSource;
 use crate::reporter::{ReportEvent, Reporter};
 
@@ -39,7 +39,7 @@ impl ParseCommand {
         reporter.start_timing();
 
         let documents = Parser::parse_all_with_limits(input.as_str(), &self.limits)
-            .context("Failed to parse YAML")?;
+            .doing(|| Doing::ParseYaml)?;
 
         reporter.report(ReportEvent::Success {
             message: "YAML is valid",

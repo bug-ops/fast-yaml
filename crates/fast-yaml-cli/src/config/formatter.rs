@@ -1,12 +1,12 @@
 //! Formatter configuration for YAML formatting.
 
-use anyhow::Result;
 use fast_yaml_core::{
     EmitterConfig, FormatStyle, Indent, MaxDepth, MaxDocuments, MaxScanAhead, ParseLimits,
 };
 
 #[cfg(feature = "linter")]
 use super::{ConfigSource, load_config_file};
+use crate::error::Result;
 use crate::io::input::InputOrigin;
 
 /// Configuration for YAML formatting.
