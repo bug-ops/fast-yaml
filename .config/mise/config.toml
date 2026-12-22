@@ -56,6 +56,10 @@ run = "cargo clippy --workspace --all-targets --all-features -- -D warnings"
 description = "Lint-level allowances match the reviewed list, and the gate rejects known violations (CI: Unsafe Allowances)"
 run = ["scripts/check-unsafe-allow.sh", "scripts/check-unsafe-allow.sh --self-test"]
 
+[tasks."test:release-scripts"]
+description = "The release version and distribution checks reject known violations (CI: Release Scripts)"
+run = ["bash scripts/release-version.sh --self-test", "bash scripts/check-python-dist.sh --self-test"]
+
 [tasks."lint:clippy-hack"]
 description = "Clippy and a dev-dependency-free check over the feature powerset of the non-FFI crates (CI: Clippy Feature Powerset)"
 env = { RUSTFLAGS = "-D warnings" }
@@ -125,8 +129,8 @@ run = [
 ]
 
 [tasks.msrv]
-description = "Type-check the workspace on the MSRV toolchain (CI: Check MSRV (1.99.0))"
-run = "cargo +1.99.0 check --workspace --all-targets"
+description = "Type-check every package on the toolchain named by rust-version, installing it if absent (CI: Check MSRV)"
+run = "cargo hack check --rust-version --workspace --all-targets --all-features --locked"
 
 [tasks."build:fy"]
 description = "Build the fy binary used by binding tests"
@@ -199,13 +203,21 @@ run = [
 
 [tasks.semver]
 description = "cargo-semver-checks of fast-yaml-core, non-blocking as in CI (CI: Security Audit)"
-run = "cargo semver-checks check-release --package fast-yaml-core || true"
+# The baseline is the last release tag: the registry one is refused by the publish-age cooldown for a week
+run = '''
+if tag=$(git describe --tags --abbrev=0 --match 'v[0-9]*'); then
+  cargo semver-checks check-release --package fast-yaml-core --baseline-rev "$tag" || true
+else
+  echo "semver: skipped, no v* tag is reachable from HEAD"
+fi
+'''
 
 [tasks.ci]
 description = "Run every CI check sequentially, avoiding concurrent cargo and pnpm installs"
 run = [
   { task = "fmt:check" },
   { task = "lint" },
+  { task = "test:release-scripts" },
   { task = "doc" },
   { task = "test:rust" },
   { task = "test:python" },

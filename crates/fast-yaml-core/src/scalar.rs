@@ -488,7 +488,7 @@ fn parse_core_schema_float(s: &str) -> Option<f64> {
         ".nan" | ".NaN" | ".NAN" => Some(f64::NAN),
         // Reject bare words like "infinity" or "nan" that Rust's f64::parse() accepts.
         other => {
-            let s = other.strip_prefix(['+', '-']).unwrap_or(other);
+            let s = other.trim_prefix(['+', '-']);
             let has_mantissa = s.starts_with(|c: char| c.is_ascii_digit())
                 || s.strip_prefix('.')
                     .is_some_and(|r| r.starts_with(|c: char| c.is_ascii_digit()));
@@ -686,7 +686,7 @@ mod tests {
     }
 
     fn big(s: &str) -> ResolvedScalar<'_> {
-        let unsigned = s.strip_prefix(['+', '-']).unwrap_or(s);
+        let unsigned = s.trim_prefix(['+', '-']);
         let (radix, digits) = match unsigned.get(..2) {
             Some("0x" | "0X") => (IntRadix::Hex, &unsigned[2..]),
             Some("0o" | "0O") => (IntRadix::Octal, &unsigned[2..]),

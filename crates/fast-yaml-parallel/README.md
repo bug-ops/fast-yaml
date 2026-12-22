@@ -31,7 +31,7 @@ cargo add fast-yaml-parallel
 ```
 
 > [!IMPORTANT]
-> Requires Rust 1.99 or later.
+> Requires Rust 1.100 or later.
 
 ## Usage
 

@@ -355,7 +355,7 @@ fn with_default_text<R>(value: f64, use_text: impl FnOnce(&str) -> R) -> R {
 /// a `0`, a mantissa with an exponent gets a dot, and an unsigned exponent gets `+`.
 fn normalize_float_text(text: &str) -> Cow<'_, str> {
     let (sign, unsigned) = text.split_at(usize::from(text.starts_with(['+', '-'])));
-    let numeric = unsigned.strip_prefix('.').unwrap_or(unsigned);
+    let numeric = unsigned.trim_prefix('.');
     if !numeric.starts_with(|c: char| c.is_ascii_digit()) {
         return Cow::Borrowed(text);
     }
@@ -1018,7 +1018,7 @@ mod tests {
             let (m, e) = t
                 .split_once(['e', 'E'])
                 .map_or((t, None), |(m, e)| (m, Some(e)));
-            let m = m.strip_prefix(['+', '-']).unwrap_or(m);
+            let m = m.trim_prefix(['+', '-']);
             let mantissa = m.split_once('.').is_some_and(|(i, f)| {
                 (i.is_empty() && !f.is_empty() || i.starts_with(|c: char| c.is_ascii_digit()))
                     && i.chars().chain(f.chars()).all(|c| c.is_ascii_digit())

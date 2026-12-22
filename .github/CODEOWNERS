@@ -1,5 +1,8 @@
 /scripts/check-unsafe-allow.sh   @bug-ops
 /scripts/unsafe-allow.allowlist  @bug-ops
+/scripts/release-version.sh      @bug-ops
+/scripts/check-python-dist.sh    @bug-ops
+/scripts/smoke-wheels.sh         @bug-ops
 /.config/mise/                   @bug-ops
 /.github/workflows/              @bug-ops
 /.github/CODEOWNERS              @bug-ops

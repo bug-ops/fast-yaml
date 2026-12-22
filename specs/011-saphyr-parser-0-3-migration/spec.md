@@ -19,7 +19,7 @@ related:
 > **Author**: research session (continuous improvement)
 > **Branch**: `fix/{issue}-saphyr-parser-0-3` (per `.claude/rules/branching.md`; issue number pending)
 > **Priority**: P2 (enhancement, breaking 0.x minor bump)
-> **Tracking**: issue #701. Dependabot PR #691 merged the `saphyr-parser` 0.3.3 bump together with every code and test step of the plan (anchor recovery and content-start positions, BOM policy, empty block scalar, divergence tests); verified green on Rust, Python (yaml-test-suite xfail list empty) and Node.js. The batch PR #713 recorded the decisions (OQ-2 = (a), see FR-005) and shipped the CHANGELOG 0.8.0 breaking-change entry; the workspace pins `saphyr-parser = "0.3.3"` and the MSRV is 1.99.0.
+> **Tracking**: issue #701. Dependabot PR #691 merged the `saphyr-parser` 0.3.3 bump together with every code and test step of the plan (anchor recovery and content-start positions, BOM policy, empty block scalar, divergence tests); verified green on Rust, Python (yaml-test-suite xfail list empty) and Node.js. The batch PR #713 recorded the decisions (OQ-2 = (a), see FR-005) and shipped the CHANGELOG 0.8.0 breaking-change entry; the workspace pins `saphyr-parser = "0.3.3"` and the MSRV is 1.100.0 (#916).
 
 ## 1. Overview
 
@@ -116,7 +116,7 @@ THEN  all required checks pass with zero failing tests
 |----|----------|-------------|
 | NFR-001 | Performance | Anchor recovery stays a single forward pass (O(n)); formatter and parse throughput within 5% of the 0.2.2 baseline on the existing benches. |
 | NFR-002 | Security | No weakening of resource limits; hostile-input tests in spec 009 (alias bomb, deep nesting, scan-ahead) pass unmodified. |
-| NFR-003 | Compatibility | MSRV was 1.91 at migration time (now 1.99.0, #727); saphyr-parser 0.3.3 requires 1.85. `cargo deny check` passes (new transitive deps, licenses). |
+| NFR-003 | Compatibility | MSRV was 1.91 at migration time (now 1.100.0, #916); saphyr-parser 0.3.3 requires 1.85. `cargo deny check` passes (new transitive deps, licenses). |
 | NFR-004 | Consistency | CLI, Python and Node.js give identical results for anchor names, BOM and empty block scalars (cross-binding check). |
 | NFR-005 | Quality gate | `mise run ci` plus `lint:clippy-hack`, `test:core-no-arena`, MSRV job all green. |
 

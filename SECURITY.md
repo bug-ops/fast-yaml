@@ -68,7 +68,7 @@ Reproduction:
 
 Environment:
 - OS: Ubuntu 22.04
-- Rust: 1.99.0
+- Rust: 1.100.0
 - fast-yaml: 0.7.0
 - Python: 3.15
 

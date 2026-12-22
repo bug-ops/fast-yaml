@@ -69,7 +69,7 @@ impl RoleTracker {
                 } else {
                     NodeRole::MappingValue
                 };
-                *expecting_key = !*expecting_key;
+                expecting_key.toggle();
                 role
             }
             Some(Scope::Sequence { .. }) => NodeRole::SequenceItem,

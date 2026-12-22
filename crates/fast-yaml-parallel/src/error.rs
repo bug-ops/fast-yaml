@@ -232,7 +232,7 @@ const fn emit_kind(error: &fast_yaml_core::EmitError) -> ErrorKind {
         | EmitError::AnchorLimitExceeded { .. }
         | EmitError::TagLimitExceeded { .. } => ErrorKind::Limit,
         EmitError::UnsupportedComment { .. } => ErrorKind::Comments,
-        _ => ErrorKind::Format,
+        EmitError::Format(_) | EmitError::ComplexFlowKey | EmitError::SetAsKey => ErrorKind::Format,
     }
 }
 
@@ -250,7 +250,10 @@ const fn markdown_kind(
 const fn parse_kind(error: &CoreParseError) -> ErrorKind {
     match error {
         CoreParseError::LimitExceeded { .. } => ErrorKind::Limit,
-        _ => ErrorKind::Parse,
+        CoreParseError::Syntax(_)
+        | CoreParseError::Merge { .. }
+        | CoreParseError::SetValue { .. }
+        | CoreParseError::Key { .. } => ErrorKind::Parse,
     }
 }
 

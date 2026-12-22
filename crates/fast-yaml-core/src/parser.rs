@@ -352,7 +352,7 @@ fn drive_events(
 /// ```
 #[must_use]
 pub fn strip_bom(input: &str) -> &str {
-    input.strip_prefix('\u{FEFF}').unwrap_or(input)
+    input.trim_prefix('\u{FEFF}')
 }
 
 /// What the builder expects next inside an open mapping.

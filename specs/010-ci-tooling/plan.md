@@ -46,6 +46,7 @@ related:
 |--------|---------|----------------|
 | Lint (rust) | `fmt:check:rust`, `lint:clippy`, `lint:clippy-wasm`, `doc` | none (`install: false`; no mise tools) |
 | Unsafe Allowances | `lint:unsafe-allow` (no `changes` filter) | none (`install: false`) |
+| Release Scripts | `test:release-scripts` (no `changes` filter) | none (`install: false`) |
 | Secret Scan | `secrets` (no `changes` filter, full history) | `aqua:gitleaks/gitleaks` |
 | Clippy Feature Powerset | `lint:clippy-hack` (clippy, then `cargo hack check --locked`) | `github:taiki-e/cargo-hack` |
 | Security Audit | `deny`, `semver` | `aqua:EmbarkStudios/cargo-deny`, `github:obi1kenobi/cargo-semver-checks` |
@@ -58,10 +59,10 @@ related:
 | Test NodeJS | `test:nodejs` (`MISE_ENV=node22` / `node26` on those legs; unset otherwise); Node 24 on Linux also `check:node-package` | `node pnpm` |
 | Python / NodeJS Coverage | `coverage:python` / `coverage:nodejs` | per job |
 | NodeJS Build | `release:nodejs` | `node pnpm` |
-| Check MSRV (1.99.0) | `msrv` (toolchain from rustup, `install: false` mise step) | not applicable |
+| Check MSRV | `msrv` (stable from rustup; cargo-hack installs the `rust-version` toolchain) | `github:taiki-e/cargo-hack` |
 | Release Build Check | unchanged (rustup only) | not applicable |
 
-The workflow has no `mise-ci` job and CI never calls the `ci` task; it is the local aggregate only. `ci-success` ("CI Success") is the only required check (ruleset `master`), so other job names may change; it needs `changes`, `unsafe-allow` and `secrets` (all must be `success`), `lint`, `clippy-powerset`, `security`, `test-rust`, `test-core-no-arena`, `coverage`, `msrv`, `test-python`, `python-quality`, `python-coverage`, `test-nodejs`, `nodejs-quality` and `nodejs-coverage`. Test jobs wait for `lint` (and for the matching quality job). The `Test Rust (windows-latest)` leg also runs `lint:clippy-windows` (FR-029), and `Lint (rust)` runs `lint:clippy-wasm` (FR-036). Issue #665's proposed layout, lock platforms and `mise-ci` job differ from this implementation: see the deviations table in [[spec]] section 8.
+The workflow has no `mise-ci` job and CI never calls the `ci` task; it is the local aggregate only. `ci-success` ("CI Success") is the only required check (ruleset `master`), so other job names may change; it needs `changes`, `unsafe-allow`, `release-scripts` and `secrets` (all must be `success`), `lint`, `clippy-powerset`, `security`, `test-rust`, `test-core-no-arena`, `coverage`, `msrv`, `test-python`, `python-quality`, `python-coverage`, `test-nodejs`, `nodejs-quality` and `nodejs-coverage`. Test jobs wait for `lint` (and for the matching quality job). The `Test Rust (windows-latest)` leg also runs `lint:clippy-windows` (FR-029), and `Lint (rust)` runs `lint:clippy-wasm` (FR-036). Issue #665's proposed layout, lock platforms and `mise-ci` job differ from this implementation: see the deviations table in [[spec]] section 8.
 
 Install ids are load-bearing: `MISE_TASK_RUN_AUTO_INSTALL=false` makes a mismatch between `install_args` and the config fail the job. The Python and Node.js assertion steps (`uv python find` in `python/`; `node --version`) follow each setup step in `test-python` and `test-nodejs`.
 
@@ -81,9 +82,9 @@ Install ids are load-bearing: `MISE_TASK_RUN_AUTO_INSTALL=false` makes a mismatc
 
 ### Release workflow dry run
 
-`.github/workflows/release.yml` installs its tools with `setup-*` actions and is outside the mise job map above. A tag push releases; `pull_request` (paths `release.yml`, `python/Cargo.toml`, `python/pyproject.toml`) and `workflow_dispatch` are a publish-free dry run of the Python distributions (spec FR-052). Each publishing, `fy` binary, Node.js and GitHub release job is gated on a `v*` tag push, not only on the ref, so a dispatch on a tag publishes nothing. On a tag, `extract-version`, which every publish path needs, first fails if `python/pyproject.toml` has another version than the tag or a version that is not plain `X.Y.Z`, so pre-release and post-release tags cannot be released (spec FR-053). A newer push to a PR cancels its dry run in progress; a tag release is never cancelled (spec FR-052).
+`.github/workflows/release.yml` installs its tools with `setup-*` actions and is outside the mise job map above. A tag push releases; `pull_request` (paths in spec FR-052) and `workflow_dispatch` are a publish-free dry run of the Python distributions and the npm package (spec FR-052). Each publishing, `fy` binary and GitHub release job is gated on a `v*` tag push, not only on the ref, so a dispatch on a tag publishes nothing. `extract-version`, which every publish path needs, first compares the manifest versions and, on a tag, requires a plain `X.Y.Z` equal to it (`scripts/release-version.sh`, spec FR-053). Every publishing job needs `release-gate`, so a failed version, test, distribution, wheel smoke or npm package check stops all three registries (spec FR-051). A newer push to a PR cancels its dry run in progress; a tag release is never cancelled (spec FR-052).
 
-The completeness check is its own job, `check-python-dist` (no checkout, `contents: read`), not a step of `publish-python`, so it also runs in the dry run, where `publish-python` is skipped (spec FR-051). The dry run is not part of `CI Success`; read it on the PR before merge. It has not run in real CI.
+The completeness check is its own job, `check-python-dist` (`contents: read`), not a step of `publish-python`, so it also runs in the dry run, where `publish-python` is skipped (spec FR-051). The dry run is not part of `CI Success`; read it on the PR before merge. The workflow with `release-gate` has not run in real CI ([[spec]] section 8 item 15).
 
 ## 3. Files
 

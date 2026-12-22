@@ -176,6 +176,27 @@ jobs:
       - name: Check lint-level allowances
         run: mise run lint:unsafe-allow
 
+  # Not behind `changes`: a diff that touches only scripts/ must still be checked
+  release-scripts:
+    name: Release Scripts
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up mise
+        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          sha256: ${{ env.MISE_SHA256_LINUX_X64 }}
+          cache: false
+          version: 2026.10.25
+          install: false
+
+      - name: Test the release checks
+        run: mise run test:release-scripts
+
   # Not behind `changes`: a secret can be committed in any file
   secrets:
     name: Secret Scan
@@ -249,6 +270,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # semver-checks reads its baseline from the last release tag
+          fetch-depth: 0
 
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
@@ -279,7 +302,7 @@ jobs:
 
   # MSRV check - runs in parallel
   msrv:
-    name: Check MSRV (1.99.0)
+    name: Check MSRV
     needs: [changes]
     if: needs.changes.outputs.rust == 'true' || needs.changes.outputs.ci == 'true'
     runs-on: ubuntu-latest
@@ -289,11 +312,11 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install Rust 1.99.0
+      # cargo-hack installs the rust-version toolchain itself, so no version is written here
+      - name: Install Rust stable
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
-          toolchain: "1.99.0"
-
+          toolchain: stable
 
       - name: Cache Cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -303,11 +326,13 @@ jobs:
 
       - name: Set up mise
         uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        env:
+          MISE_SAFE: "1"
         with:
           sha256: ${{ env.MISE_SHA256_LINUX_X64 }}
           cache: false
           version: 2026.10.25
-          install: false
+          install_args: github:taiki-e/cargo-hack
 
       - name: Check with MSRV
         run: mise run msrv
@@ -985,7 +1010,7 @@ jobs:
   # All checks passed - required for branch protection
   ci-success:
     name: CI Success
-    needs: [changes, lint, unsafe-allow, secrets, clippy-powerset, security, test-rust, test-core-no-arena, coverage, msrv, test-python, python-quality, python-coverage, test-nodejs, nodejs-quality, nodejs-coverage]
+    needs: [changes, lint, unsafe-allow, release-scripts, secrets, clippy-powerset, security, test-rust, test-core-no-arena, coverage, msrv, test-python, python-quality, python-coverage, test-nodejs, nodejs-quality, nodejs-coverage]
     runs-on: ubuntu-latest
     if: always()
     steps:
@@ -994,6 +1019,7 @@ jobs:
           echo "Detect Changes: ${{ needs.changes.result }}"
           echo "Lint (rust): ${{ needs.lint.result }}"
           echo "Unsafe Allowances: ${{ needs.unsafe-allow.result }}"
+          echo "Release Scripts: ${{ needs.release-scripts.result }}"
           echo "Secret Scan: ${{ needs.secrets.result }}"
           echo "Clippy Feature Powerset: ${{ needs.clippy-powerset.result }}"
           echo "Security: ${{ needs.security.result }}"
@@ -1017,6 +1043,11 @@ jobs:
           # Not behind Detect Changes, so a skipped result means the job never ran
           if [[ "${{ needs.unsafe-allow.result }}" != "success" ]]; then
             echo "❌ Unsafe Allowances did not succeed: ${{ needs.unsafe-allow.result }}"
+            exit 1
+          fi
+
+          if [[ "${{ needs.release-scripts.result }}" != "success" ]]; then
+            echo "❌ Release Scripts did not succeed: ${{ needs.release-scripts.result }}"
             exit 1
           fi
 

@@ -263,7 +263,7 @@ fn parse(comment: &str, known_code: impl Fn(&str) -> Option<DiagnosticCode>) -> 
         }
         has_names = true;
         resolve(
-            token.strip_prefix("rule:").unwrap_or(token),
+            token.trim_prefix("rule:"),
             &known_code,
             &mut codes,
             &mut issues,

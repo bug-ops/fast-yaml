@@ -414,7 +414,7 @@ impl Retrieve for Sandbox {
         let decoded = percent_decode(uri.path().as_str()).ok_or_else(refused)?;
         // `/C:/dir` on Windows
         let decoded = if cfg!(windows) {
-            decoded.strip_prefix('/').unwrap_or(&decoded)
+            decoded.trim_prefix('/')
         } else {
             &decoded
         };

@@ -21,7 +21,7 @@ Thank you for your interest in contributing to fast-yaml. This document provides
 
 You will need the following tools installed:
 
-**Rust toolchain** (MSRV 1.99, stable for building, nightly for `rustfmt`):
+**Rust toolchain** (MSRV 1.100.0, stable for building, nightly for `rustfmt`):
 ```bash
 # Install Rust via rustup
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
@@ -142,10 +142,11 @@ mise run lint:clippy      # a single task
 | `test:python`, `test:nodejs` | binding tests (depend on the build tasks) | Test Python, Test NodeJS |
 | `release:nodejs` | release build of the Node.js addon | NodeJS Build |
 | `coverage:rust`, `coverage:python`, `coverage:nodejs` | coverage runs | Code Coverage, Python Coverage, NodeJS Coverage |
-| `msrv` | `cargo +1.99.0 check --workspace --all-targets` | Check MSRV (1.99.0) |
+| `msrv` | `cargo hack check --rust-version --workspace --all-targets --all-features --locked` | Check MSRV |
+| `test:release-scripts` | self-tests of `scripts/release-version.sh` and `scripts/check-python-dist.sh` | Release Scripts |
 | `deny` | `cargo deny check` | Security Audit |
 | `semver` | `cargo semver-checks` of `fast-yaml-core` (non-blocking) | Security Audit |
-| `ci` | `fmt:check`, `lint`, `doc`, `test:rust`, `test:python`, `test:nodejs`, `deny`, sequentially | - |
+| `ci` | `fmt:check`, `lint`, `test:release-scripts`, `doc`, `test:rust`, `test:python`, `test:nodejs`, `check:node-package`, `deny`, `audit:python`, `secrets`, sequentially | - |
 
 `mise run ci` is the local pre-PR gate. It covers the format, lint, test and security jobs but not coverage, `lint:clippy-hack`, `lint:clippy-windows`, `lint:clippy-wasm`, `test:core-no-arena`, `audit:nodejs`, `semver`, `release:nodejs`, the `msrv` task or the SARIF upload; run those tasks individually when your change touches them. It runs tasks sequentially because parallel tasks race on the cargo lock and on concurrent `pnpm install` runs. Set `YAML_TEST_SUITE_PATH` to a `yaml-test-suite` checkout (tag `data-2022-01-17`) before `mise run test:python` to run the full suite as CI does.
 
@@ -202,9 +203,9 @@ Add a `[tasks."name"]` table to `.config/mise/config.toml` with a `description` 
 
 ##### What stays outside mise
 
-- Rust toolchains (stable, nightly for rustfmt, beta, and the MSRV 1.99.0) come from rustup and `dtolnay/rust-toolchain`; mise does not manage them.
+- Rust toolchains (stable, nightly for rustfmt, beta, and the MSRV) come from rustup and `dtolnay/rust-toolchain`; mise does not manage them.
 - `clippy-sarif` and `sarif-fmt` come from `taiki-e/install-action` in the Clippy job: they have no mise registry entry and share one repository with several tag prefixes, which collide in the lockfile.
-- The release build check uses rustup only; the MSRV check uses the rustup 1.99.0 toolchain through `mise run msrv`. When the MSRV changes, update `rust-version`, the `msrv` job and the `msrv` task together.
+- The release build check uses rustup only; `mise run msrv` uses `cargo-hack`, which installs the rustup toolchain named by `rust-version` if it is absent. When the MSRV changes, update `rust-version` in `Cargo.toml`, which both the CI job and the task read, then find the copies in the docs with `git grep -nF '<old major.minor>'`.
 
 ##### Troubleshooting
 
@@ -348,6 +349,14 @@ cargo deny check advisories
 
 # Check license compliance
 cargo deny check licenses
+```
+
+**Dependency cooldown:** `.cargo/config.toml` sets `global-min-publish-age = "7 days"`, so dependency resolution (`cargo update`, `cargo add`) skips versions published less than 7 days ago. Versions already in `Cargo.lock` are kept. The setting needs cargo 1.100 or newer.
+
+To take an urgent fix before it is 7 days old, override the cooldown for one command (`--precise` alone is refused):
+
+```bash
+CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE=allow cargo update <crate> --precise <version>
 ```
 
 **NodeJS dependencies:**

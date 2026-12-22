@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Breaking Changes
 
+- The minimum supported Rust version is now 1.100.0 (#916) (#937)
 - CLI: file errors name the path once, so missing, unreadable and directory inputs no longer start with `Failed to read file:` (#887) (#903)
 - Linter: the discovered-schema budget counts conditions checked beside `anyOf`/`oneOf` and the members and long names `unevaluated*` walks read, so some schemas and wide files near the limit are newly refused, and some invalid files get the short refusal instead of their errors (#888) (#903)
 - Linter: discovered schemas can be refused for the cost of `format`, content, length, `const`, `enum`, `uniqueItems` and `unevaluated*`; some recursive `anyOf`/`oneOf` unions under `unevaluatedProperties` accepted before are refused (#879) (#878) (#892)
@@ -89,6 +90,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Release: wheels are built by one platform matrix, smoke-tested on every platform, and checked by tested scripts (#919) (#913) (#937)
 - Core/Python/Node.js: event tapes use less memory for large single documents and `parseParallelAsync` (#889) (#903)
 - Node.js: `safeLoadAll` loads many small mappings faster and with lower peak memory (#890) (#903)
 - CLI: the batch lint output formats share one failure and verdict driver, and `FileFix::Failed` holds the typed error (#870) (#882)
@@ -117,6 +119,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Release: no registry is published until tests and every wheel and npm package check pass (#910) (#937)
+- Release: the PyPI verification checks the released `fastyaml-rs` version and fails when it is absent (#909) (#937)
+- Release: changes to the root manifests and lockfile start the dry run (#911) (#937)
 - Release: PyPI publishing now fails on a mismatched or incomplete wheel set (#906) (#914)
 - Release: cross-compiled wheel builds no longer fail on linker warnings (#915)
 - Release: the tag must equal an X.Y.Z `project.version` of `python/pyproject.toml`; pre-release and post-release tags are rejected (#904) (#914)
@@ -153,6 +158,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- Cargo dependency resolution skips crate versions published less than 7 days ago (#918) (#937)
 - Linter: a discovered schema is refused when its patterns would compile to over 512 MiB or scan over 512 MiB of text per file; invalid files count twice (#872) (#873) (#882)
 - Linter: schema violation messages are truncated while they are built (#846) (#859)
 - CI: the release workflow no longer references `NPM_TOKEN` (#838) (#859)
