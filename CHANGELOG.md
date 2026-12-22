@@ -118,7 +118,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Release: PyPI publishing now fails on a mismatched or incomplete wheel set (#906) (#914)
-- Release: cross-compiled wheel builds no longer fail on linker warnings
+- Release: cross-compiled wheel builds no longer fail on linker warnings (#915)
 - Release: the tag must equal an X.Y.Z `project.version` of `python/pyproject.toml`; pre-release and post-release tags are rejected (#904) (#914)
 - Linter: discovered schemas with recursive `anyOf`/`oneOf` closed by `unevaluated*` are no longer refused at moderate depth (#888) (#903)
 - CLI: `fy format` suggests the option that raises a limit for batch and Markdown errors (#886) (#903)
