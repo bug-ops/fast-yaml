@@ -197,10 +197,11 @@ impl MergeKeyTracker {
 /// # Examples
 ///
 /// ```
+/// use std::assert_matches;
 /// use fast_yaml_core::{MergeError, ParseError, Parser};
 ///
 /// let err = Parser::parse_str("m:\n  <<: 1\n").unwrap_err();
-/// assert!(matches!(err, ParseError::Merge { error: MergeError::NotMapping, .. }));
+/// assert_matches!(err, ParseError::Merge { error: MergeError::NotMapping, .. });
 /// ```
 #[derive(Error, Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]

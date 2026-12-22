@@ -2,6 +2,7 @@
 
 #![cfg(unix)]
 
+use std::assert_matches;
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
@@ -116,13 +117,13 @@ fn follows_a_link_that_stays_inside() {
 fn rejects_a_base_that_is_not_an_existing_directory() {
     let tree = Tree::new();
 
-    assert!(matches!(
+    assert_matches!(
         BaseDir::new(tree.path("missing")),
         Err(BaseDirError::Unresolved { .. })
-    ));
-    assert!(matches!(
+    );
+    assert_matches!(
         BaseDir::new(tree.path("outside/victim.yaml")),
         Err(BaseDirError::NotADirectory(_))
-    ));
+    );
     assert!(BaseDir::new(Path::new("")).is_err());
 }

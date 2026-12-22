@@ -44,13 +44,17 @@ const MAX_FILE_SCAN_BYTES: usize = 512 << 20;
 /// check, listing keeps an error, hundreds of bytes, for nearly every failed application, and
 /// takes time for each.
 const MAX_REPORTED_APPLICATIONS: usize = 2_000_000;
+/// Most applications and scanned bytes that listing the errors of an invalid file once may take:
+/// half of the file bounds, as the file is listed twice.
+const MAX_LISTING_APPLICATIONS: usize = MAX_FILE_APPLICATIONS / 2;
+const MAX_LISTING_SCAN_BYTES: usize = MAX_FILE_SCAN_BYTES / 2;
 /// jsonschema keeps a copy of the instance, path and pattern per failed combinator branch.
 const MAX_LISTED_BYTES: usize = 1 << 30;
 /// Schemas on the stack of the active marking visits of `unevaluated*`, scanned at each visit,
 /// that cost one more application.
 const STACK_PER_APPLICATION: usize = 64;
-/// Bytes of a member name, hashed at each marking visit of its mapping, that cost one more
-/// scanned byte.
+/// Bytes of a member name, hashed at each marking visit of its mapping, or compared with names of
+/// `properties` or of merged `allOf` branches, that cost one more scanned byte.
 const NAME_BYTES_PER_UNIT: usize = 32;
 /// Memory of one copied value beyond its text.
 const NODE_BYTES: usize = 64;
@@ -58,6 +62,8 @@ const NODE_BYTES: usize = 64;
 /// `ValidationError` and its location allocations); measure again when it is bumped.
 const ERROR_BYTES: usize = 512;
 const REGEX_BACKTRACK_LIMIT: usize = 1_000_000;
+/// What the scanned bytes of a file are, in the refusals.
+const SCANNED: &str = "bytes scanned by pattern, format and other length-dependent checks";
 
 /// Why a JSON Schema could not be loaded.
 #[derive(Debug, thiserror::Error)]
@@ -131,9 +137,13 @@ pub enum SchemaError {
 /// 512 MiB in
 /// all by patterns, formats, content and length checks, `const`, `enum`, `uniqueItems` and, for
 /// integers too long for 64 bits, the numeric keywords (256 MiB if it does not match its schema,
-/// as listing the errors reads it again). `format: regex` is also charged for every pair of a
-/// group name and a group, and a name or number of the schema longer than 64 bytes costs further
-/// applications. The values that `unevaluatedProperties` and `unevaluatedItems` validate again
+/// as listing the errors reads it again). A file that does not match is also reported if listing
+/// its errors once needs more than 25 000 000 applications, counting that a failing `anyOf` or
+/// `oneOf` applies everything below it once more. The scanned bytes include each member name of a
+/// mapping, once for each time a subschema with `properties` looks it up: one unit and one more for
+/// every 8 names, and the bytes of long names that differ only in the middle. `format: regex` is
+/// also charged for every pair of a group name and a group, and a name or number of the schema
+/// longer than 64 bytes costs further applications. The values that `unevaluatedProperties` and `unevaluatedItems` validate again
 /// are counted again in both budgets, and the walks that mark what they cover are charged by the
 /// schemas they visit and by every member name or item they read there. A schema whose patterns
 /// would need more than 512 MiB to compile and match, or a pattern that no bounded state machine
@@ -196,7 +206,7 @@ impl SchemaFile {
 pub struct Schema {
     validator: Validator,
     /// Set for a confined schema only, whose work per file is budgeted.
-    cost: Option<cost::CostModel>,
+    cost: Option<cost::CostModels>,
 }
 
 impl fmt::Debug for Schema {
@@ -578,26 +588,36 @@ impl Messages {
 /// Why a confined schema does not report on `documents`, if their cost is over a budget.
 fn over_budget(
     validator: &Validator,
-    cost: &cost::CostModel,
+    cost: &cost::CostModels,
     documents: &[Value],
 ) -> Option<String> {
-    const SCANNED: &str = "bytes scanned by pattern, format and other length-dependent checks";
-    let usage = usage(cost, documents);
-    if usage.file_applications > MAX_FILE_APPLICATIONS {
-        return Some(format!(
-            "the file needs more than {MAX_FILE_APPLICATIONS} schema applications"
+    let usage = usage(&cost.validity, documents);
+    // The file is named only when it is over a budget without what the schema adds
+    let named = |alone: bool, file: String| {
+        if alone {
+            file
+        } else {
+            "the `allOf` branches of the schema list too many member names".to_owned()
+        }
+    };
+    let merged = cost.merges.comparisons / cost::NAMES_PER_UNIT;
+    if usage.file_applications.saturating_add(merged) > MAX_FILE_APPLICATIONS {
+        return Some(named(
+            usage.file_applications > MAX_FILE_APPLICATIONS,
+            format!("the file needs more than {MAX_FILE_APPLICATIONS} schema applications"),
         ));
     }
-    if usage.scanned_bytes > MAX_FILE_SCAN_BYTES {
-        return Some(format!(
-            "the file needs more than {MAX_FILE_SCAN_BYTES} {SCANNED}"
+    let merged = cost.merges.bytes / NAME_BYTES_PER_UNIT;
+    if usage.scanned_bytes.saturating_add(merged) > MAX_FILE_SCAN_BYTES {
+        return Some(named(
+            usage.scanned_bytes > MAX_FILE_SCAN_BYTES,
+            format!("the file needs more than {MAX_FILE_SCAN_BYTES} {SCANNED}"),
         ));
     }
     let listing = if usage.listed_applications > MAX_REPORTED_APPLICATIONS {
         format!("{MAX_REPORTED_APPLICATIONS} schema applications")
-    } else if usage.scanned_bytes > MAX_FILE_SCAN_BYTES / 2 {
-        // Listing the errors validates the document a second time
-        format!("{} {SCANNED}", MAX_FILE_SCAN_BYTES / 2)
+    } else if let Some(listing) = over_listing_budget(&cost.listing, documents) {
+        listing
     } else if usage.document_bytes > MAX_LISTED_BYTES {
         format!("{MAX_LISTED_BYTES} bytes of errors")
     } else {
@@ -610,6 +630,18 @@ fn over_budget(
     invalid.then(|| {
         format!("the file does not match the schema, and listing why needs more than {listing}")
     })
+}
+
+/// The bound that listing the errors of `documents` once could pass, if they do not match.
+fn over_listing_budget(listing: &cost::CostModel, documents: &[Value]) -> Option<String> {
+    let usage = usage(listing, documents);
+    if usage.file_applications > MAX_LISTING_APPLICATIONS {
+        Some(format!("{MAX_LISTING_APPLICATIONS} schema applications"))
+    } else if usage.scanned_bytes > MAX_LISTING_SCAN_BYTES {
+        Some(format!("{MAX_LISTING_SCAN_BYTES} {SCANNED}"))
+    } else {
+        None
+    }
 }
 
 /// What validating a file can cost. Applications and scanned bytes, which are time, sum over the
@@ -751,6 +783,12 @@ fn queue_children<'v, 'm>(
         let name = name.key_text();
         let name = name.as_deref().unwrap_or_default();
         let next = state.member(name);
+        let (lookups, compared) = state.member_lookups(walks);
+        let compared = if name.len() > cost::INLINE_NAME_BYTES {
+            compared / NAME_BYTES_PER_UNIT
+        } else {
+            0
+        };
         let names = keys.map_or(0, |(names, walks)| names.string_scans(name, walks));
         Pending {
             value,
@@ -761,6 +799,8 @@ fn queue_children<'v, 'm>(
                 .len()
                 .saturating_mul(state.key_patterns(walks))
                 .saturating_add(names)
+                .saturating_add(lookups)
+                .saturating_add(compared)
                 .saturating_add(visits.saturating_mul(1 + name.len() / NAME_BYTES_PER_UNIT)),
             stack,
             above: through,
@@ -1051,6 +1091,7 @@ mod budget_tests;
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
     use std::fmt::Write as _;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -1065,7 +1106,12 @@ mod tests {
         Schema::load(&path)
     }
 
+    /// The model of a validity check.
     fn cost_model(schema: &Json) -> cost::CostModel {
+        cost_models(schema).validity
+    }
+
+    fn cost_models(schema: &Json) -> cost::CostModels {
         let sandbox = Sandbox {
             root: PathBuf::new(),
             patterns: None,
@@ -1092,7 +1138,7 @@ mod tests {
         let names: Vec<String> = (0..999).map(|i| i.to_string()).collect();
         let schema = serde_json::json!({"items": {"required": names}});
         let validator = jsonschema::validator_for(&schema).unwrap();
-        let model = cost_model(&schema);
+        let model = cost_models(&schema);
         // Two sequences that hold `values` values besides themselves, and cost 1 each: one
         // document alone would reach the bytes bound first
         let over = |values: usize, item: Value| {
@@ -1161,7 +1207,7 @@ mod tests {
         let names: Vec<String> = (0..999).map(|i| i.to_string()).collect();
         let schema = serde_json::json!({"items": {"required": names}});
         let validator = jsonschema::validator_for(&schema).unwrap();
-        let model = cost_model(&schema);
+        let model = cost_models(&schema);
         let invalid = Value::Mapping(fast_yaml_core::Mapping::new());
         let document = Value::Sequence(vec![invalid; MAX_REPORTED_APPLICATIONS / 1000 * 3 / 4]);
         let one = std::slice::from_ref(&document);
@@ -1181,7 +1227,7 @@ mod tests {
         let validator = jsonschema::validator_for(&schema).unwrap();
         let documents = [Value::Sequence(vec![Value::Int(1); 18_800])];
         // About 970 MB of errors in few enough applications
-        let reason = over_budget(&validator, &cost_model(&schema), &documents).unwrap();
+        let reason = over_budget(&validator, &cost_models(&schema), &documents).unwrap();
         assert!(reason.contains("1073741824 bytes of errors"), "{reason}");
     }
 
@@ -1436,14 +1482,11 @@ mod tests {
     fn a_schema_over_the_size_cap_or_not_json_is_refused() {
         let dir = TempDir::new().unwrap();
         let huge = " ".repeat(usize::try_from(MAX_SCHEMA_BYTES).unwrap()) + "{}";
-        assert!(matches!(
-            load(dir.path(), &huge),
-            Err(SchemaError::Read { .. })
-        ));
-        assert!(matches!(
+        assert_matches!(load(dir.path(), &huge), Err(SchemaError::Read { .. }));
+        assert_matches!(
             load(dir.path(), "type: object"),
             Err(SchemaError::Json { .. })
-        ));
+        );
     }
 
     #[test]
@@ -1484,7 +1527,7 @@ mod tests {
             .collect();
         let schema = serde_json::json!({"allOf": patterns});
         let validator = jsonschema::validator_for(&schema).unwrap();
-        let model = cost_model(&schema);
+        let model = cost_models(&schema);
         let document = |len: usize| [Value::String("a".repeat(len))];
         // Nine patterns over 56 MiB, then over 57 MiB; the limit is 512 MiB
         assert_eq!(over_budget(&validator, &model, &document(56 << 20)), None);
@@ -1542,8 +1585,9 @@ mod tests {
         // Each pattern is allowed alone, and 20 000 of them took 3.5 GB to compile
         let heavy = patterns_schema(20_000, |i| format!("^[a-z]{{3000}}{i:x}$"));
         let error = confined(dir.path(), &heavy).unwrap_err();
-        assert!(
-            matches!(&error, SchemaError::Costly { reason, .. } if reason.contains("to compile")),
+        assert_matches!(
+            &error,
+            SchemaError::Costly { reason, .. } if reason.contains("to compile"),
             "{error}"
         );
         let light = patterns_schema(500, |i| format!("^[a-z]{{1,64}}-{i}$"));
@@ -1567,8 +1611,9 @@ mod tests {
         )
         .unwrap();
         let error = confined(dir.path(), r#"{"$ref":"heavy.json"}"#).unwrap_err();
-        assert!(
-            matches!(&error, SchemaError::Costly { reason, .. } if reason.contains("to compile")),
+        assert_matches!(
+            &error,
+            SchemaError::Costly { reason, .. } if reason.contains("to compile"),
             "{error}"
         );
     }
@@ -1579,8 +1624,9 @@ mod tests {
         for source in ["[ab]*a[ab]{20}c|q", "[a-z]{3000}x"] {
             let schema = patterns_schema(1, |_| source.to_owned());
             let error = confined(dir.path(), &schema).unwrap_err();
-            assert!(
-                matches!(&error, SchemaError::Costly { reason, .. } if reason.contains("bounded rate")),
+            assert_matches!(
+                &error,
+                SchemaError::Costly { reason, .. } if reason.contains("bounded rate"),
                 "{source}: {error}"
             );
         }
@@ -1599,11 +1645,9 @@ mod tests {
         let dir = TempDir::new().unwrap();
         // `[` inside a class, which the engine reads as one class; a Rust class would end later
         let schema = patterns_schema(8_000, |i| format!("[[][a-z]{{3000}}{i:x}"));
-        assert!(
-            matches!(
-                confined(dir.path(), &schema),
-                Err(SchemaError::Costly { .. })
-            ),
+        assert_matches!(
+            confined(dir.path(), &schema),
+            Err(SchemaError::Costly { .. }),
             "a pattern the engine builds is charged by its size"
         );
         // An empty class is not accepted by the validator, or is charged
@@ -1618,7 +1662,7 @@ mod tests {
             .collect();
         let schema = serde_json::json!({"propertyNames": {"allOf": patterns}});
         let validator = jsonschema::validator_for(&schema).unwrap();
-        let model = cost_model(&schema);
+        let model = cost_models(&schema);
         let key = |len: usize| {
             let entries: fast_yaml_core::Mapping =
                 std::iter::once((Value::String("k".repeat(len)), Value::Null)).collect();
@@ -1637,7 +1681,7 @@ mod tests {
             .collect();
         let schema = serde_json::json!({"allOf": patterns});
         let validator = jsonschema::validator_for(&schema).unwrap();
-        let model = cost_model(&schema);
+        let model = cost_models(&schema);
         // 40 MiB x 9 patterns is within the budget, but above half of it
         let valid = [Value::String("a".repeat(40 << 20))];
         assert_eq!(over_budget(&validator, &model, &valid), None);
@@ -1710,7 +1754,7 @@ mod tests {
         let validator = jsonschema::validator_for(schema).unwrap();
         over_budget(
             &validator,
-            &cost_model(schema),
+            &cost_models(schema),
             std::slice::from_ref(document),
         )
     }
@@ -1956,7 +2000,7 @@ mod tests {
         // Best of three, per charged byte
         let per_byte = |schema: &Json| {
             let schema = confined(dir.path(), &schema.to_string()).unwrap();
-            let charged = usage(schema.cost.as_ref().unwrap(), &documents).scanned_bytes;
+            let charged = usage(&schema.cost.as_ref().unwrap().validity, &documents).scanned_bytes;
             let taken = (0..3)
                 .map(|_| {
                     let started = std::time::Instant::now();
@@ -2091,7 +2135,8 @@ mod tests {
             "properties": {"a": {"type": "array", "items": {"type": "string", "pattern": "^x"}}}
         });
         let usage = usage(&cost_model(&schema), &[yaml("{a: [xy, xyz]}")]);
-        assert_eq!(usage.scanned_bytes, 5);
+        // The lookup of `a`, and the bytes of the two strings
+        assert_eq!(usage.scanned_bytes, 1 + 5);
         assert_eq!(usage.file_applications, 4);
         assert_eq!(usage.listed_applications, 4);
     }
@@ -2314,14 +2359,15 @@ mod tests {
         (validator, applications)
     }
 
-    /// The model bounds a validity check and the listing of the errors of a valid document: the
-    /// applications jsonschema makes never exceed what is charged for them, visits left out.
+    /// The models bound a validity check, the listing of the errors of a valid document, and, for
+    /// an invalid one, the listing of its errors: the applications jsonschema makes never exceed
+    /// what is charged for them, visits left out.
     /// Marking visits cannot be counted from outside, so only the pinned schemas below guard them.
     ///
     /// Measured on jsonschema 0.66.1: measure again when it is bumped.
     #[test]
     fn counted_applications_stay_within_the_charge() {
-        let (mut checked, mut valid, mut marked) = (0, 0, 0);
+        let (mut checked, mut valid, mut marked, mut repeated) = (0, 0, 0, 0);
         for seed in 0..3000 {
             let mut rng = Rng::new(seed);
             let defs = rng.below(4);
@@ -2334,10 +2380,12 @@ mod tests {
                 root: PathBuf::new(),
                 patterns: None,
             };
-            let Ok(model) = cost::check(&schema, "file:///s.json", sandbox) else {
+            let Ok(models) = cost::check(&schema, "file:///s.json", sandbox) else {
                 continue;
             };
             let (validator, applications) = counting_validator(&schema);
+            let model = models.validity;
+            let listing = models.listing.without_visits();
             let root = model.state(model.root());
             let marks = [cost::Kind::Mapping, cost::Kind::Sequence]
                 .into_iter()
@@ -2347,10 +2395,11 @@ mod tests {
                 let instance = random_instance(&mut rng, 4);
                 let document = value_of(instance.clone());
                 let charged = usage(&model, std::slice::from_ref(&document)).file_applications;
-                if charged > 100_000 {
+                let relisted = usage(&listing, std::slice::from_ref(&document)).file_applications;
+                if charged > 100_000 || relisted > 100_000 {
                     continue;
                 }
-                let assert_within = |check: &str| {
+                let assert_within = |check: &str, charged: usize| {
                     let made = applications.swap(0, Ordering::Relaxed);
                     assert!(
                         made <= charged,
@@ -2359,19 +2408,24 @@ mod tests {
                     );
                 };
                 let is_valid = validator.is_valid(&instance);
-                assert_within("is_valid");
+                assert_within("is_valid", charged);
                 if is_valid {
                     assert_eq!(validator.iter_errors(&instance).count(), 0);
-                    assert_within("iter_errors");
+                    assert_within("iter_errors", charged);
                     valid += 1;
+                } else {
+                    assert!(validator.iter_errors(&instance).next().is_some());
+                    assert_within("iter_errors of an invalid instance", relisted);
+                    repeated += usize::from(relisted > charged);
                 }
                 checked += 1;
                 marked += usize::from(marks);
             }
         }
         assert!(
-            checked > 5000 && valid > 1000 && marked > 1000,
-            "too few cases: {checked} checked, {valid} valid, {marked} with marking walks"
+            checked > 5000 && valid > 1000 && marked > 1000 && repeated > 500,
+            "too few cases: {checked} checked, {valid} valid, {marked} with marking walks, \
+             {repeated} charged for repeated listing"
         );
     }
 
@@ -2533,6 +2587,121 @@ mod tests {
         let model = cost_model(&marking_chain(4, 40, 400));
         let charged = usage(&model, &[yaml("[{}]")]).file_applications;
         assert!(charged >= 908_000, "{charged}");
+    }
+
+    #[test]
+    fn listing_charges_a_value_once_more_for_each_any_of_above_it() {
+        let schema = serde_json::json!({
+            "items": {"anyOf": [{"oneOf": [{"type": "integer"}]}]}
+        });
+        let models = cost_models(&schema);
+        let document = [yaml("[x]")];
+        // The sequence, then the three schemas of its item
+        assert_eq!(usage(&models.validity, &document).file_applications, 4);
+        // The item again for each of the two combinators: 1 + 2 + 3
+        assert_eq!(usage(&models.listing, &document).file_applications, 7);
+    }
+
+    #[test]
+    fn a_member_name_is_charged_the_properties_it_may_be_compared_with() {
+        let properties = |names: &[String]| {
+            let properties: serde_json::Map<String, Json> = names
+                .iter()
+                .map(|name| (name.clone(), serde_json::json!({})))
+                .collect();
+            serde_json::json!({"properties": properties})
+        };
+        let scanned = |schema: &Json, document: &str| {
+            usage(&cost_model(schema), &[yaml(document)]).scanned_bytes
+        };
+        let short: Vec<String> = (0..20).map(|i| format!("p{i}")).collect();
+        // Three members, each 1 + 20 / 8 units
+        assert_eq!(scanned(&properties(&short), "{a: 1, b: 1, c: 1}"), 9);
+        assert_eq!(scanned(&serde_json::json!({}), "{a: 1, b: 1, c: 1}"), 0);
+
+        // Two names of 48 bytes alike in length and both ends, so 2 * 32 bytes to compare
+        let long = |middle: char| format!("{0}{middle}{0}{1}", "n".repeat(23), 'n');
+        let schema = properties(&[long('a'), long('b'), "p".to_owned()]);
+        assert_eq!(scanned(&schema, &format!("{}: 1", long('c'))), 1 + 2);
+        assert_eq!(scanned(&schema, "p: 1"), 1);
+    }
+
+    #[test]
+    fn composed_names_are_charged_for_each_use() {
+        const LONG: &str = "bbbbbbbbbbbbbbbbbbbb";
+        // The `allOf` used `users` times
+        let merges = |users: usize| {
+            let mut defs = serde_json::Map::new();
+            let mut properties = serde_json::Map::new();
+            let base = serde_json::json!({"properties": {"a": true}});
+            let own = serde_json::json!({"properties": {LONG: true}, "required": ["a"]});
+            defs.insert("base".to_owned(), base);
+            defs.insert(
+                "h".to_owned(),
+                serde_json::json!({"$id": "h", "$defs": {"own": own}, "allOf": [
+                    {"properties": {"c": true}},
+                    {"$ref": "#/$defs/own"}
+                ]}),
+            );
+            for user in 0..users {
+                let id = format!("r{user}");
+                let held = serde_json::json!({"$id": id, "properties": {"v": {"$ref": "h"}}});
+                defs.insert(id.clone(), held);
+                properties.insert(id.clone(), serde_json::json!({"$ref": id}));
+            }
+            let schema = serde_json::json!({
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "$id": "https://example.test/root",
+                "$defs": defs,
+                "properties": properties
+            });
+            cost_models(&schema).merges
+        };
+        let one = merges(1);
+        // `c` with 1 name met, then `LONG` and the required `a` with 3, twice over for the margin
+        assert_eq!(one.comparisons, 2 * (1 + 2 * 3));
+        assert_eq!(one.bytes, 2 * LONG.len() * 3);
+        assert_eq!(merges(5).comparisons, 5 * one.comparisons);
+    }
+
+    #[test]
+    fn composed_names_are_charged_below_a_subschema_of_an_older_draft() {
+        let composed = serde_json::json!([{"required": ["a"]}, {"required": ["b"]}]);
+        // `x0` names `s/x0` here, as draft-04 reads `id`
+        let nested = serde_json::json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$id": "https://example.test/root",
+            "$defs": {"x0": {"$id": "x0"}, "h": {"$id": "s/x0", "allOf": composed}},
+            "properties": {"q": {
+                "$schema": "http://json-schema.org/draft-04/schema#",
+                "id": "s/entry",
+                "properties": {"x": {"$ref": "x0"}}
+            }}
+        });
+        let plain = serde_json::json!({"allOf": composed});
+
+        assert_eq!(cost_models(&nested).merges, cost_models(&plain).merges);
+    }
+
+    #[test]
+    fn a_schema_with_too_much_to_read_is_refused_as_too_large() {
+        let names: Vec<String> = (0..6000).map(|i| format!("n{i}")).collect();
+        let users: Vec<Json> = (0..200)
+            .map(|_| serde_json::json!({"allOf": [{"$ref": "#/$defs/names"}, {}]}))
+            .collect();
+        let schema = serde_json::json!({
+            "$defs": {"names": {"required": names}},
+            "prefixItems": users
+        });
+
+        let sandbox = Sandbox {
+            root: PathBuf::new(),
+            patterns: None,
+        };
+        assert_eq!(
+            cost::check(&schema, "file:///s.json", sandbox).unwrap_err(),
+            cost::Refusal::TooLarge
+        );
     }
 
     /// Each visit of a marking walk hashes the names of the mapping.

@@ -6,6 +6,7 @@
 //! the number of patterns. The allocator counts the whole process: the tests are meant for
 //! `cargo nextest`, which runs each in its own.
 
+use std::assert_matches;
 use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::Arc;
@@ -188,7 +189,7 @@ fn a_refusal_costs_little_memory() {
     for source in families {
         let schema = schema_of(20_000, source);
         let (loaded, peak) = peak_of(|| load(dir.path(), &schema));
-        assert!(matches!(loaded, Err(SchemaError::Costly { .. })));
+        assert_matches!(loaded, Err(SchemaError::Costly { .. }));
         assert!(peak < LIMIT / 2, "{peak} bytes to refuse");
     }
 }

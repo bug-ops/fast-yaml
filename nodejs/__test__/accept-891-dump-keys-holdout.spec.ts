@@ -9,7 +9,7 @@ describe('member reads (#891)', () => {
   it('runs each getter once, in Object.keys order', () => {
     const calls: string[] = [];
     const value = {};
-    for (const key of ['b', 'a\0', '\ud800', '2', '1']) {
+    for (const key of ['b', 'a\0', '\ufffd', '2', '1']) {
       Object.defineProperty(value, key, {
         enumerable: true,
         get: () => {

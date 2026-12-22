@@ -12,6 +12,8 @@ use fast_yaml_linter::{
 };
 use fast_yaml_parallel::markdown::{EmbeddedYaml, Position, embedded_yaml};
 
+use crate::error::RaiseHint;
+
 /// The configuration a block is linted with: `config` without the rules that judge a whole file.
 ///
 /// # Examples
@@ -40,7 +42,7 @@ pub fn block_config(config: &LintConfig) -> LintConfig {
 /// # Errors
 ///
 /// Returns the first error of `lint_block` that is not a parse error; parse errors become
-/// `syntax` diagnostics of their block.
+/// `syntax` diagnostics of their block, which name the option that raises an exceeded limit.
 ///
 /// # Examples
 ///
@@ -69,9 +71,7 @@ pub fn lint_blocks(
         });
         let diagnostics = match linted {
             Ok(diagnostics) => diagnostics,
-            Err(error @ LintError::ParseError(_)) => {
-                vec![syntax_diagnostic(&error, block.text())]
-            }
+            Err(error @ LintError::ParseError(_)) => vec![block_failure(&error, block.text())],
             Err(error) => return Err(error),
         };
         for diagnostic in diagnostics {
@@ -79,6 +79,16 @@ pub fn lint_blocks(
         }
     }
     Ok(report.finish())
+}
+
+/// The `syntax` diagnostic of a block that did not parse. A limit is reported here instead of
+/// failing the run, so the diagnostic has to name the option that raises it.
+fn block_failure(error: &LintError, text: &str) -> Diagnostic {
+    let mut diagnostic = syntax_diagnostic(error, text);
+    if let Some(hint) = RaiseHint::of_lint(error) {
+        diagnostic.message = format!("{} ({hint})", diagnostic.message).into();
+    }
+    diagnostic
 }
 
 fn location(at: Location, block: &EmbeddedYaml) -> Location {

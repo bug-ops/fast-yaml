@@ -364,7 +364,20 @@ safeLoad('null'); // null
 | `{a: 1, b: 2}`         | `Object`        |
 | `!!set {a, b}`         | `{a: null, b: null}` (js-yaml form) |
 
-`safeDump` throws for binary data (`Buffer`, typed arrays, `DataView`, `ArrayBuffer`, `SharedArrayBuffer`), `RegExp` and `Error` objects, which have no YAML representation. `WeakMap`, `WeakSet`, `WeakRef`, `Promise`, boxed symbols, async iterators and other async iterables (an object with `Symbol.asyncIterator` but no `Symbol.iterator`) throw too.
+`safeDump` throws for binary data (`Buffer`, typed arrays, `DataView`, `ArrayBuffer`, `SharedArrayBuffer`), `RegExp` and `Error` objects, which have no YAML representation. `WeakMap`, `WeakSet`, `WeakRef`, `Promise`, boxed symbols, async iterators and other async iterables (an object with `Symbol.asyncIterator` but no `Symbol.iterator`) throw too. So does an object tagged `Set` or `Map` that is not one, such as a `Proxy` of a `Map`: `cannot serialize to YAML: an object tagged Map is not a Map (incompatible receiver)`.
+
+A string or object key with a lone surrogate has no UTF-8 form, so `safeDump` and `safeDumpAll` throw instead of writing U+FFFD. The position is the UTF-16 index inside that string:
+
+```typescript
+import { safeDump } from 'fastyaml-rs';
+
+try {
+  safeDump({ name: 'ab\ud800' });
+} catch (error) {
+  console.log(String(error));
+}
+// Error: cannot serialize to YAML: a string holds a lone surrogate U+D800 at position 2
+```
 
 A `Date` is written as its ISO 8601 string, which loads back as a string, not a `Date`. An invalid `Date` throws:
 
@@ -399,7 +412,11 @@ for (const value of [Object.create({ inherited: 1 }), new URL('https://example.c
 // Error: cannot serialize to YAML: a JavaScript URL instance has no own enumerable properties
 ```
 
-On Node.js 22.0 to 22.2, boxed primitives, `WeakMap`, `WeakSet` and `Promise` are recognised only when they come from the current realm (not from a `node:vm` context). On every version, a `WeakRef` from another realm is not recognised; it has no own keys, so it throws the no-own-enumerable-properties error.
+Built-ins keep their rules when their prototype is `null` or replaced: such a `Date` is still written as its ISO 8601 string, and a `WeakRef`, from any realm, still throws. Other iterators and iterables that inherit `Symbol.iterator` or `Symbol.asyncIterator` are the exception: they lose that method with their prototype and are then written like any other object, so with no own key they become `{}` under `null` or `Object.prototype`.
+
+A built-in whose prototype is set to `Object.prototype` is read as a plain object instead. Its own enumerable string keys are written, so a `Map` loses its entries and a `Buffer` is written as a mapping of its indices. With no such key, `safeDump` throws, except that a `WeakRef` or such an iterator or iterable is written as `{}`. Arrays, functions and `Error` objects keep their rules even then. `Object.prototype` here is the one from the realm that loaded `fastyaml-rs`; another realm's counts as any other replacement.
+
+On Node.js 22.0 to 22.2, boxed primitives, `WeakMap`, `WeakSet` and `Promise` are recognised only when they come from the current realm (not from a `node:vm` context) and keep their prototype.
 
 A stream with no document (empty, whitespace, only a byte order mark, only comments or only `...`) makes `safeLoadAll`, `loadAll`, `parseParallel` and `parseParallelAsync` return `[]`, and `safeLoad` and `load` return `null`. A lone `---` is one `null` document.
 

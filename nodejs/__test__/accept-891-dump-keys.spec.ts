@@ -5,11 +5,11 @@
 import { describe, expect, it } from 'vitest';
 import { safeDump, safeDumpAll, safeLoad } from '../index';
 
-const DUPLICATE = 'two mapping keys are the same YAML key';
+const loneSurrogate = (unit: string) => `a string holds a lone surrogate U+${unit} at position 0`;
 
 describe('keys that do not survive UTF-8 (#891)', () => {
-  it('writes the value of a lone-surrogate key', () => {
-    expect(safeDump({ '\ud800': 1, b: 2 })).toBe('\ufffd: 1\nb: 2\n');
+  it('refuses a lone-surrogate key', () => {
+    expect(() => safeDump({ '\ud800': 1, b: 2 })).toThrow(loneSurrogate('D800'));
   });
 
   it('writes a key with a NUL byte as an escape', () => {
@@ -19,26 +19,20 @@ describe('keys that do not survive UTF-8 (#891)', () => {
   });
 
   it('reads members of nested objects and of every document', () => {
-    const value = { outer: [{ 'x\0': { '\udc00': 'deep' } }] };
-    const expected = { outer: [{ 'x\0': { '\ufffd': 'deep' } }] };
-    expect(safeLoad(safeDump(value))).toEqual(expected);
-    expect(safeLoad(safeDumpAll([value]))).toEqual(expected);
+    const value = { outer: [{ 'x\0': { '\ufffd': 'deep' } }] };
+    expect(safeLoad(safeDump(value))).toEqual(value);
+    expect(safeLoad(safeDumpAll([value]))).toEqual(value);
   });
 
   it('sorts and writes the same keys with sortKeys', () => {
-    const dumped = safeDump({ b: 2, 'a\0b': 1, '\ud800': 3 }, { sortKeys: true });
+    const dumped = safeDump({ b: 2, 'a\0b': 1, '\ufffd': 3 }, { sortKeys: true });
     expect(safeLoad(dumped)).toEqual({ 'a\0b': 1, b: 2, '\ufffd': 3 });
     expect(dumped.indexOf('a\\0b')).toBeLessThan(dumped.indexOf('b: 2'));
   });
 
-  // Guard: passes before the change, as does the nested case below.
-  it('rejects two keys that are written alike', () => {
-    expect(() => safeDump({ '\ud800': 1, '\ud801': 2 })).toThrow(DUPLICATE);
-  });
-
-  it('rejects them when nested', () => {
-    expect(() => safeDump({ o: { '\ud800': 1, '\ud801': 2 } }, { sortKeys: true })).toThrow(
-      DUPLICATE
+  it('refuses nested lone-surrogate keys before comparing them', () => {
+    expect(() => safeDump({ o: { '\udc00': 1, '\udc01': 2 } }, { sortKeys: true })).toThrow(
+      loneSurrogate('DC00')
     );
   });
 });

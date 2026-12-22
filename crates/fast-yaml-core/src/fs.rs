@@ -129,14 +129,15 @@ fn open_regular(path: &Path) -> Result<(File, u64), ReadFileError> {
 /// # Examples
 ///
 /// ```
+/// use std::assert_matches;
 /// use fast_yaml_core::fs::{ReadFileError, read_regular_file};
 /// use fast_yaml_core::limits::MaxInputBytes;
 ///
 /// let dir = std::env::temp_dir();
-/// assert!(matches!(
+/// assert_matches!(
 ///     read_regular_file(&dir, MaxInputBytes::DEFAULT),
 ///     Err(ReadFileError::NotRegular(_))
-/// ));
+/// );
 /// ```
 pub fn read_regular_file(path: &Path, max: MaxInputBytes) -> Result<Vec<u8>, ReadFileError> {
     read_regular_file_with_handle(path, max).map(|(bytes, _)| bytes)
@@ -192,15 +193,16 @@ pub fn read_regular_file_with_handle(
 /// # Examples
 ///
 /// ```
+/// use std::assert_matches;
 /// use fast_yaml_core::fs::{ReadFileError, read_bounded};
 /// use fast_yaml_core::limits::MaxInputBytes;
 ///
 /// let max = MaxInputBytes::new(4).unwrap();
 /// assert_eq!(read_bounded(&b"abcd"[..], max, 0).unwrap(), b"abcd");
-/// assert!(matches!(
+/// assert_matches!(
 ///     read_bounded(&b"abcde"[..], max, 0),
 ///     Err(ReadFileError::TooLarge(_))
-/// ));
+/// );
 /// ```
 pub fn read_bounded(
     reader: impl Read,

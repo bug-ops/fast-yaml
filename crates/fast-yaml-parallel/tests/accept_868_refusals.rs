@@ -1,6 +1,7 @@
 //! Acceptance tests: refused writes are typed variants of an exhaustive error enum (#868).
 #![cfg(unix)]
 
+use std::assert_matches;
 use std::fs;
 use std::os::unix::fs::symlink;
 
@@ -70,10 +71,7 @@ fn test_rewrite_symlink_is_a_typed_read_refusal() {
             link.display()
         )
     );
-    assert!(
-        matches!(&error, Error::ReadSymlinkRefused { path } if *path == link),
-        "{error:?}"
-    );
+    assert_matches!(&error, Error::ReadSymlinkRefused { path } if *path == link);
 }
 
 /// Every variant is nameable without a wildcard arm, so a new one does not compile unhandled.
@@ -138,9 +136,5 @@ fn test_format_in_place_hard_link_is_a_typed_refusal() {
         CommentPolicy::default(),
     );
 
-    assert!(
-        matches!(batch.errors(), [(_, Error::HardLinkRefused { .. })]),
-        "{:?}",
-        batch.errors()
-    );
+    assert_matches!(batch.errors(), [(_, Error::HardLinkRefused { .. })]);
 }

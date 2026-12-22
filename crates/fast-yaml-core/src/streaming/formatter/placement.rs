@@ -770,11 +770,7 @@ impl<'a, B: FormatterBackend> StreamingFormatter<'a, B> {
             None if weave.written > 0 => (weave.last_position, UnsupportedCommentKind::Unplaced),
             None => return Ok(()),
         };
-        if same_data(weave.reader.source(), &self.output) {
-            Ok(())
-        } else {
-            Err(unsupported(position, kind))
-        }
+        same_data(weave.reader.source(), &self.output).ok_or_else(|| unsupported(position, kind))
     }
 
     /// Writes the comments that precede the end of a collection and belong inside it.

@@ -259,9 +259,9 @@ Every document of a stream is validated. A `$ref` may only name files in the dir
 - `$dynamicRef`, `$recursiveRef` and schemas that can apply too many subschemas to one value are refused;
 - a schema whose patterns together compile to more than an estimated 512 MiB is refused when it is loaded;
 - a file gets one `schema` error instead of being validated when it is over a budget:
-  - more than 50,000,000 schema applications. Each value is counted with the cost of the subschemas that can apply at its path, and again when `unevaluatedProperties` or `unevaluatedItems` rescans it. Very long property names and numbers written in the schema count as further applications;
-  - it does not match the schema and either needs more than 2,000,000 applications across its documents, or has a document whose errors are estimated to retain more than 1 GiB (about 512 bytes per error plus what it copies). The violations are not listed. The 1 GiB is an estimate, not a cap on resident memory;
-  - `pattern`, `format`, content, length, `const`, `enum` and `uniqueItems` checks, and the numeric keywords on integers past 64 bits (`type: integer`, `multipleOf`, `minimum`, `maximum` and their exclusive forms), would read more than 512 MiB in one file. Reads are weighted by their cost, `format: regex` is also charged by pairs of group names and groups, and an invalid file counts twice.
+  - more than 50,000,000 schema applications. Each value is counted with the cost of the subschemas that can apply at its path, and again when `unevaluatedProperties` or `unevaluatedItems` rescans it. Very long property names and numbers written in the schema count as further applications, and so do member names that `allOf` branches combine;
+  - it does not match the schema and either needs more than 2,000,000 applications across its documents, needs more than 25,000,000 applications or 256 MiB of reads to list its errors once (a failing `anyOf` or `oneOf` applies everything below it once more), or has a document whose errors are estimated to retain more than 1 GiB (about 512 bytes per error plus what it copies). The violations are not listed. The 1 GiB is an estimate, not a cap on resident memory;
+  - `pattern`, `format`, content, length, `const`, `enum` and `uniqueItems` checks, and the numeric keywords on integers past 64 bits (`type: integer`, `multipleOf`, `minimum`, `maximum` and their exclusive forms), would read more than 512 MiB in one file. Reads are weighted by their cost, `format: regex` is also charged by pairs of group names and groups, and an invalid file counts twice. Looking up each member name in `properties`, and the names that `allOf` branches combine, counts too.
 
   These budgets do not bound the time to compile the schema. `--schema` or `--config` removes them. See [SECURITY.md](../../SECURITY.md).
 
@@ -291,7 +291,7 @@ fy format --markdown -i page.md   # rewrites only the YAML blocks
 - A block is front matter at the very start of the file, or a closed fence marked `yaml` or `yml`, indented with spaces only. Fences in blockquotes, unclosed fences and empty blocks are skipped.
 - Lines and columns refer to the Markdown file. Byte offsets count the file as it is on disk, including a leading byte order mark (3 bytes), unlike for a plain YAML file. Each block is linted on its own, so `--max-diagnostics` counts per file and `# fy: disable-file` covers one block.
 - `document-start`, `document-end` and `schema` do not run on blocks. `line-length` does not count the indent of the block.
-- A YAML syntax error in a block is a `syntax` diagnostic (exit 2); the other blocks are still linted. `fy format` fails the whole file and writes nothing.
+- A YAML syntax error in a block is a `syntax` diagnostic (exit 2); the other blocks are still linted. The diagnostic of a block over a parser limit names the option that raises it. `fy format` fails the whole file and writes nothing.
 - Directories also pick up `.md` and `.markdown`; `--include` replaces that selection.
 - `--fix` and `--diff` cannot be combined with `--markdown`.
 
@@ -436,7 +436,7 @@ RUST_LOG=fast_yaml_parallel=debug fy format -n configs/
 |------|---------|
 | 0 | Success |
 | 1 | Run-time failure: invalid YAML, I/O, configuration, discovery or a size limit; for `fy format`, any file in a batch that failed; for `fy lint --diff`, something would change |
-| 2 | Invalid arguments (a usage error from the argument parser), or `fy lint` found errors, or a lint batch had a file it could not read or parse |
+| 2 | Invalid arguments (a usage error from the argument parser), or `fy lint` found errors, or a lint batch (`--fix` included) had a file it could not read or parse |
 | 5 | `fy format --dry-run`: at least one file would change (1 takes precedence if any file failed) |
 
 Codes 3 and 4 are not used.

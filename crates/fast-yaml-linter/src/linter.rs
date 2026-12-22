@@ -246,11 +246,12 @@ impl LintConfig {
     /// ```
     /// use fast_yaml_linter::config::MaxLintNodes;
     /// use fast_yaml_linter::{LintConfig, LintError, Linter};
+    /// use std::assert_matches;
     ///
     /// let max: MaxLintNodes = "10".parse().unwrap();
     /// let linter = Linter::with_config(LintConfig::new().with_max_nodes(max));
     /// let error = linter.lint(&"- 1\n".repeat(100)).unwrap_err();
-    /// assert!(matches!(error, LintError::TooManyNodes { .. }));
+    /// assert_matches!(error, LintError::TooManyNodes { .. });
     /// ```
     #[must_use]
     pub const fn with_max_nodes(mut self, max: MaxLintNodes) -> Self {
@@ -1644,10 +1645,10 @@ mod tests {
             } else {
                 Linter::with_config(config)
             };
-            assert!(matches!(
+            assert_matches!(
                 linter.lint(&source),
                 Err(LintError::TooManyNodes { max: refused }) if refused == max
-            ));
+            );
         }
     }
 }

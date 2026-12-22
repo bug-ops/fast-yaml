@@ -807,7 +807,9 @@ export declare function processFiles(paths: Array<string>, config?: BatchConfig 
  * # Errors
  *
  * Throws an error if the object contains non-serializable types or an instance without own
- * enumerable properties, or if two `Set` members or `Map` keys are the same YAML value.
+ * enumerable properties, or if two `Set` members or `Map` keys are the same YAML value. It also
+ * throws if a string or key holds a lone surrogate (the message gives its UTF-16 position in that
+ * string), or if an object is tagged `Set` or `Map` without being one, a `Proxy` of one included.
  *
  * # Example
  *
@@ -840,6 +842,8 @@ export declare function safeDump(data: unknown, options?: DumpOptions | undefine
  *
  * Throws an error if:
  * - Any object cannot be serialized
+ * - A string or key holds a lone surrogate (the message gives its UTF-16 position in that string)
+ * - An object is tagged `Set` or `Map` without being one, a `Proxy` of one included
  * - Total output size exceeds 100MB limit
  *
  * # Security

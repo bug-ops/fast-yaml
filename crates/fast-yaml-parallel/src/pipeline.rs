@@ -27,7 +27,7 @@ const BATCH_BYTES: usize = 4 * 1024;
 /// Input bytes recorded and not yet replayed; a larger batch is only recorded alone.
 const WINDOW_BYTES: usize = 256 * 1024;
 
-/// Tape bytes of one slice of a chunk above the window, recorded on the calling thread.
+/// Tape bytes of one slice of a chunk above the window.
 const SLICE_BYTES: NonZeroUsize = NonZeroUsize::new(4 * 1024 * 1024).unwrap();
 
 /// Bounds of the number of batches recorded and not yet replayed.
@@ -156,7 +156,15 @@ pub fn load_parallel<T>(
     } else {
         let pool = pool::for_config(config).map_err(Error::ThreadPool)?;
         let window = window(config.workers().threads());
-        replay_ahead(pool.as_deref(), window, &chunks, &record, blocking, replay)
+        replay_ahead(
+            pool.as_deref(),
+            window,
+            &chunks,
+            &record,
+            &budget,
+            blocking,
+            replay,
+        )
     };
     if failed {
         drop(loaded);
@@ -189,6 +197,22 @@ fn take_batch<'c, 'a>(chunks: &mut &'c [Chunk<'a>], limit: usize) -> (&'c [Chunk
     let (batch, rest) = chunks.split_at(len);
     *chunks = rest;
     (batch, bytes)
+}
+
+/// The recorder of `batch` when it is a chunk above the byte window, which is recorded slice by
+/// slice.
+fn slicer<'c>(
+    batch: &'c [Chunk<'_>],
+    bytes: usize,
+    budget: &StreamBudget,
+) -> Option<TapeRecorder<'c>> {
+    match batch {
+        [chunk] if bytes > WINDOW_BYTES => {
+            let lines = LineCount::new(chunk.origin.line);
+            Some(TapeRecorder::new(&chunk.input, budget, lines))
+        }
+        _ => None,
+    }
 }
 
 /// Hands `tapes` to `replay` up to the first failed one, and says whether there was one.
@@ -229,12 +253,10 @@ fn replay_inline<T, R: Fn(&[Chunk<'_>]) -> EventTape + Sync>(
             if chunks.is_empty() {
                 return None;
             }
-            match take_batch(&mut chunks, WINDOW_BYTES) {
-                ([chunk], bytes) if bytes > WINDOW_BYTES => {
-                    let lines = LineCount::new(chunk.origin.line);
-                    sliced = Some(TapeRecorder::new(&chunk.input, budget, lines));
-                }
-                (batch, _) => return Some(blocking.run(|| record(batch))),
+            let (batch, bytes) = take_batch(&mut chunks, WINDOW_BYTES);
+            sliced = slicer(batch, bytes, budget);
+            if sliced.is_none() {
+                return Some(blocking.run(|| record(batch)));
             }
         }
     });
@@ -247,6 +269,7 @@ fn replay_ahead<'scope, T, B: Blocking, R: Fn(&[Chunk<'_>]) -> EventTape + Sync>
     window: usize,
     chunks: &'scope [Chunk<'_>],
     record: &'scope R,
+    budget: &'scope StreamBudget,
     blocking: &B,
     replay: impl FnOnce(TapeReader<&mut dyn Iterator<Item = EventTape>>) -> T,
 ) -> (T, bool) {
@@ -255,6 +278,7 @@ fn replay_ahead<'scope, T, B: Blocking, R: Fn(&[Chunk<'_>]) -> EventTape + Sync>
             scope,
             chunks,
             record,
+            budget,
             window,
             in_flight: VecDeque::with_capacity(window),
             bytes: 0,
@@ -271,10 +295,28 @@ fn replay_ahead<'scope, T, B: Blocking, R: Fn(&[Chunk<'_>]) -> EventTape + Sync>
     }
 }
 
-/// A batch being recorded.
-struct Recording {
+/// A batch, or one slice of a chunk above the byte window, being recorded.
+struct Recording<'scope> {
+    /// Input bytes of the whole batch, charged until its last tape is read.
     bytes: usize,
-    tape: Receiver<EventTape>,
+    step: Receiver<Step<'scope>>,
+}
+
+/// What a recording task sends back.
+enum Step<'scope> {
+    Batch(EventTape),
+    /// A slice of a chunk above the byte window, with the recorder of the rest.
+    Slice(EventTape, Box<TapeRecorder<'scope>>),
+    /// The sliced chunk has ended.
+    End,
+}
+
+impl<'scope> Step<'scope> {
+    fn slice(mut recorder: Box<TapeRecorder<'scope>>) -> Self {
+        recorder
+            .next_slice(SLICE_BYTES)
+            .map_or(Self::End, |tape| Self::Slice(tape, recorder))
+    }
 }
 
 /// The tapes of the batches of `chunks` in order, recorded by tasks of `scope` ahead of their
@@ -284,8 +326,9 @@ struct Ahead<'r, 'scope, 'a, R, B> {
     /// Not yet handed to a task.
     chunks: &'scope [Chunk<'a>],
     record: &'scope R,
+    budget: &'scope StreamBudget,
     window: usize,
-    in_flight: VecDeque<Recording>,
+    in_flight: VecDeque<Recording<'scope>>,
     /// Input bytes of `in_flight`.
     bytes: usize,
     blocking: &'r B,
@@ -306,15 +349,27 @@ where
             }
             self.chunks = rest;
             self.bytes += bytes;
-            // One message into an empty slot: the task never blocks.
-            let (sender, tape) = mpsc::sync_channel(1);
             let record = self.record;
-            self.scope.spawn(move |_| {
-                // Sending only fails when the replay panicked and nobody reads any more.
-                let _ = sender.send(record(batch));
+            let sliced = slicer(batch, bytes, self.budget);
+            let step = self.spawn(move || {
+                sliced.map_or_else(
+                    || Step::Batch(record(batch)),
+                    |recorder| Step::slice(Box::new(recorder)),
+                )
             });
-            self.in_flight.push_back(Recording { bytes, tape });
+            self.in_flight.push_back(Recording { bytes, step });
         }
+    }
+
+    /// Runs `work` on a task of the scope and returns where its result arrives.
+    fn spawn(&self, work: impl FnOnce() -> Step<'scope> + Send + 'scope) -> Receiver<Step<'scope>> {
+        // One message into an empty slot: the task never blocks.
+        let (sender, step) = mpsc::sync_channel(1);
+        self.scope.spawn(move |_| {
+            // Sending only fails when the replay panicked and nobody reads any more.
+            let _ = sender.send(work());
+        });
+        step
     }
 
     /// Waits for the tasks still running, which `scope` would otherwise do outside
@@ -325,7 +380,7 @@ where
             self.blocking.run(move || {
                 for recording in in_flight {
                     // A panicked task is reported by `scope`.
-                    drop(recording.tape.recv());
+                    drop(recording.step.recv());
                 }
             });
         }
@@ -340,16 +395,32 @@ where
     type Item = EventTape;
 
     fn next(&mut self) -> Option<EventTape> {
-        let Recording { bytes, tape } = self.in_flight.pop_front()?;
-        // A panicked task drops its sender, which ends the stream; `scope` raises the panic.
-        let tape = match tape.try_recv() {
-            Ok(tape) => tape,
-            Err(TryRecvError::Disconnected) => return None,
-            Err(TryRecvError::Empty) => self.blocking.run(move || tape.recv()).ok()?,
-        };
-        self.bytes -= bytes;
-        self.fill();
-        Some(tape)
+        loop {
+            let Recording { bytes, step } = self.in_flight.pop_front()?;
+            // A panicked task drops its sender, which ends the stream; `scope` raises the panic.
+            let step = match step.try_recv() {
+                Ok(step) => step,
+                Err(TryRecvError::Disconnected) => return None,
+                Err(TryRecvError::Empty) => self.blocking.run(move || step.recv()).ok()?,
+            };
+            match step {
+                Step::Batch(tape) => {
+                    self.bytes -= bytes;
+                    self.fill();
+                    return Some(tape);
+                }
+                // The chunk keeps its place and bytes, so only this slice and the next are alive.
+                Step::Slice(tape, recorder) => {
+                    let step = self.spawn(move || Step::slice(recorder));
+                    self.in_flight.push_front(Recording { bytes, step });
+                    return Some(tape);
+                }
+                Step::End => {
+                    self.bytes -= bytes;
+                    self.fill();
+                }
+            }
+        }
     }
 }
 
@@ -378,15 +449,38 @@ mod tests {
             .collect()
     }
 
+    fn budget() -> StreamBudget {
+        StreamBudget::new(fast_yaml_core::ParseLimits::default())
+    }
+
     fn tape(batch: &[Chunk<'_>]) -> EventTape {
-        let budget = StreamBudget::new(fast_yaml_core::ParseLimits::default());
-        record_batch(batch, &budget)
+        record_batch(batch, &budget())
+    }
+
+    /// A pipeline over `chunks` that has not started to record.
+    fn ahead<'r, 'scope, R>(
+        scope: &'r rayon::Scope<'scope>,
+        chunks: &'scope [Chunk<'static>],
+        record: &'scope R,
+        budget: &'scope StreamBudget,
+    ) -> Ahead<'r, 'scope, 'static, R, Inline> {
+        Ahead {
+            scope,
+            chunks,
+            record,
+            budget,
+            window: MIN_WINDOW,
+            in_flight: VecDeque::new(),
+            bytes: 0,
+            blocking: &Inline,
+        }
     }
 
     /// The farthest a chunk was recorded ahead of the chunks already read, for a slow reader.
     fn farthest_ahead(window: usize, chunks: &[Chunk<'_>]) -> usize {
         let read = AtomicUsize::new(0);
         let farthest = AtomicUsize::new(0);
+        let budget = budget();
         let record = |batch: &[Chunk<'_>]| {
             let last = batch.last().unwrap().origin.line;
             let ahead = last.saturating_sub(read.load(Ordering::SeqCst));
@@ -402,6 +496,7 @@ mod tests {
             window,
             chunks,
             &record,
+            &budget,
             &Inline,
             |mut events| {
                 for item in &mut events {
@@ -431,9 +526,38 @@ mod tests {
     }
 
     #[test]
-    fn test_a_batch_above_the_byte_window_is_recorded_alone() {
-        let ahead = farthest_ahead(32, &chunks(4, WINDOW_BYTES + 1));
-        assert!(ahead <= 1, "{ahead}");
+    fn test_a_chunk_above_the_byte_window_holds_back_later_batches() {
+        // Above the byte window as input, and above two slices as tape.
+        const ITEMS: usize = 128 * 1024;
+        let large = format!("---\n{}", "- x\n".repeat(ITEMS));
+        let chunks: Vec<_> = [large.as_str(), "---\nb\n"]
+            .into_iter()
+            .enumerate()
+            .map(|(line, text)| Chunk {
+                input: NormalizedInput::new(text).unwrap(),
+                origin: SourceOrigin { line },
+            })
+            .collect();
+        let scalars = AtomicUsize::new(0);
+        let read_when_recorded = AtomicUsize::new(0);
+        let record = |batch: &[Chunk<'_>]| {
+            read_when_recorded.store(scalars.load(Ordering::SeqCst), Ordering::SeqCst);
+            tape(batch)
+        };
+        let budget = budget();
+        let ((), failed) = replay_ahead(None, 8, &chunks, &record, &budget, &Inline, |events| {
+            for item in events {
+                if matches!(
+                    item.unwrap().event,
+                    fast_yaml_core::events::Event::Scalar { .. }
+                ) {
+                    scalars.fetch_add(1, Ordering::SeqCst);
+                }
+            }
+        });
+        assert!(!failed);
+        assert_eq!(scalars.load(Ordering::SeqCst), ITEMS + 1);
+        assert_eq!(read_when_recorded.load(Ordering::SeqCst), ITEMS);
     }
 
     #[test]
@@ -469,11 +593,30 @@ mod tests {
             );
             tape(batch)
         };
+        let budget = budget();
         let outcome = catch_unwind(AssertUnwindSafe(|| {
-            replay_ahead(None, 8, &chunks, &record, &Inline, |events| events.count())
+            replay_ahead(None, 8, &chunks, &record, &budget, &Inline, |events| {
+                events.count()
+            })
         }));
         let payload = outcome.unwrap_err();
         assert_eq!(payload.downcast_ref(), Some(&"recorder failure"));
+    }
+
+    #[test]
+    fn test_a_panicking_slice_task_ends_the_stream_and_resumes_on_the_caller() {
+        let budget = budget();
+        let chunks = chunks(0, 0);
+        let outcome = catch_unwind(AssertUnwindSafe(|| {
+            rayon::in_place_scope(|scope| {
+                let mut ahead = ahead(scope, &chunks, &tape, &budget);
+                let step = ahead.spawn(|| panic!("slice failure"));
+                ahead.in_flight.push_back(Recording { bytes: 0, step });
+                assert!(ahead.next().is_none());
+            });
+        }));
+        let payload = outcome.unwrap_err();
+        assert_eq!(payload.downcast_ref(), Some(&"slice failure"));
     }
 
     #[test]
@@ -489,7 +632,7 @@ mod tests {
             farthest.fetch_max(ahead, Ordering::SeqCst);
             tape(batch)
         };
-        let budget = StreamBudget::new(fast_yaml_core::ParseLimits::default());
+        let budget = budget();
         let ((), failed) = replay_inline(&chunks, &record, &budget, &Inline, |events| {
             for item in events {
                 let event = item.unwrap().event;
@@ -526,7 +669,7 @@ mod tests {
                 origin: SourceOrigin { line: 0 },
             })
             .collect();
-        let budget = StreamBudget::new(fast_yaml_core::ParseLimits::default());
+        let budget = budget();
         let calls = Counted::default();
         let mut scalars = 0;
         let ((), failed) = replay_inline(&chunks, &tape, &budget, &calls, |events| {
@@ -544,6 +687,21 @@ mod tests {
         // Two batches, at least two slices and the call that finds the chunk ended.
         let calls = calls.0.load(Ordering::SeqCst);
         assert!(calls >= 5, "{calls}");
+    }
+
+    #[test]
+    fn test_a_chunk_above_the_byte_window_is_recorded_ahead_in_slices() {
+        let chunks = [Chunk {
+            input: NormalizedInput::new("- x\n".repeat(128 * 1024).leak()).unwrap(),
+            origin: SourceOrigin { line: 0 },
+        }];
+        let budget = budget();
+        let tapes = rayon::in_place_scope(|scope| {
+            let mut ahead = ahead(scope, &chunks, &tape, &budget);
+            ahead.fill();
+            ahead.count()
+        });
+        assert!(tapes > 2, "{tapes}");
     }
 
     #[test]

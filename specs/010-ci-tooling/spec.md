@@ -244,6 +244,7 @@ Events are not mixed: push runs only. Only one green `schedule` run exists after
 | 15 | P2 | Release workflow (#904, #910, #919) | The `test-python` legs passed in main push run 51163441941, and a dry run of the previous `release.yml` built and checked the Python distributions (run 51160261306). The restructured workflow (wheel matrix, seven smoke platforms, `check-node-dist`, `release-gate`) has not run in CI; the musl smoke leg was not run locally. `setup-python` `3.15t` is not used by the matrix. The dry run builds no `fy` binary. | Read the dry run of the PR before merge. |
 | 16 | P3 | Free-threaded version assertion | `uv python find` (FR-027) ignores `UV_PYTHON`; the free-threaded legs pass it because the installed interpreter is the only uv-managed one. | Pass the version to `uv python find` if a leg ever installs two. |
 | 17 | P3 | Dependabot and the publish-age cooldown (#918) | The Dependabot cargo image currently has cargo 1.99 (dependabot-core `cargo/Dockerfile`, read 2026-12-22), which ignores `global-min-publish-age`, so a check right after merge shows nothing. Once the image moves to cargo 1.100, a security update to a version younger than 7 days is expected to fail, contrary to the intent of FR-038. The manual override of FR-059 is the fallback. | [NEEDS CLARIFICATION: re-check when the Dependabot image has cargo 1.100.] |
+| 18 | P4 | `node26` lockfile | It lags behind the current Node.js 26 release. | open, #926 |
 
 ### Resolution of the open questions of issue #665
 

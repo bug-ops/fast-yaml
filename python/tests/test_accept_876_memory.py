@@ -18,24 +18,31 @@ def peak() -> int:
             return next(int(l.split()[1]) * 1024 for l in status if l.startswith("VmHWM"))
     return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
 
-stream = "".join(
-    f"---\\nid: {i}\\nname: item{i}\\ntags: [a, b]\\nnested: {{x: 1, y: [1,2,3]}}\\n"
-    for i in range(90_000)
-)
+body = "id: {0}\\n{1}name: item{0}\\n{1}tags: [a, b]\\n{1}nested: {{x: 1, y: [1,2,3]}}\\n"
+if sys.argv[2] == "small_documents":
+    stream = "".join("---\\n" + body.format(i, "") for i in range(90_000))
+    count = 90_000
+else:
+    large = "".join("- " + body.format(i, "  ") for i in range(60_000))
+    stream = "---\\na\\n---\\n" + large + "---\\nb\\n---\\nc\\n---\\nd\\n"
+    count = 5
 before = peak()
 if sys.argv[1] == "all":
     documents = list(fy.safe_load_all(stream))
 else:
     config = parallel.ParallelConfig(thread_count=int(sys.argv[1]))
     documents = parallel.parse_parallel(stream, config)
-assert len(documents) == 90_000
+assert len(documents) == count
 print(peak() - before)
 """
 
+# Freed memory the allocator keeps resident only ever adds to a peak, so the smallest run counts.
+_RUNS = 3
 
-def _peak_growth(mode: str) -> int:
+
+def _peak_growth(mode: str, shape: str) -> int:
     done = subprocess.run(  # noqa: S603  # this interpreter and a constant script
-        [sys.executable, "-c", _SCRIPT, mode],
+        [sys.executable, "-c", _SCRIPT, mode, shape],
         check=True,
         capture_output=True,
         text=True,
@@ -44,8 +51,13 @@ def _peak_growth(mode: str) -> int:
     return int(done.stdout)
 
 
+def _least_peak_growth(mode: str, shape: str) -> int:
+    return min(_peak_growth(mode, shape) for _ in range(_RUNS))
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="no peak resident size in the stdlib")
-def test_parse_parallel_peak_memory_is_within_twice_safe_load_all() -> None:
-    baseline = _peak_growth("all")
-    parallel = _peak_growth("4")
+@pytest.mark.parametrize("shape", ["small_documents", "large_document"])
+def test_parse_parallel_peak_memory_is_within_twice_safe_load_all(shape: str) -> None:
+    baseline = _least_peak_growth("all", shape)
+    parallel = _least_peak_growth("4", shape)
     assert parallel <= 2 * baseline, f"{parallel >> 20} MiB against {baseline >> 20} MiB"

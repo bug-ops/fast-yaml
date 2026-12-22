@@ -557,6 +557,7 @@ fn verify<E>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::assert_matches;
 
     fn texts(markdown: &str) -> Vec<String> {
         embedded_yaml(markdown)
@@ -641,10 +642,7 @@ mod tests {
                 Ok(text.to_owned())
             }
         });
-        assert!(
-            matches!(result, Err(MarkdownError::Block { line: 2, cause: 3 })),
-            "{result:?}"
-        );
+        assert_matches!(result, Err(MarkdownError::Block { line: 2, cause: 3 }));
     }
 
     #[test]
@@ -652,6 +650,6 @@ mod tests {
         let result = format_embedded("```yaml\na: 1\n```\n", |_| {
             Ok::<_, !>("a: 1\n```\n".to_owned())
         });
-        assert!(matches!(result, Err(MarkdownError::Unstable { line: 2 })));
+        assert_matches!(result, Err(MarkdownError::Unstable { line: 2 }));
     }
 }

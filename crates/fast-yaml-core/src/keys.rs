@@ -67,6 +67,7 @@ impl fmt::Display for KeyKind {
 /// # Examples
 ///
 /// ```
+/// use std::assert_matches;
 /// use fast_yaml_core::{KeyDomain, KeyError, LoadOptions, ParseError, Parser};
 /// use fast_yaml_core::limits::ParseLimits;
 ///
@@ -74,7 +75,7 @@ impl fmt::Display for KeyKind {
 /// let err = Parser::parse_all_with_options("1: a\ntrue: b\n", &ParseLimits::default(), options)
 ///     .unwrap_err();
 /// let ParseError::Key { error, .. } = err else { panic!("key error expected") };
-/// assert!(matches!(error, KeyError::PythonCollision { merged: false, .. }));
+/// assert_matches!(error, KeyError::PythonCollision { merged: false, .. });
 /// assert!(error.to_string().contains("equal as a Python dict key"));
 /// ```
 #[derive(Error, Debug, Clone, PartialEq, Eq)]

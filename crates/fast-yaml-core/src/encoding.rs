@@ -181,13 +181,14 @@ pub fn decode_input(bytes: &[u8]) -> Result<&str, DecodeError> {
 /// # Examples
 ///
 /// ```
+/// use std::assert_matches;
 /// use fast_yaml_core::{DecodeError, decode_input_owned};
 ///
 /// assert_eq!(decode_input_owned(b"a: 1".to_vec())?, "a: 1");
-/// assert!(matches!(
+/// assert_matches!(
 ///     decode_input_owned(vec![0xFE, 0xFF]),
 ///     Err(DecodeError::UnsupportedEncoding { .. }),
-/// ));
+/// );
 /// # Ok::<(), DecodeError>(())
 /// ```
 pub fn decode_input_owned(bytes: Vec<u8>) -> Result<String, DecodeError> {
