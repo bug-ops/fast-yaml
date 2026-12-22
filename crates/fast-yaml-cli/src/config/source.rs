@@ -2,11 +2,10 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
 use fast_yaml_core::fs::DisplayPath;
 use fast_yaml_linter::ConfigFile;
 
-use crate::error;
+use crate::error::{self, Doing, Result, WhileDoing as _};
 use crate::io::input::InputOrigin;
 
 /// Where a command takes its config file from.
@@ -71,6 +70,5 @@ pub fn load_config_file(
 }
 
 fn load_config_path(path: &Path) -> Result<ConfigFile> {
-    ConfigFile::load(path)
-        .with_context(|| format!("failed to load config file '{}'", DisplayPath::new(path)))
+    ConfigFile::load(path).doing(|| Doing::LoadConfig(path.to_path_buf()))
 }

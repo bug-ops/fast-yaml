@@ -41,26 +41,6 @@ fn parse_chunks(chunks: &[Chunk<'_>], config: &Config) -> Result<Vec<Value>> {
     )?
 }
 
-/// How a load of one stream by [`plan_parallel_load`](crate::plan_parallel_load) proceeds.
-///
-/// # Examples
-///
-/// ```
-/// use fast_yaml_parallel::{Config, ParallelPlan, plan_parallel_load};
-///
-/// let plan = plan_parallel_load("foo: 1", &Config::default())?;
-/// assert!(matches!(plan, ParallelPlan::Direct));
-/// # Ok::<(), Box<dyn std::error::Error>>(())
-/// ```
-#[derive(Debug)]
-pub enum ParallelPlan {
-    /// Nothing runs in parallel: load the whole input directly, with the parse limits of the
-    /// configuration.
-    Direct,
-    /// The recorded events of the chunks.
-    Tapes(Vec<EventTape>),
-}
-
 /// Records the events of each chunk, chunked and limited like [`process_parallel`].
 ///
 /// If any chunk fails, the whole stream is recorded again as one tape, so errors equal a
@@ -76,29 +56,13 @@ pub fn record_parallel(input: &str, config: &Config) -> Result<Vec<EventTape>> {
     record_chunks(&normalized, &chunks, config)
 }
 
-/// Like [`record_parallel`], but records nothing when the chunks would be read sequentially.
-///
-/// # Errors
-///
-/// Like [`record_parallel`].
-pub fn plan_parallel(input: &str, config: &Config) -> Result<ParallelPlan> {
-    let normalized = normalize(input, config)?;
-    let chunks = chunk_documents(&normalized, Some(config.parse_limits().max_documents))?;
-    if !chunks.is_empty() && should_use_sequential(&chunks, config) {
-        return Ok(ParallelPlan::Direct);
-    }
-    record_chunks(&normalized, &chunks, config).map(ParallelPlan::Tapes)
-}
-
 fn record_chunks(
     normalized: &NormalizedInput<'_>,
     chunks: &[Chunk<'_>],
     config: &Config,
 ) -> Result<Vec<EventTape>> {
     let budget = StreamBudget::new(config.parse_limits());
-    let record = |chunk: &Chunk<'_>| {
-        EventTape::record(&chunk.input, &budget, LineCount::new(chunk.origin.line))
-    };
+    let record = |chunk: &Chunk<'_>| record_batch(std::slice::from_ref(chunk), &budget);
     let tapes: Vec<EventTape> = dispatch(
         chunks,
         config,
@@ -109,12 +73,7 @@ fn record_chunks(
     // Chunk-local errors differ from stream errors, so a failed stream is recorded again whole.
     if tapes.iter().any(EventTape::is_failed) {
         drop(tapes);
-        let budget = StreamBudget::new(config.parse_limits());
-        return Ok(vec![EventTape::record(
-            normalized,
-            &budget,
-            LineCount::ZERO,
-        )]);
+        return Ok(record_whole(normalized, config));
     }
     // A stream without documents has no tape at all.
     let mut tapes = tapes;
@@ -122,7 +81,23 @@ fn record_chunks(
     Ok(tapes)
 }
 
-fn normalize<'a>(input: &'a str, config: &Config) -> Result<NormalizedInput<'a>> {
+/// One tape of consecutive chunks, with its error lines in whole-input coordinates.
+pub fn record_batch(chunks: &[Chunk<'_>], budget: &StreamBudget) -> EventTape {
+    let mut tape = EventTape::default();
+    for chunk in chunks {
+        tape.append(&chunk.input, budget, LineCount::new(chunk.origin.line));
+    }
+    tape
+}
+
+/// The stream recorded in one piece, with a budget of its own, so it fails like a sequential load.
+pub fn record_whole(normalized: &NormalizedInput<'_>, config: &Config) -> Vec<EventTape> {
+    let budget = StreamBudget::new(config.parse_limits());
+    vec![EventTape::record(normalized, &budget, LineCount::ZERO)]
+}
+
+/// The input of one parallel call, checked against its size limit.
+pub fn normalize<'a>(input: &'a str, config: &Config) -> Result<NormalizedInput<'a>> {
     config.max_input_bytes().check(input.len())?;
     NormalizedInput::new(input).map_err(|source| Error::Parse {
         index: source.document_index().get(),
@@ -155,7 +130,7 @@ fn dispatch<T: Send>(
 /// - Single document (no parallelism benefit)
 /// - Total size is very small AND few documents (overhead exceeds benefit)
 /// - Workers explicitly set to [`Workers::Sequential`]
-fn should_use_sequential(chunks: &[Chunk<'_>], config: &Config) -> bool {
+pub fn should_use_sequential(chunks: &[Chunk<'_>], config: &Config) -> bool {
     if config.workers() == Workers::Sequential {
         return true; // User requested sequential
     }

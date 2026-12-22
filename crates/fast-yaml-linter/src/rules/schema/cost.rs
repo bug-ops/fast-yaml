@@ -8,9 +8,15 @@
 //!
 //! Each set met is a state of an automaton, so that a document is charged by the schemas that can
 //! apply at each of its paths rather than by the costliest set of the schema.
+//!
+//! `unevaluatedProperties` and `unevaluatedItems` validate subschemas again to learn what was
+//! evaluated, and those walks nest. Every value therefore carries a count of the walks that
+//! rescan it, `W`, and each state charges an affine function of it. The rules follow the two paths
+//! of jsonschema 0.66.1 (`keywords/unevaluated_properties.rs`, `unevaluated_items.rs`) and ignore
+//! its memo, which only ever removes walks.
 
 use std::collections::hash_map::Entry;
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use jsonschema::{Draft, Registry, Retrieve};
@@ -18,11 +24,17 @@ use referencing::Resolver;
 use serde_json::{Map, Value as Json};
 
 use super::patterns;
+use super::scans::{self, LengthBound, Reads};
 
 /// Most subschema applications to one value.
 const MAX_APPLICATIONS: usize = 10_000;
 /// Most applications the whole walk may look at.
 const MAX_WALK: usize = 1_000_000;
+/// Bytes of one literal of a schema that cost one more application: jsonschema hashes a name it
+/// looks up, parses a number it compares and copies both into errors, each time.
+const LITERAL_BYTES: usize = 64;
+/// Most parts of an `unevaluatedProperties` that jsonschema folds in without walking them again.
+const MAX_PARTS: usize = 64;
 
 /// Identifies a [`State`] of a [`CostModel`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,18 +50,119 @@ impl StateId {
     }
 }
 
+/// `slope * walks + offset`: a count that grows with the rescan walks of the value it is
+/// charged on. Arithmetic saturates.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Affine {
+    slope: usize,
+    offset: usize,
+}
+
+impl Affine {
+    const ZERO: Self = Self::new(0, 0);
+    const ONE: Self = Self::new(0, 1);
+    /// The walks of the value itself.
+    const WALKS: Self = Self::new(1, 0);
+
+    const fn new(slope: usize, offset: usize) -> Self {
+        Self { slope, offset }
+    }
+
+    const fn plus(self, other: Self) -> Self {
+        Self::new(
+            self.slope.saturating_add(other.slope),
+            self.offset.saturating_add(other.offset),
+        )
+    }
+
+    const fn times(self, factor: usize) -> Self {
+        Self::new(
+            self.slope.saturating_mul(factor),
+            self.offset.saturating_mul(factor),
+        )
+    }
+
+    /// The larger coefficient of each, at least either for every count of walks.
+    fn max(self, other: Self) -> Self {
+        Self::new(self.slope.max(other.slope), self.offset.max(other.offset))
+    }
+
+    const fn at(self, walks: usize) -> usize {
+        self.slope.saturating_mul(walks).saturating_add(self.offset)
+    }
+}
+
+/// What kind of value a charge is for: which `unevaluated*` keyword acts on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Kind {
+    Scalar,
+    Sequence,
+    /// A mapping or a `!!set`, which reaches the validator as an object.
+    Mapping,
+}
+
+/// The state of what a value holds, and the walks that reach it, of those of the value.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Transition {
+    pub(super) state: StateId,
+    walks: Affine,
+}
+
+impl Transition {
+    const FREE: Self = Self {
+        state: StateId::FREE,
+        walks: Affine::ZERO,
+    };
+
+    /// The walks of what a value with `walks` holds.
+    pub(super) const fn walks(self, walks: usize) -> usize {
+        self.walks.at(walks)
+    }
+}
+
+/// What an array or an object of a state is charged.
+#[derive(Debug, Clone, Copy)]
+struct Charges {
+    applications: Affine,
+    unique: Affine,
+    compared: Affine,
+}
+
+impl Charges {
+    const NONE: Self = Self {
+        applications: Affine::ZERO,
+        unique: Affine::ZERO,
+        compared: Affine::ZERO,
+    };
+
+    const fn add(&mut self, weight: usize, unique: usize, compared: usize, walks: Affine) {
+        let times = Affine::ONE.plus(walks);
+        self.applications = self.applications.plus(times.times(weight));
+        self.unique = self.unique.plus(times.times(unique));
+        self.compared = self.compared.plus(times.times(compared));
+    }
+}
+
 /// The set of subschemas that can apply to a value, and the states of what it holds.
 #[derive(Debug)]
 pub(super) struct State {
     cost: usize,
     longest: usize,
     patterns: usize,
-    key_patterns: usize,
-    named: BTreeMap<Arc<str>, StateId>,
-    other: StateId,
+    /// How many lone `minLength` or `maxLength` checks of each bound apply.
+    lengths: Vec<(LengthBound, usize)>,
+    /// Units read of each digit of a long integer.
+    numbers: usize,
+    /// How many `format: regex` checks apply.
+    regexes: usize,
+    sequence: Charges,
+    mapping: Charges,
+    key_patterns: Affine,
+    named: BTreeMap<Arc<str>, Transition>,
+    other: Transition,
     /// Positional items first; the last one stands for every later item.
-    items: Vec<StateId>,
-    keys: Option<StateId>,
+    items: Vec<Transition>,
+    keys: Option<Transition>,
 }
 
 impl State {
@@ -57,17 +170,32 @@ impl State {
         cost: 1,
         longest: 0,
         patterns: 0,
-        key_patterns: 0,
+        lengths: Vec::new(),
+        numbers: 0,
+        regexes: 0,
+        sequence: Charges::NONE,
+        mapping: Charges::NONE,
+        key_patterns: Affine::ZERO,
         named: BTreeMap::new(),
-        other: StateId::FREE,
+        other: Transition::FREE,
         items: Vec::new(),
         keys: None,
     };
 
-    /// Work of one value, at least 1: one unit per subschema applied, plus one per error its
-    /// `required` lists can raise and per node of an `enum` or `const` compared deeply.
+    /// Work of one value, at least 1, without rescans: one unit per subschema applied, plus one
+    /// per error its `required` lists can raise and per node of an `enum` or `const` compared
+    /// deeply. This is what listing the errors holds.
     pub(super) const fn cost(&self) -> usize {
         self.cost
+    }
+
+    /// [`Self::cost`] of a value of `kind` with every rescan walk, which is time.
+    pub(super) fn applications(&self, kind: Kind, walks: usize) -> usize {
+        match kind {
+            Kind::Scalar => self.cost.saturating_mul(walks.saturating_add(1)),
+            Kind::Sequence => self.sequence.applications.at(walks).max(1),
+            Kind::Mapping => self.mapping.applications.at(walks).max(1),
+        }
     }
 
     /// The longest `pattern` or property name of an applied subschema.
@@ -75,34 +203,68 @@ impl State {
         self.longest
     }
 
-    /// How many times a `pattern` of an applied subschema scans a string value, so that a string
-    /// is charged its length once for each.
-    pub(super) const fn patterns(&self) -> usize {
-        self.patterns
+    /// Units read to validate `text`, its walks included.
+    pub(super) fn string_scans(&self, text: &str, walks: usize) -> usize {
+        let len = text.len();
+        let counted = self
+            .lengths
+            .iter()
+            .filter(|(bound, _)| bound.counts(len))
+            .fold(self.patterns, |reads, &(_, checks)| {
+                reads.saturating_add(checks)
+            });
+        let pairs = match self.regexes {
+            0 => 0,
+            regexes => scans::regex_pairs(text).saturating_mul(regexes),
+        };
+        len.saturating_mul(counted)
+            .saturating_add(pairs)
+            .saturating_mul(walks.saturating_add(1))
+    }
+
+    /// Units read to validate an integer of `digits` too long for 64 bits, its walks included.
+    pub(super) const fn number_reads(&self, digits: usize, walks: usize) -> usize {
+        digits
+            .saturating_mul(self.numbers)
+            .saturating_mul(walks.saturating_add(1))
+    }
+
+    /// Units `uniqueItems` reads of each unit of an array, and `const` and `enum` of each byte of
+    /// its strings.
+    pub(super) const fn sequence_reads(&self, walks: usize) -> (usize, usize) {
+        (
+            self.sequence.unique.at(walks),
+            self.sequence.compared.at(walks),
+        )
+    }
+
+    /// Units `const` and `enum` read of each byte of the strings of an object.
+    pub(super) const fn mapping_reads(&self, walks: usize) -> usize {
+        self.mapping.compared.at(walks)
     }
 
     /// How many times the `patternProperties` of an applied subschema scan each key of a mapping,
     /// so that a key is charged its length once for each.
-    pub(super) const fn key_patterns(&self) -> usize {
-        self.key_patterns
+    pub(super) const fn key_patterns(&self, walks: usize) -> usize {
+        self.key_patterns.at(walks)
     }
 
     /// The state of the value under the mapping key or set member `name`.
-    pub(super) fn member(&self, name: &str) -> StateId {
+    pub(super) fn member(&self, name: &str) -> Transition {
         self.named.get(name).copied().unwrap_or(self.other)
     }
 
     /// The state of the sequence item at `index`.
-    pub(super) fn item(&self, index: usize) -> StateId {
+    pub(super) fn item(&self, index: usize) -> Transition {
         self.items
             .get(index)
             .or_else(|| self.items.last())
             .copied()
-            .unwrap_or(StateId::FREE)
+            .unwrap_or(Transition::FREE)
     }
 
     /// The state of the mapping keys, if `propertyNames` validates them.
-    pub(super) const fn keys(&self) -> Option<StateId> {
+    pub(super) const fn keys(&self) -> Option<Transition> {
         self.keys
     }
 }
@@ -177,6 +339,155 @@ fn unresolved(error: impl std::fmt::Display) -> Refusal {
     Refusal::Unresolved(error.to_string())
 }
 
+/// How an in-place applicator leads to a subschema, by what a rescan does with it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Edge {
+    /// `$ref`, `allOf`, `then` and `else`: a part whose condition a contribution walk checks.
+    Part,
+    /// `dependentSchemas` and `dependencies`: a part applied on a condition.
+    Dependent,
+    If,
+    /// `anyOf`, `oneOf` and `not`.
+    Other,
+}
+
+/// Calls `visit` with every subschema that applies to the same value as `node`.
+fn for_each_in_place<'r>(
+    node: &Node<'r>,
+    mut visit: impl FnMut(Node<'r>, Edge) -> Result<(), Refusal>,
+) -> Result<(), Refusal> {
+    let Some(object) = node.object() else {
+        return Ok(());
+    };
+    if let Some(reference) = object.get("$ref").and_then(Json::as_str) {
+        let (schema, resolver, draft) = node
+            .resolver
+            .lookup(reference)
+            .map_err(unresolved)?
+            .into_inner();
+        let target = Node {
+            schema,
+            resolver,
+            draft,
+        };
+        visit(target, Edge::Part)?;
+    }
+    let lists = [
+        ("allOf", Edge::Part),
+        ("anyOf", Edge::Other),
+        ("oneOf", Edge::Other),
+    ]
+    .into_iter()
+    .flat_map(|(keyword, edge)| {
+        let listed = object.get(keyword).and_then(Json::as_array);
+        listed
+            .into_iter()
+            .flatten()
+            .map(move |schema| (schema, edge))
+    });
+    let single = [
+        ("not", Edge::Other),
+        ("if", Edge::If),
+        ("then", Edge::Part),
+        ("else", Edge::Part),
+    ]
+    .into_iter()
+    .filter_map(|(keyword, edge)| Some((object.get(keyword)?, edge)));
+    let maps = ["dependentSchemas", "dependencies"]
+        .into_iter()
+        .filter_map(|keyword| object.get(keyword)?.as_object())
+        .flat_map(Map::values)
+        .filter(|value| !value.is_array())
+        .map(|schema| (schema, Edge::Dependent));
+    for (schema, edge) in lists.chain(single).chain(maps) {
+        visit(node.child(schema)?, edge)?;
+    }
+    Ok(())
+}
+
+/// A step of the depth-first scan of a closure.
+enum ClosureStep<'r> {
+    Enter(Node<'r>),
+    Leave(usize),
+}
+
+/// What the in-place closure of a subschema holds, which decides how jsonschema rescans it.
+#[derive(Debug, Clone, Copy, Default)]
+struct Closure {
+    /// Another `unevaluatedProperties`, an `anyOf` or `oneOf`, or a cycle: a marking walk.
+    marks: bool,
+    /// The parts a contribution walk would make.
+    parts: usize,
+    /// The parts whose condition is checked on each verdict: `if` and dependent schemas.
+    conditions: usize,
+}
+
+/// How jsonschema finds what `unevaluatedProperties` or `unevaluatedItems` of a schema covers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    /// The schema has no such keyword for the value.
+    Plain,
+    /// Precomputed contributions: only the conditions of the parts run again.
+    Flat,
+    /// More than [`MAX_PARTS`] parts, so either path may be taken: both are charged.
+    Both,
+    /// A walk that validates the applicators again and marks what they cover.
+    Marking,
+}
+
+impl Mode {
+    const fn marks(self) -> bool {
+        matches!(self, Self::Both | Self::Marking)
+    }
+
+    const fn contributes(self) -> bool {
+        matches!(self, Self::Flat | Self::Both)
+    }
+}
+
+/// The rescans of one applied subschema, for values of one kind.
+#[derive(Debug, Clone, Copy, Default)]
+struct Rescan {
+    /// How often the value is walked again.
+    walks: Affine,
+    /// The marking walks of the schema and those above it on the same value (`K`).
+    marking: Affine,
+    /// Whether it lies in the closure of a contribution walk, on the same value.
+    contributed: bool,
+}
+
+impl Rescan {
+    /// The rescans of a state's own schemas, at the walks of the value.
+    const ROOT: Self = Self {
+        walks: Affine::WALKS,
+        marking: Affine::ZERO,
+        contributed: false,
+    };
+
+    /// With the walks of a schema that `mode` judges added to those passed on to it.
+    const fn own(mut self, mode: Mode) -> Self {
+        if mode.marks() {
+            self.marking = self.marking.plus(Affine::ONE.plus(self.walks));
+        }
+        self.contributed = self.contributed || mode.contributes();
+        self
+    }
+
+    /// The rescans of the subschema that `edge` leads to. `parts` is one more than the
+    /// conditions below it, for a part of a contribution walk, and `verdicts` the conditions
+    /// that an `if` of such a closure evaluates.
+    const fn below(self, mode: Mode, edge: Edge, parts: usize, verdicts: usize) -> Self {
+        let mut walks = self.walks.plus(self.marking);
+        if mode.contributes() && matches!(edge, Edge::Part | Edge::Dependent) {
+            walks = walks.plus(Affine::new(0, parts));
+        }
+        if self.contributed && matches!(edge, Edge::If) {
+            walks = walks.plus(Affine::ONE.plus(self.walks).times(verdicts));
+        }
+        Self { walks, ..self }
+    }
+}
+
 /// What applying `schema` to one value costs beyond its subschemas.
 fn weight(schema: &Json) -> usize {
     let Some(object) = schema.as_object() else {
@@ -184,11 +495,13 @@ fn weight(schema: &Json) -> usize {
     };
     let names = |value: &Json| value.as_array().map_or(0, Vec::len);
     let required = object.get("required").map_or(0, names);
+    // jsonschema walks every entry at each application, one with an empty list too
     let dependent: usize = ["dependentRequired", "dependencies"]
         .into_iter()
         .filter_map(|keyword| object.get(keyword)?.as_object())
         .flat_map(Map::values)
-        .map(names)
+        .filter_map(Json::as_array)
+        .map(|listed| listed.len().saturating_add(1))
         .sum();
     // An `enum` of strings only is looked up, not scanned
     let options = object
@@ -203,9 +516,72 @@ fn weight(schema: &Json) -> usize {
         .get("const")
         .filter(|expected| !expected.is_string())
         .map_or(0, nodes);
-    [required, dependent, options, expected]
+    let literals = long_literals(object);
+    [required, dependent, options, expected, literals]
         .into_iter()
         .fold(1, usize::saturating_add)
+}
+
+/// The applications the long names and numbers of `object` cost on each application of it, one
+/// for every [`LITERAL_BYTES`] of each.
+fn long_literals(object: &Map<String, Json>) -> usize {
+    let name = |name: &String| name.len() / LITERAL_BYTES;
+    let number = |value: &Json| match value {
+        Json::Number(number) => number.as_str().len() / LITERAL_BYTES,
+        _ => 0,
+    };
+    let mut units = 0_usize;
+    for keyword in [
+        "properties",
+        "dependentRequired",
+        "dependentSchemas",
+        "dependencies",
+    ] {
+        let Some(map) = object.get(keyword).and_then(Json::as_object) else {
+            continue;
+        };
+        for (key, value) in map {
+            units = units.saturating_add(name(key));
+            if keyword != "properties" {
+                let listed = value.as_array().into_iter().flatten();
+                let listed = listed.filter_map(Json::as_str);
+                units = listed.fold(units, |units, listed| {
+                    units.saturating_add(listed.len() / LITERAL_BYTES)
+                });
+            }
+        }
+    }
+    let required = object.get("required").and_then(Json::as_array);
+    for required in required.into_iter().flatten().filter_map(Json::as_str) {
+        units = units.saturating_add(required.len() / LITERAL_BYTES);
+    }
+    for keyword in [
+        "minimum",
+        "maximum",
+        "exclusiveMinimum",
+        "exclusiveMaximum",
+        "multipleOf",
+    ] {
+        units = units.saturating_add(object.get(keyword).map_or(0, number));
+    }
+    let mut compared: Vec<&Json> = object
+        .get("const")
+        .into_iter()
+        .chain(object.get("enum"))
+        .collect();
+    while let Some(value) = compared.pop() {
+        match value {
+            Json::Array(items) => compared.extend(items),
+            Json::Object(members) => {
+                for (key, value) in members {
+                    units = units.saturating_add(name(key));
+                    compared.push(value);
+                }
+            }
+            value => units = units.saturating_add(number(value)),
+        }
+    }
+    units
 }
 
 /// The longest text of `schema` that a validation error copies: its `pattern` and the names of
@@ -240,19 +616,12 @@ fn longest_string(schema: &Json) -> usize {
         .unwrap_or_default()
 }
 
-/// How many scans of a string value and of each key of a mapping the regular expressions of
-/// `schema` come to, each weighted by [`patterns::scan_weight`].
+/// How many scans of each key of a mapping the `patternProperties` of `object` come to, each
+/// weighted by [`patterns::scan_weight`].
 ///
 /// A key is scanned again by `additionalProperties` and `unevaluatedProperties`, which test it
 /// against every `patternProperties` pattern to learn whether it is covered.
-fn pattern_scans(schema: &Json) -> (usize, usize) {
-    let Some(object) = schema.as_object() else {
-        return (0, 0);
-    };
-    let value = object
-        .get("pattern")
-        .and_then(Json::as_str)
-        .map_or(0, patterns::scan_weight);
+fn key_scans(object: &Map<String, Json>) -> usize {
     let listed = object
         .get("patternProperties")
         .and_then(Json::as_object)
@@ -264,7 +633,7 @@ fn pattern_scans(schema: &Json) -> (usize, usize) {
         .into_iter()
         .filter(|keyword| object.contains_key(*keyword))
         .count();
-    (value, listed.saturating_mul(1 + rescans))
+    listed.saturating_mul(1 + rescans)
 }
 
 /// The values held by `value`, itself included.
@@ -282,13 +651,25 @@ fn nodes(value: &Json) -> usize {
     count
 }
 
+/// A subschema applied to a value, and how often each kind of value rescans it.
+struct Rescanned<'r> {
+    node: Node<'r>,
+    sequence: Rescan,
+    mapping: Rescan,
+}
+
 /// The schemas that apply to one value, with what they cost.
 struct Applied<'r> {
-    nodes: Vec<Node<'r>>,
+    entries: Vec<Rescanned<'r>>,
     cost: usize,
     longest: usize,
     patterns: usize,
-    key_patterns: usize,
+    lengths: BTreeMap<LengthBound, usize>,
+    numbers: usize,
+    regexes: usize,
+    sequence: Charges,
+    mapping: Charges,
+    key_patterns: Affine,
 }
 
 /// What one subschema adds to the cost of a value, worked out once.
@@ -296,28 +677,37 @@ struct Applied<'r> {
 struct Facts {
     weight: usize,
     longest: usize,
-    patterns: usize,
+    reads: Reads,
     key_patterns: usize,
+    /// The weight on a mapping: jsonschema loops over every `patternProperties` pattern of one
+    /// without members too. Time only: an error holds nothing of those loops.
+    mapping_weight: usize,
 }
 
 impl Facts {
     fn of(schema: &Json) -> Self {
-        let (patterns, key_patterns) = pattern_scans(schema);
+        let object = schema.as_object();
+        let weight = weight(schema);
+        let patterns = object.and_then(|object| object.get("patternProperties")?.as_object());
         Self {
-            weight: weight(schema),
+            weight,
             longest: longest_string(schema),
-            patterns,
-            key_patterns,
+            reads: object.map_or_else(Reads::default, Reads::of),
+            key_patterns: object.map_or(0, key_scans),
+            mapping_weight: weight.saturating_add(patterns.map_or(0, Map::len)),
         }
     }
 }
 
 /// The states of what an object holds.
 struct Members {
-    named: BTreeMap<Arc<str>, StateId>,
-    other: StateId,
-    keys: Option<StateId>,
+    named: BTreeMap<Arc<str>, Transition>,
+    other: Transition,
+    keys: Option<Transition>,
 }
+
+/// Schemas that apply to what a value holds, each with the walks it passes on.
+type Set<'r> = Vec<(Node<'r>, Affine)>;
 
 /// The walk over the sets of schemas that apply to one value.
 struct Walk<'r> {
@@ -329,6 +719,8 @@ struct Walk<'r> {
     names: HashMap<&'r str, Arc<str>>,
     /// [`Facts`] of each subschema applied so far.
     facts: HashMap<usize, Facts>,
+    /// [`Closure`] of each subschema scanned so far.
+    closures: HashMap<usize, Closure>,
 }
 
 impl<'r> Walk<'r> {
@@ -340,6 +732,7 @@ impl<'r> Walk<'r> {
             spent: 0,
             names: HashMap::new(),
             facts: HashMap::new(),
+            closures: HashMap::new(),
         }
     }
 
@@ -351,128 +744,254 @@ impl<'r> Walk<'r> {
         Ok(())
     }
 
-    /// The state of the values the schemas of `set` apply to.
-    fn visit(&mut self, set: Vec<Node<'r>>) -> Result<StateId, Refusal> {
+    /// The state of the values the schemas of `set` apply to, at the most walks any passes on.
+    fn visit(&mut self, set: Set<'r>) -> Result<Transition, Refusal> {
         if set.is_empty() {
-            return Ok(StateId::FREE);
+            return Ok(Transition::FREE);
         }
         self.charge(set.len())?;
-        let mut key: Vec<usize> = set.iter().map(Node::id).collect();
+        let walks = set
+            .iter()
+            .fold(Affine::ZERO, |most, &(_, walks)| most.max(walks));
+        let mut key: Vec<usize> = set.iter().map(|(node, _)| node.id()).collect();
         key.sort_unstable();
-        Ok(match self.seen.entry(key) {
+        let state = match self.seen.entry(key) {
             Entry::Occupied(seen) => *seen.get(),
             Entry::Vacant(entry) => {
                 let id = StateId(self.states.len());
                 self.states.push(State::FREE);
-                self.queue.push_back((id, set));
+                self.queue
+                    .push_back((id, set.into_iter().map(|(node, _)| node).collect()));
                 *entry.insert(id)
             }
+        };
+        Ok(Transition { state, walks })
+    }
+
+    /// The [`Closure`] of `node`, scanned once, at most [`MAX_APPLICATIONS`] schemas of it.
+    fn closure(&mut self, node: &Node<'r>) -> Result<Closure, Refusal> {
+        if let Some(&closure) = self.closures.get(&node.id()) {
+            return Ok(closure);
+        }
+        let mut closure = Closure::default();
+        let mut steps = vec![ClosureStep::Enter(node.clone())];
+        let mut path = HashSet::new();
+        let mut visited = 1;
+        self.charge(1)?;
+        while let Some(step) = steps.pop() {
+            let current = match step {
+                ClosureStep::Enter(current) => current,
+                ClosureStep::Leave(id) => {
+                    path.remove(&id);
+                    continue;
+                }
+            };
+            let Some(object) = current.object() else {
+                continue;
+            };
+            let id = current.id();
+            closure.marks |= object.contains_key("anyOf") || object.contains_key("oneOf");
+            closure.marks |= id != node.id() && object.contains_key("unevaluatedProperties");
+            if !path.insert(id) {
+                closure.marks = true;
+                continue;
+            }
+            steps.push(ClosureStep::Leave(id));
+            for_each_in_place(&current, |child, edge| {
+                match edge {
+                    Edge::Part => closure.parts += 1,
+                    Edge::Dependent => {
+                        closure.parts += 1;
+                        closure.conditions += 1;
+                    }
+                    Edge::If => {
+                        closure.parts += 2;
+                        closure.conditions += 2;
+                    }
+                    Edge::Other => {}
+                }
+                visited += 1;
+                if visited > MAX_APPLICATIONS {
+                    return Err(Refusal::TooComplex);
+                }
+                self.charge(1)?;
+                steps.push(ClosureStep::Enter(child));
+                Ok(())
+            })?;
+        }
+        self.closures.insert(node.id(), closure);
+        Ok(closure)
+    }
+
+    /// How `unevaluatedProperties` of `node` is evaluated.
+    fn mapping_mode(&mut self, node: &Node<'r>) -> Result<Mode, Refusal> {
+        if !node
+            .object()
+            .is_some_and(|object| object.contains_key("unevaluatedProperties"))
+        {
+            return Ok(Mode::Plain);
+        }
+        let closure = self.closure(node)?;
+        Ok(if closure.marks {
+            Mode::Marking
+        } else if closure.parts > MAX_PARTS {
+            Mode::Both
+        } else {
+            Mode::Flat
         })
     }
 
+    /// The conditions an `if` of `node` in a contribution closure evaluates, its own included.
+    fn verdict_parts(&mut self, node: &Node<'r>) -> Result<usize, Refusal> {
+        let mut parts = 2_usize;
+        for keyword in ["then", "else"] {
+            if let Some(schema) = node.object().and_then(|object| object.get(keyword)) {
+                let branch = node.child(schema)?;
+                parts = parts.saturating_add(self.closure(&branch)?.conditions);
+            }
+        }
+        Ok(parts)
+    }
+
     /// Every schema object applied to a value that `set` applies to, the in-place ones included.
-    fn applied(&mut self, mut set: Vec<Node<'r>>) -> Result<Applied<'r>, Refusal> {
-        let mut applied = Vec::new();
+    fn applied(&mut self, set: Vec<Node<'r>>) -> Result<Applied<'r>, Refusal> {
+        let mut pending: Vec<Rescanned<'r>> = set
+            .into_iter()
+            .map(|node| Rescanned {
+                node,
+                sequence: Rescan::ROOT,
+                mapping: Rescan::ROOT,
+            })
+            .collect();
+        let mut applied = Applied {
+            entries: Vec::new(),
+            cost: 0,
+            longest: 0,
+            patterns: 0,
+            lengths: BTreeMap::new(),
+            numbers: 0,
+            regexes: 0,
+            sequence: Charges::NONE,
+            mapping: Charges::NONE,
+            key_patterns: Affine::ZERO,
+        };
         let mut count = 0;
-        let mut cost = 0_usize;
-        let mut longest = 0;
-        let (mut patterns, mut key_patterns) = (0_usize, 0_usize);
-        while let Some(node) = set.pop() {
+        while let Some(entry) = pending.pop() {
             count += 1;
+            let node = entry.node;
             let facts = *self
                 .facts
                 .entry(node.id())
                 .or_insert_with(|| Facts::of(node.schema));
-            cost = cost.saturating_add(facts.weight);
-            longest = longest.max(facts.longest);
-            patterns = patterns.saturating_add(facts.patterns);
-            key_patterns = key_patterns.saturating_add(facts.key_patterns);
             self.charge(1)?;
-            let Some(object) = node.object() else {
-                continue;
-            };
-            for keyword in ["$dynamicRef", "$recursiveRef"] {
-                if object.contains_key(keyword) {
-                    return Err(Refusal::Unsupported(keyword));
+            if let Some(object) = node.object() {
+                for keyword in ["$dynamicRef", "$recursiveRef"] {
+                    if object.contains_key(keyword) {
+                        return Err(Refusal::Unsupported(keyword));
+                    }
                 }
             }
-            if let Some(reference) = object.get("$ref").and_then(Json::as_str) {
-                let (schema, resolver, draft) = node
-                    .resolver
-                    .lookup(reference)
-                    .map_err(unresolved)?
-                    .into_inner();
-                set.push(Node {
-                    schema,
-                    resolver,
-                    draft,
-                });
+            let mapping_mode = self.mapping_mode(&node)?;
+            let sequence_mode = match node.object() {
+                Some(object) if object.contains_key("unevaluatedItems") => Mode::Marking,
+                _ => Mode::Plain,
+            };
+            let mapping = entry.mapping.own(mapping_mode);
+            let sequence = entry.sequence.own(sequence_mode);
+            applied.cost = applied.cost.saturating_add(facts.weight);
+            applied.longest = applied.longest.max(facts.longest);
+            applied.patterns = applied.patterns.saturating_add(facts.reads.string);
+            applied.numbers = applied.numbers.saturating_add(facts.reads.number);
+            applied.regexes = applied.regexes.saturating_add(facts.reads.regex);
+            if let Some(bound) = facts.reads.length {
+                *applied.lengths.entry(bound).or_default() += 1;
             }
-            let lists = ["allOf", "anyOf", "oneOf"]
-                .into_iter()
-                .filter_map(|keyword| object.get(keyword)?.as_array())
-                .flatten();
-            let single = ["not", "if", "then", "else"]
-                .into_iter()
-                .filter_map(|keyword| object.get(keyword));
-            let maps = ["dependentSchemas", "dependencies"]
-                .into_iter()
-                .filter_map(|keyword| object.get(keyword)?.as_object())
-                .flat_map(Map::values)
-                .filter(|value| !value.is_array());
-            for schema in lists.chain(single).chain(maps) {
-                if count + set.len() >= MAX_APPLICATIONS {
+            applied
+                .mapping
+                .add(facts.mapping_weight, 0, facts.reads.mapping, mapping.walks);
+            applied.sequence.add(
+                facts.weight,
+                facts.reads.unique,
+                facts.reads.sequence,
+                sequence.walks,
+            );
+            let keys = Affine::ONE.plus(mapping.walks).plus(mapping.marking);
+            applied.key_patterns = applied.key_patterns.plus(keys.times(facts.key_patterns));
+            let verdicts = if mapping.contributed
+                && node
+                    .object()
+                    .is_some_and(|object| object.contains_key("if"))
+            {
+                self.verdict_parts(&node)?
+            } else {
+                0
+            };
+            for_each_in_place(&node, |child, edge| {
+                if count + pending.len() >= MAX_APPLICATIONS {
                     return Err(Refusal::TooComplex);
                 }
-                set.push(node.child(schema)?);
+                let parts =
+                    if mapping_mode.contributes() && matches!(edge, Edge::Part | Edge::Dependent) {
+                        1 + self.closure(&child)?.conditions
+                    } else {
+                        0
+                    };
+                pending.push(Rescanned {
+                    mapping: mapping.below(mapping_mode, edge, parts, verdicts),
+                    sequence: sequence.below(sequence_mode, edge, 0, 0),
+                    node: child,
+                });
+                Ok(())
+            })?;
+            if node.object().is_some() {
+                applied.entries.push(Rescanned {
+                    node,
+                    sequence,
+                    mapping,
+                });
             }
-            if count + set.len() > MAX_APPLICATIONS {
-                return Err(Refusal::TooComplex);
-            }
-            applied.push(node);
         }
-        Ok(Applied {
-            nodes: applied,
-            cost: cost.max(1),
-            longest,
-            patterns,
-            key_patterns,
-        })
+        applied.cost = applied.cost.max(1);
+        Ok(applied)
     }
 
     /// Queues what applies to the members of an object the schemas of `applied` apply to.
-    fn members(&mut self, applied: &[Node<'r>]) -> Result<Members, Refusal> {
-        let mut named: BTreeMap<&str, Vec<Node<'r>>> = BTreeMap::new();
+    fn members(&mut self, applied: &[Rescanned<'r>]) -> Result<Members, Refusal> {
+        let mut named: BTreeMap<&str, Set<'r>> = BTreeMap::new();
         let mut defaults = Vec::new();
         // Apply to members whatever their names; `patternProperties` is assumed to match all
         let mut any = Vec::new();
         let mut other = Vec::new();
         let mut keys = Vec::new();
-        for node in applied {
+        for Rescanned { node, mapping, .. } in applied {
             let Some(object) = node.object() else {
                 continue;
             };
+            let walks = mapping.walks;
             if let Some(properties) = object.get("properties").and_then(Json::as_object) {
                 for (name, schema) in properties {
                     self.charge(1)?;
-                    named.entry(name).or_default().push(node.child(schema)?);
+                    named
+                        .entry(name)
+                        .or_default()
+                        .push((node.child(schema)?, walks));
                 }
             }
             if let Some(patterns) = object.get("patternProperties").and_then(Json::as_object) {
                 for schema in patterns.values() {
-                    any.push(node.child(schema)?);
+                    any.push((node.child(schema)?, walks));
                 }
             }
             if let Some(schema) = object.get("unevaluatedProperties") {
-                any.push(node.child(schema)?);
+                any.push((node.child(schema)?, walks.plus(mapping.marking)));
             }
             if let Some(schema) = object.get("additionalProperties") {
-                let additional = node.child(schema)?;
+                let additional = (node.child(schema)?, walks);
                 other.push(additional.clone());
                 defaults.push((object.get("properties"), additional));
             }
             if let Some(schema) = object.get("propertyNames") {
-                keys.push(node.child(schema)?);
+                keys.push((node.child(schema)?, walks));
             }
         }
         for (properties, additional) in &defaults {
@@ -504,29 +1023,31 @@ impl<'r> Walk<'r> {
     }
 
     /// Queues what applies to the items of an array the schemas of `applied` apply to.
-    fn items(&mut self, applied: &[Node<'r>]) -> Result<Vec<StateId>, Refusal> {
+    fn items(&mut self, applied: &[Rescanned<'r>]) -> Result<Vec<Transition>, Refusal> {
         let mut tuples = Vec::new();
         let mut any = Vec::new();
-        for node in applied {
+        for Rescanned { node, sequence, .. } in applied {
             let Some(object) = node.object() else {
                 continue;
             };
+            let walks = sequence.walks;
+            let child = |schema| Ok::<_, Refusal>((node.child(schema)?, walks));
             let items = object.get("items");
             // `prefixItems`, or the older `items` array with `additionalItems`
             let (prefix, rest) = items.and_then(Json::as_array).map_or_else(
                 || (object.get("prefixItems").and_then(Json::as_array), items),
                 |prefix| (Some(prefix), object.get("additionalItems")),
             );
-            let rest = rest.map(|schema| node.child(schema)).transpose()?;
+            let rest = rest.map(child).transpose()?;
             let prefix = prefix
                 .into_iter()
                 .flatten()
-                .map(|schema| node.child(schema))
+                .map(child)
                 .collect::<Result<Vec<_>, _>>()?;
             tuples.push((prefix, rest));
             for keyword in ["contains", "unevaluatedItems"] {
                 if let Some(schema) = object.get(keyword) {
-                    any.push(node.child(schema)?);
+                    any.push((node.child(schema)?, walks.plus(sequence.marking)));
                 }
             }
         }
@@ -539,7 +1060,7 @@ impl<'r> Walk<'r> {
         // One past the longest tuple stands for every later item
         for index in 0..=longest {
             self.charge(tuples.len())?;
-            let mut set: Vec<Node<'r>> = tuples
+            let mut set: Set<'r> = tuples
                 .iter()
                 .filter_map(|(prefix, rest)| prefix.get(index).or(rest.as_ref()))
                 .cloned()
@@ -572,20 +1093,26 @@ pub(super) fn check(
         .map_err(unresolved)?
         .into_inner();
     let mut walk = Walk::new();
-    let root = walk.visit(vec![Node {
+    let root = Node {
         schema,
         resolver,
         draft,
-    }])?;
+    };
+    let root = walk.visit(vec![(root, Affine::ZERO)])?.state;
     while let Some((id, set)) = walk.queue.pop_front() {
         let applied = walk.applied(set)?;
-        let members = walk.members(&applied.nodes)?;
-        let items = walk.items(&applied.nodes)?;
+        let members = walk.members(&applied.entries)?;
+        let items = walk.items(&applied.entries)?;
         if let Some(state) = walk.states.get_mut(id.0) {
             *state = State {
                 cost: applied.cost,
                 longest: applied.longest,
                 patterns: applied.patterns,
+                lengths: applied.lengths.into_iter().collect(),
+                numbers: applied.numbers,
+                regexes: applied.regexes,
+                sequence: applied.sequence,
+                mapping: applied.mapping,
                 key_patterns: applied.key_patterns,
                 named: members.named,
                 other: members.other,

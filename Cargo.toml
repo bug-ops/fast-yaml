@@ -32,7 +32,6 @@ fast-yaml-linter = { path = "crates/fast-yaml-linter", version = "0.8.0" }
 fast-yaml-parallel = { path = "crates/fast-yaml-parallel", version = "0.8.0" }
 
 # External dependencies - production
-anyhow = { version = "1" }
 bumpalo = { version = "3.20" }
 clap = { version = "4.6" }
 colored = { version = "3.1" }

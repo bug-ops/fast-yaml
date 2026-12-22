@@ -80,7 +80,6 @@ crates/fast-yaml-cli/src/commands/parse.rs   `fy parse`
 pub enum Value { Null, Bool(bool), Int(i64), BigInt(BigInt), Float(Float),
                  String(String), Sequence(Vec<Value>), Mapping(Mapping), Set(Set) }
 
-#[non_exhaustive]
 pub enum ParseError {
     Syntax(SyntaxError),
     LimitExceeded { kind: LimitKind, at: SourcePosition, document: DocumentIndex },

@@ -383,7 +383,23 @@ safeDump({ ids: [1, 2].values(), name: new String('ab') });
 // 'ids:\n  - 1\n  - 2\nname: ab\n'
 ```
 
-On Node.js 22.0 to 22.2, boxed primitives, `WeakMap`, `WeakSet` and `Promise` are recognised only when they come from the current realm (not from a `node:vm` context). On every version, a `WeakRef` from another realm is not recognised.
+Objects are written with their own enumerable string keys only, in `Object.keys` order, so inherited properties and symbol keys are left out. An object that is not plain (its prototype is neither `null` nor the `Object.prototype` of some realm) and has no such key throws instead of being written as `{}`. This covers a `URL` and a class instance that has only private fields:
+
+```typescript
+import { safeDump } from 'fastyaml-rs';
+
+for (const value of [Object.create({ inherited: 1 }), new URL('https://example.com')]) {
+  try {
+    safeDump(value);
+  } catch (error) {
+    console.log(String(error));
+  }
+}
+// Error: cannot serialize to YAML: a JavaScript object instance has no own enumerable properties
+// Error: cannot serialize to YAML: a JavaScript URL instance has no own enumerable properties
+```
+
+On Node.js 22.0 to 22.2, boxed primitives, `WeakMap`, `WeakSet` and `Promise` are recognised only when they come from the current realm (not from a `node:vm` context). On every version, a `WeakRef` from another realm is not recognised; it has no own keys, so it throws the no-own-enumerable-properties error.
 
 A stream with no document (empty, whitespace, only a byte order mark, only comments or only `...`) makes `safeLoadAll`, `loadAll`, `parseParallel` and `parseParallelAsync` return `[]`, and `safeLoad` and `load` return `null`. A lone `---` is one `null` document.
 

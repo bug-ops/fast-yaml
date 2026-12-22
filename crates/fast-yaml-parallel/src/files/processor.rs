@@ -137,10 +137,7 @@ impl InPlaceTarget {
 
     /// Writes `content` back to the file `expected`.
     fn write(&self, content: &str, expected: Option<FileId>) -> Result<()> {
-        let write_error = |source| Error::Write {
-            path: self.path.clone(),
-            source,
-        };
+        let write_error = |source| Error::write_failed(&self.path, source);
         self.check_base_dir().map_err(write_error)?;
         if self.symlinks == SymlinkPolicy::Refuse {
             SymlinkRefused::check(&self.path).map_err(write_error)?;
@@ -631,12 +628,8 @@ impl FileProcessor {
         hard_links: HardLinkPolicy,
         expected: Option<FileId>,
     ) -> Result<()> {
-        crate::write_atomic_bound(path, content.as_bytes(), hard_links, expected).map_err(
-            |source| Error::Write {
-                path: path.to_path_buf(),
-                source,
-            },
-        )
+        crate::write_atomic_bound(path, content.as_bytes(), hard_links, expected)
+            .map_err(|source| Error::write_failed(path, source))
     }
 
     /// Returns true if sequential processing should be used.
@@ -880,13 +873,7 @@ mod tests {
 
         let refused = run(in_place(&link).with_symlinks(SymlinkPolicy::Refuse));
         assert_eq!(refused.failed(), 1);
-        let Some((_, Error::Io { source, .. })) = refused.errors().first() else {
-            panic!("unexpected errors: {:?}", refused.errors());
-        };
-        let payload = source
-            .get_ref()
-            .and_then(|e| e.downcast_ref::<SymlinkRefused>());
-        assert_eq!(payload, Some(&SymlinkRefused));
+        assert_matches!(refused.errors(), [(_, Error::ReadSymlinkRefused { .. })]);
         assert_eq!(fs::read_to_string(&victim).unwrap(), "key:   value\n");
 
         // A regular file is formatted under Refuse, and a link is followed by default

@@ -31,7 +31,6 @@
 #![cfg_attr(not(test), deny(clippy::panic))]
 #![warn(dead_code)]
 
-use anyhow::Result;
 #[cfg(feature = "linter")]
 use clap::CommandFactory as _;
 use fast_yaml_cli::color::ColorChoice;
@@ -56,7 +55,7 @@ use commands::format::{EditIntent, FormatCommand, RunMode, WriteMode};
 use commands::format_batch::BatchWrite;
 use commands::parse::Stats;
 use config::{CommonConfig, FormatterConfig};
-use error::{ExitCode, format_error};
+use error::{ExitCode, Result, UsageError, format_error};
 use invocation::Target;
 use io::{InputOrigin, InputSource, OutputTarget, OutputWriter, WriteTarget};
 
@@ -212,7 +211,7 @@ fn run_format(ctx: Context, args: FormatArgs) -> Result<ExitCode> {
                 EditIntent::Preview => BatchWrite::DryRun,
                 EditIntent::Write(WriteTarget::InPlace) => BatchWrite::InPlace,
                 EditIntent::Write(WriteTarget::Output(_)) => {
-                    anyhow::bail!("use -i to format files in-place or --dry-run to preview changes")
+                    return Err(UsageError::BatchWithoutWriteMode.into());
                 }
             };
             let scan_ahead = ScanAheadPolicy::from(ctx.explicit_max_scan_ahead);
@@ -344,7 +343,7 @@ fn run_lint(ctx: Context, flags: LintFlags) -> Result<ExitCode> {
 /// Resolves the write mode for stdin input, which has no file to edit in place.
 fn stdin_write_mode(intent: EditIntent) -> Result<WriteMode> {
     if intent == EditIntent::Write(WriteTarget::InPlace) {
-        anyhow::bail!("--in-place (-i) requires a file argument");
+        return Err(UsageError::InPlaceWithStdin.into());
     }
     WriteMode::new(intent, &InputOrigin::Stdin)
 }

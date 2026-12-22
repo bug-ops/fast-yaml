@@ -6,7 +6,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use anyhow::{Context as _, Result};
 use fast_yaml_core::NormalizedInput;
 use fast_yaml_linter::config::CanonicalPath;
 use fast_yaml_linter::formatter::{input_error_diagnostic, syntax_diagnostic};
@@ -25,7 +24,7 @@ use lsp_types::{
 use serde::de::DeserializeOwned;
 
 use crate::commands::lint::LintCommand;
-use crate::error::ExitCode;
+use crate::error::{CliError, Doing, ExitCode, Result, WhileDoing as _};
 use crate::file_filter::FileFilter;
 
 /// How long the server waits for another message before it lints what it has.
@@ -218,7 +217,7 @@ fn send(connection: &Connection, message: impl Into<Message>) -> Result<()> {
     connection
         .sender
         .send(message.into())
-        .context("the client is gone")
+        .map_err(|_| CliError::ClientGone)
 }
 
 fn refuse(connection: &Connection, id: RequestId, code: ErrorCode, text: &str) -> Result<()> {
@@ -464,9 +463,7 @@ pub fn run(cmd: LintCommand, plain: LintConfig) -> Result<ExitCode> {
     drop(connection);
     match session? {
         Session::Clean => {
-            threads
-                .join()
-                .context("the language server streams failed")?;
+            threads.join().doing(|| Doing::JoinLspStreams)?;
             Ok(ExitCode::Success)
         }
         // The reader may still wait for input, so it is not joined

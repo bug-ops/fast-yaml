@@ -10,10 +10,11 @@
 use crate::graph_loader::{LoadError, Wanted, load_tapes, load_yaml};
 use crate::limits::{Removal, max_input_bytes, parse_limits, reject_removed_option, workers};
 use crate::options::{U32_MAX, checked_opt_uint};
-use fast_yaml_core::events::EventTape;
+use fast_yaml_core::events::{EventTape, TapeReader};
 use fast_yaml_core::{LimitKind, ParseError};
 use fast_yaml_parallel::{
-    Config as RustParallelConfig, ParallelPlan, parse_parallel_tapes, plan_parallel_load,
+    Config as RustParallelConfig, DirectLoad, Inline, ParallelLoad, load_parallel,
+    parse_parallel_tapes,
 };
 use napi::{
     Env, Task,
@@ -185,8 +186,19 @@ pub fn parse_parallel(
         }
     };
 
-    let plan = match plan_parallel_load(&yaml_str, &rust_config).map_err(parallel_error) {
-        Ok(plan) => plan,
+    let parallel = load_parallel(
+        &yaml_str,
+        &rust_config,
+        DirectLoad::Allowed,
+        &Inline,
+        |events| load_tapes(env, events),
+    );
+    let loaded = match parallel.map_err(parallel_error) {
+        Ok(ParallelLoad::Direct) => {
+            load_yaml(env, &yaml_str, rust_config.parse_limits(), Wanted::All)
+        }
+        Ok(ParallelLoad::Loaded(loaded)) => loaded,
+        Ok(ParallelLoad::Failed(tapes)) => load_tapes(env, TapeReader::new(tapes)),
         Err(e) => {
             let code = (e.status != napi::Status::GenericFailure).then(|| e.status.as_ref());
             env.throw_error(&e.reason, code)?;
@@ -194,10 +206,6 @@ pub fn parse_parallel(
         }
     };
 
-    let loaded = match plan {
-        ParallelPlan::Direct => load_yaml(env, &yaml_str, rust_config.parse_limits(), Wanted::All),
-        ParallelPlan::Tapes(tapes) => load_tapes(env, tapes),
-    };
     loaded.or_else(|e| {
         let e = load_error(&e);
         let code = (e.status != napi::Status::GenericFailure).then(|| e.status.as_ref());
@@ -236,7 +244,8 @@ impl Task for ParseParallelTask {
     #[allow(unsafe_code, reason = "calls to_static; SAFETY comment at the call")]
     fn resolve(&mut self, env: Env, output: Self::Output) -> napi::Result<Self::JsValue> {
         contain_panic(|| {
-            let documents = load_tapes(&env, output).map_err(|e| load_error(&e))?;
+            let documents =
+                load_tapes(&env, TapeReader::new(output)).map_err(|e| load_error(&e))?;
             Ok(documents
                 .into_iter()
                 // SAFETY: each value is created and returned inside this `resolve` call, which

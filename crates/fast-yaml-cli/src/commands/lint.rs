@@ -1,4 +1,3 @@
-use anyhow::{Context, Result};
 use fast_yaml_core::fs::DisplayPath;
 use fast_yaml_core::limits::{MaxInputBytes, MaxScanAhead};
 use fast_yaml_linter::config::{CanonicalPath, IndentSize, MaxDiagnostics, MaxLintNodes};
@@ -21,7 +20,7 @@ use fast_yaml_cli::markdown::{block_config, lint_blocks};
 
 use crate::cli::{DuplicateKeys, LintFormat, LintOutput, ParseLimitArgs};
 use crate::config::{CommonConfig, ConfigSource, load_config_file};
-use crate::error::{self, DiscoveryError, ExitCode};
+use crate::error::{self, CliError, DiscoveryError, Doing, ExitCode, Result, WhileDoing as _};
 use crate::file_filter::FileFilter;
 use crate::io::input::InputOrigin;
 use crate::io::{InputSource, OutputTarget, OutputWriter};
@@ -125,8 +124,7 @@ pub fn report_source(path: Option<&Path>) -> Result<ReportSource> {
     };
     let absolute = match path.canonicalize() {
         Ok(canonical) => canonical,
-        Err(_) => std::path::absolute(path)
-            .with_context(|| format!("failed to resolve '{}'", DisplayPath::new(path)))?,
+        Err(_) => std::path::absolute(path).doing(|| Doing::ResolvePath(path.to_path_buf()))?,
     };
     Ok(ReportSource::File(ReportPath::from_absolute(&absolute)?))
 }
@@ -161,7 +159,7 @@ fn write_report_or_warn(
         LintOutput::Report(format) => write_file_report(output, format, path, &[diagnostic]),
     };
     if let Err(err) = written {
-        error::stderr_line(format_args!("error: {err:#}"));
+        error::stderr_line(format_args!("error: {}", err.one_line()));
     }
 }
 
@@ -172,7 +170,7 @@ pub fn report_unresolved(
     format: LintFormat,
     output: OutputTarget,
     err: DiscoveryError,
-) -> anyhow::Error {
+) -> CliError {
     if !matches!(format.output(), LintOutput::Text)
         && let Some(path) = err.path()
     {
@@ -285,7 +283,7 @@ impl LintCommand {
         formatter
             .write(&mut writer, findings)
             .and_then(|()| writer.flush())
-            .context("Failed to write lint output")?;
+            .doing(|| Doing::WriteLintOutput)?;
         drop(writer);
         sink.finish()
     }
@@ -298,14 +296,14 @@ impl LintCommand {
             input.file_path(),
             diagnostic,
         );
-        Err(err).context("Failed to lint YAML")
+        Err(err).doing(|| Doing::LintYaml)
     }
 
     /// Reports an input that could not be read, so report formats never print nothing.
     ///
     /// Returns `err` unchanged for the caller to propagate.
-    pub fn report_unreadable(&self, path: Option<&Path>, err: anyhow::Error) -> anyhow::Error {
-        let diagnostic = input_error_diagnostic(format!("{err:#}"));
+    pub fn report_unreadable(&self, path: Option<&Path>, err: CliError) -> CliError {
+        let diagnostic = input_error_diagnostic(err.one_line());
         write_report_or_warn(&self.output, self.format.output(), path, diagnostic);
         err
     }
@@ -338,10 +336,10 @@ impl LintCommand {
                 Err(err) => return self.report_lint_failure(input, err),
             }
         };
-        let canonical = match input.file_path().map(|path| {
-            CanonicalPath::new(path)
-                .with_context(|| format!("failed to resolve '{}'", DisplayPath::new(path)))
-        }) {
+        let canonical = match input
+            .file_path()
+            .map(|path| CanonicalPath::new(path).doing(|| Doing::ResolvePath(path.to_path_buf())))
+        {
             Some(Ok(path)) => Some(path),
             Some(Err(err)) => return Err(self.report_unreadable(input.file_path(), err)),
             None => None,

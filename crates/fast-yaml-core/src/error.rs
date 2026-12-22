@@ -131,7 +131,6 @@ impl std::error::Error for SyntaxError {}
 
 /// Errors that can occur during YAML parsing.
 #[derive(Error, Debug)]
-#[non_exhaustive]
 pub enum ParseError {
     /// The text is not well-formed YAML.
     #[error("YAML syntax error: {}{}", .0, InDocument(.0.document))]
@@ -358,7 +357,6 @@ impl ParseError {
 
 /// Errors that can occur during YAML emission.
 #[derive(Error, Debug)]
-#[non_exhaustive]
 pub enum EmitError {
     /// Writing the emitted text failed.
     #[error("failed to write YAML output")]

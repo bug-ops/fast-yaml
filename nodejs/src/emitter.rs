@@ -103,6 +103,13 @@ impl Default for DumpOptions {
 ///
 /// A YAML string representation of the object
 ///
+/// # Objects
+///
+/// Only the own enumerable string keys of an object are written, in `Object.keys` order, so
+/// inherited properties never appear. An object whose prototype is neither `null` nor an
+/// `Object.prototype` (a class instance, a `URL`) and that has no such key is an error instead
+/// of an empty mapping.
+///
 /// # Sets and maps
 ///
 /// A `Set` is written as a `!!set` and a `Map` as a mapping. `safeLoad` reads a `!!set` back as an
@@ -110,8 +117,8 @@ impl Default for DumpOptions {
 ///
 /// # Errors
 ///
-/// Throws an error if the object contains non-serializable types, or if two `Set` members or
-/// `Map` keys are the same YAML value.
+/// Throws an error if the object contains non-serializable types or an instance without own
+/// enumerable properties, or if two `Set` members or `Map` keys are the same YAML value.
 ///
 /// # Example
 ///
@@ -154,6 +161,8 @@ fn dump_one(env: Env, data: Unknown, opts: &DumpOptions) -> napi::Result<String>
 /// # Returns
 ///
 /// A YAML string with multiple documents separated by "---"
+///
+/// Objects are written as `safeDump` writes them: own enumerable string keys only.
 ///
 /// # Errors
 ///

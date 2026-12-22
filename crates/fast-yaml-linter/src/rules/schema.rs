@@ -5,6 +5,7 @@
 
 mod cost;
 mod patterns;
+mod scans;
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -35,10 +36,10 @@ use crate::{DiagnosticSink, Finding, LintConfig, LintContext, OneBased, Severity
 const MAX_SCHEMA_BYTES: u64 = 4 << 20;
 /// Most subschema applications one file may need against a confined schema.
 const MAX_FILE_APPLICATIONS: usize = 50_000_000;
-/// Most bytes of strings and keys that the patterns of a confined schema may scan in one file. A
-/// pattern the engine can search at a bounded rate costs a fixed time per byte; the patterns that
-/// cannot are refused when the schema is loaded.
-const MAX_FILE_PATTERN_BYTES: usize = 512 << 20;
+/// Most bytes that the patterns, formats and other length-dependent checks of a confined schema
+/// may scan in one file, rescans included. Each costs at most a fixed time per byte at its weight;
+/// the patterns that cannot are refused when the schema is loaded.
+const MAX_FILE_SCAN_BYTES: usize = 512 << 20;
 /// Most applications of an invalid file whose violations are listed: unlike a mere validity
 /// check, listing keeps an error, hundreds of bytes, for nearly every failed application, and
 /// takes time for each.
@@ -115,14 +116,21 @@ pub enum SchemaError {
 /// so that it cannot stall the linter either; look-around and backreferences are refused. So
 /// are `$dynamicRef`, `$recursiveRef`, and a schema whose `$ref`s and combinators can apply
 /// more than 10 000 subschemas to one value, as a branching recursion does. Each value is charged
-/// with what the schemas that can apply at its path cost. A file whose values would together need
+/// with what the schemas that can apply at its path cost, and a mapping with one application more
+/// for each of their `patternProperties` patterns, even an empty one.
+/// A file whose values would together need
 /// more than 50 000 000 applications is reported instead of validated, and so is one that does not
-/// match its schema and needs more than 2 000 000, or has a document whose errors could hold more
-/// than 1 GiB. A file whose strings and keys the patterns would scan for more than 512 MiB in all is
-/// reported as well (256 MiB if the file does not match its schema, as listing the errors scans it
-/// again), and a schema whose patterns would need more than 512 MiB to compile and match,
-/// or a pattern that no bounded state machine can search, is refused at load, the files it
-/// references included.
+/// match its schema and needs more than 2 000 000, or has a document whose errors are estimated to
+/// hold more than 1 GiB. A file is reported as well when its values would be read for more than
+/// 512 MiB in
+/// all by patterns, formats, content and length checks, `const`, `enum`, `uniqueItems` and, for
+/// integers too long for 64 bits, the numeric keywords (256 MiB if it does not match its schema,
+/// as listing the errors reads it again). `format: regex` is also charged for every pair of a
+/// group name and a group, and a name or number of the schema longer than 64 bytes costs further
+/// applications. The values that `unevaluatedProperties` and `unevaluatedItems` validate again
+/// are counted again in both budgets. A schema whose patterns would need more than 512 MiB to
+/// compile and match, or a pattern that no bounded state machine can search, is refused at load,
+/// the files it references included.
 ///
 /// # Examples
 ///
@@ -566,22 +574,23 @@ fn over_budget(
     cost: &cost::CostModel,
     documents: &[Value],
 ) -> Option<String> {
+    const SCANNED: &str = "bytes scanned by pattern, format and other length-dependent checks";
     let usage = usage(cost, documents);
     if usage.file_applications > MAX_FILE_APPLICATIONS {
         return Some(format!(
             "the file needs more than {MAX_FILE_APPLICATIONS} schema applications"
         ));
     }
-    if usage.pattern_bytes > MAX_FILE_PATTERN_BYTES {
+    if usage.scanned_bytes > MAX_FILE_SCAN_BYTES {
         return Some(format!(
-            "the file needs more than {MAX_FILE_PATTERN_BYTES} bytes scanned by patterns"
+            "the file needs more than {MAX_FILE_SCAN_BYTES} {SCANNED}"
         ));
     }
-    let listing = if usage.file_applications > MAX_REPORTED_APPLICATIONS {
+    let listing = if usage.listed_applications > MAX_REPORTED_APPLICATIONS {
         format!("{MAX_REPORTED_APPLICATIONS} schema applications")
-    } else if usage.pattern_bytes > MAX_FILE_PATTERN_BYTES / 2 {
+    } else if usage.scanned_bytes > MAX_FILE_SCAN_BYTES / 2 {
         // Listing the errors validates the document a second time
-        format!("{} bytes scanned by patterns", MAX_FILE_PATTERN_BYTES / 2)
+        format!("{} {SCANNED}", MAX_FILE_SCAN_BYTES / 2)
     } else if usage.document_bytes > MAX_LISTED_BYTES {
         format!("{MAX_LISTED_BYTES} bytes of errors")
     } else {
@@ -596,141 +605,240 @@ fn over_budget(
     })
 }
 
-/// What validating a file can cost. Applications, which are time, sum over the file; errors are
-/// dropped once a document is reported, so what they hold is the largest of any one document.
+/// What validating a file can cost. Applications and scanned bytes, which are time, sum over the
+/// file and count every rescan; listed errors hold what the schemas apply once, and are dropped
+/// once a document is reported, so their bytes are the largest of any one document.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Usage {
     file_applications: usize,
+    /// Applications without the rescans of `unevaluated*`, which keep no errors.
+    listed_applications: usize,
     document_bytes: usize,
-    /// Bytes of strings and keys the patterns scan, which is time of its own: a scan costs by
+    /// Bytes of strings and keys the schemas scan, which is time of its own: a scan costs by
     /// length, not by application.
-    pattern_bytes: usize,
+    scanned_bytes: usize,
 }
 
 /// One value still to be charged.
 struct Pending<'v, 'm> {
     value: &'v Value,
     state: &'m cost::State,
-    /// The state of the key the value is under, if keys are validated.
-    key_state: Option<&'m cost::State>,
-    /// How many `patternProperties` patterns scan the key the value is under.
-    key_patterns: usize,
+    /// How often `unevaluated*` walks rescan the value.
+    walks: usize,
+    /// The state of the key the value is under, if keys are validated, and its walks.
+    key_state: Option<(&'m cost::State, usize)>,
+    /// Units read of the key the value is under, by `patternProperties` and `propertyNames`.
+    key_scans: usize,
     /// Summed cost of the ancestors.
     above: usize,
-    /// Length of its path and of the key it is under.
+    /// Length of its path, and of the key it is under as an error copies it.
     path: usize,
     key: usize,
 }
 
-/// Bytes the patterns scan to validate one value: a string by the `pattern` of its schemas, and
-/// its key by the `patternProperties` of the mapping it is in and by the `propertyNames`.
+const fn kind_of(value: &Value) -> cost::Kind {
+    match value {
+        Value::Sequence(_) => cost::Kind::Sequence,
+        Value::Mapping(_) | Value::Set(_) => cost::Kind::Mapping,
+        _ => cost::Kind::Scalar,
+    }
+}
+
+/// Bytes `text` takes inside a JSON string, the form an `unevaluatedItems` error keeps the items
+/// it names in.
+fn json_len(text: &str) -> usize {
+    text.bytes()
+        .map(|byte| match byte {
+            b'"' | b'\\' | 0x08 | b'\t' | b'\n' | 0x0C | b'\r' => 2,
+            0..0x20 => 6,
+            _ => 1,
+        })
+        .sum()
+}
+
+/// The strings and keys of `value` in bytes, and its nodes, which comparing or hashing it reads.
+fn subtree(value: &Value) -> (usize, usize) {
+    let mut pending = vec![value];
+    let (mut bytes, mut nodes) = (0_usize, 0_usize);
+    let key_bytes = |key: &Value| key.key_text().map_or(0, |key| key.len());
+    while let Some(value) = pending.pop() {
+        nodes = nodes.saturating_add(1);
+        match value {
+            Value::String(text) => bytes = bytes.saturating_add(text.len()),
+            Value::BigInt(int) => bytes = bytes.saturating_add(int.canonical().len()),
+            Value::Sequence(items) => pending.extend(items),
+            Value::Mapping(entries) => {
+                for (key, value) in entries {
+                    bytes = bytes.saturating_add(key_bytes(key));
+                    pending.push(value);
+                }
+            }
+            Value::Set(members) => {
+                for key in members {
+                    bytes = bytes.saturating_add(key_bytes(key));
+                    nodes = nodes.saturating_add(1);
+                }
+            }
+            _ => {}
+        }
+    }
+    (bytes, nodes)
+}
+
+/// Bytes the schemas scan to validate one value: a string by its keywords, an array or object by
+/// those that compare or hash it whole, and its key by the `patternProperties` of the mapping it
+/// is in and by the `propertyNames`. A container is charged its nodes as well as its bytes: it is
+/// walked here to size it, once for each of its ancestors that is sized too.
 fn scan_bytes(pending: &Pending<'_, '_>) -> usize {
+    let state = pending.state;
     let value = match pending.value {
-        Value::String(text) => text.len().saturating_mul(pending.state.patterns()),
+        Value::String(text) => state.string_scans(text, pending.walks),
+        Value::BigInt(int) => state.number_reads(int.canonical().len(), pending.walks),
+        Value::Sequence(_) => {
+            let (unique, compared) = state.sequence_reads(pending.walks);
+            if unique == 0 && compared == 0 {
+                0
+            } else {
+                let (bytes, nodes) = subtree(pending.value);
+                let units = bytes.saturating_add(nodes.saturating_mul(scans::NODE_UNITS));
+                units
+                    .saturating_mul(unique)
+                    .saturating_add(bytes.saturating_add(nodes).saturating_mul(compared))
+            }
+        }
+        Value::Mapping(_) | Value::Set(_) => match state.mapping_reads(pending.walks) {
+            0 => 0,
+            compared => {
+                let (bytes, nodes) = subtree(pending.value);
+                bytes.saturating_add(nodes).saturating_mul(compared)
+            }
+        },
         _ => 0,
     };
-    let patterns = pending.key_patterns + pending.key_state.map_or(0, cost::State::patterns);
-    value.saturating_add(pending.key.saturating_mul(patterns))
+    value.saturating_add(pending.key_scans)
+}
+
+/// Queues what `parent` holds, each value with the state and the walks that apply to it.
+fn queue_children<'v, 'm>(
+    pending: &mut Vec<Pending<'v, 'm>>,
+    model: &'m cost::CostModel,
+    parent: &Pending<'v, 'm>,
+    through: usize,
+) {
+    let (state, walks, path) = (parent.state, parent.walks, parent.path);
+    let keys = state
+        .keys()
+        .map(|keys| (model.state(keys.state), keys.walks(walks)));
+    // `/` and, at worst, every byte of the key escaped
+    let member = |value, name: &Value| {
+        let name = name.key_text();
+        let name = name.as_deref().unwrap_or_default();
+        let next = state.member(name);
+        let names = keys.map_or(0, |(names, walks)| names.string_scans(name, walks));
+        Pending {
+            value,
+            state: model.state(next.state),
+            walks: next.walks(walks),
+            key_state: keys,
+            key_scans: name
+                .len()
+                .saturating_mul(state.key_patterns(walks))
+                .saturating_add(names),
+            above: through,
+            path: path + 2 * name.len() + 1,
+            key: json_len(name),
+        }
+    };
+    match parent.value {
+        Value::Sequence(items) => {
+            pending.extend(items.iter().enumerate().map(|(index, value)| {
+                let next = state.item(index);
+                Pending {
+                    value,
+                    state: model.state(next.state),
+                    walks: next.walks(walks),
+                    key_state: None,
+                    key_scans: 0,
+                    above: through,
+                    path: path + 21,
+                    key: 0,
+                }
+            }));
+        }
+        Value::Mapping(entries) => {
+            pending.extend(entries.iter().map(|(name, value)| member(value, name)));
+        }
+        Value::Set(members) => {
+            pending.extend(members.into_iter().map(|name| member(&Value::Null, name)));
+        }
+        _ => {}
+    }
 }
 
 /// The usage of `documents`, each value charged with the cost of its state: its applications, and
 /// the bytes its errors and those of its ancestors, which copy it, could hold. Stops once the
-/// file is over [`MAX_FILE_APPLICATIONS`] or [`MAX_FILE_PATTERN_BYTES`].
+/// file is over [`MAX_FILE_APPLICATIONS`] or [`MAX_FILE_SCAN_BYTES`].
 fn usage(model: &cost::CostModel, documents: &[Value]) -> Usage {
     let mut usage = Usage::default();
     let mut pending = Vec::new();
     for document in documents {
-        let (mut applications, mut bytes, mut scanned) = (0_usize, 0_usize, 0_usize);
+        let (mut applications, mut listed) = (0_usize, 0_usize);
+        let (mut bytes, mut scanned) = (0_usize, 0_usize);
         pending.push(Pending {
             value: document,
             state: model.state(model.root()),
+            walks: 0,
             key_state: None,
-            key_patterns: 0,
+            key_scans: 0,
             above: 0,
             path: 0,
             key: 0,
         });
         while let Some(next) = pending.pop() {
-            let scan = scan_bytes(&next);
-            let Pending {
-                value,
-                state,
-                key_state,
-                above,
-                path,
-                key,
-                ..
-            } = next;
-            applications = applications.saturating_add(state.cost());
+            applications = applications
+                .saturating_add(next.state.applications(kind_of(next.value), next.walks));
+            listed = listed.saturating_add(next.state.cost());
+            if let Some((names, walks)) = next.key_state {
+                applications =
+                    applications.saturating_add(names.applications(cost::Kind::Scalar, walks));
+                listed = listed.saturating_add(names.cost());
+            }
             if usage.file_applications.saturating_add(applications) > MAX_FILE_APPLICATIONS {
                 usage.file_applications = usage.file_applications.saturating_add(applications);
                 return usage;
             }
-            scanned = scanned.saturating_add(scan);
-            if usage.pattern_bytes.saturating_add(scanned) > MAX_FILE_PATTERN_BYTES {
-                usage.pattern_bytes = usage.pattern_bytes.saturating_add(scanned);
+            scanned = scanned.saturating_add(scan_bytes(&next));
+            if usage.scanned_bytes.saturating_add(scanned) > MAX_FILE_SCAN_BYTES {
+                usage.scanned_bytes = usage.scanned_bytes.saturating_add(scanned);
                 return usage;
             }
-            let text = match value {
-                Value::String(text) => text.len(),
+            let text = match next.value {
+                Value::String(text) => json_len(text),
                 Value::BigInt(int) => int.canonical().len(),
                 Value::Float(float) => float.to_string().len(),
                 _ => 0,
             };
             // A value is part of the subtree of each of its ancestors and itself
-            let through = above.saturating_add(state.cost());
-            let copied = (NODE_BYTES + key).saturating_add(text);
+            let through = next.above.saturating_add(next.state.cost());
+            let copied = (NODE_BYTES + next.key).saturating_add(text);
             bytes = bytes
                 .saturating_add(copied.saturating_mul(through))
                 .saturating_add(
-                    (ERROR_BYTES + path + state.longest()).saturating_mul(state.cost()),
+                    (ERROR_BYTES + next.path + next.state.longest())
+                        .saturating_mul(next.state.cost()),
                 );
-            if let Some(names) = key_state {
+            if let Some((names, _)) = next.key_state {
                 // Errors of `propertyNames` copy the key
-                applications = applications.saturating_add(names.cost());
                 bytes = bytes.saturating_add(
-                    (ERROR_BYTES + NODE_BYTES + key + path + names.longest())
+                    (ERROR_BYTES + NODE_BYTES + next.key + next.path + names.longest())
                         .saturating_mul(names.cost()),
                 );
             }
-            let keys = state.keys().map(|id| model.state(id));
-            // `/` and, at worst, every byte of the key escaped
-            let member = |value, name: &Value| {
-                let name = name.key_text();
-                let key = name.as_ref().map_or(0, |name| name.len());
-                Pending {
-                    value,
-                    state: model.state(state.member(name.as_deref().unwrap_or_default())),
-                    key_state: keys,
-                    key_patterns: state.key_patterns(),
-                    above: through,
-                    path: path + 2 * key + 1,
-                    key,
-                }
-            };
-            match value {
-                Value::Sequence(items) => {
-                    pending.extend(items.iter().enumerate().map(|(index, value)| Pending {
-                        value,
-                        state: model.state(state.item(index)),
-                        key_state: None,
-                        key_patterns: 0,
-                        above: through,
-                        path: path + 21,
-                        key: 0,
-                    }));
-                }
-                Value::Mapping(entries) => {
-                    pending.extend(entries.iter().map(|(name, value)| member(value, name)));
-                }
-                Value::Set(members) => {
-                    pending.extend(members.into_iter().map(|name| member(&Value::Null, name)));
-                }
-                _ => {}
-            }
+            queue_children(&mut pending, model, &next, through);
         }
         usage.file_applications = usage.file_applications.saturating_add(applications);
-        usage.pattern_bytes = usage.pattern_bytes.saturating_add(scanned);
+        usage.listed_applications = usage.listed_applications.saturating_add(listed);
+        usage.scanned_bytes = usage.scanned_bytes.saturating_add(scanned);
         usage.document_bytes = usage.document_bytes.max(bytes);
     }
     usage
@@ -1064,7 +1172,7 @@ mod tests {
                 let next = segment
                     .parse()
                     .map_or_else(|_| state.member(segment), |index| state.item(index));
-                state = model.state(next);
+                state = model.state(next.state);
             }
             state.cost()
         };
@@ -1081,7 +1189,7 @@ mod tests {
         let branch = serde_json::json!({"propertyNames": {"required": ["a"]}});
         let model = cost_model(&serde_json::json!({"allOf": [branch, branch]}));
         let keys = model.state(model.root()).keys().unwrap();
-        assert_eq!(model.state(keys).cost(), 4);
+        assert_eq!(model.state(keys.state).cost(), 4);
     }
 
     #[test]
@@ -1316,7 +1424,7 @@ mod tests {
     fn patterns_are_charged_by_the_length_of_what_they_scan() {
         let pattern_bytes = |schema: &Json, yaml: &str| {
             let documents = Parser::parse_all(yaml).unwrap();
-            usage(&cost_model(schema), &documents).pattern_bytes
+            usage(&cost_model(schema), &documents).scanned_bytes
         };
         // Two patterns apply to each of the three strings; the integer is not scanned
         let two = serde_json::json!({"items": {"pattern": "a", "allOf": [{"pattern": "b"}]}});
@@ -1333,7 +1441,12 @@ mod tests {
         let names = serde_json::json!({"propertyNames": {"pattern": "^a"}});
         assert_eq!(pattern_bytes(&names, "{xx: 1, yyy: 2}"), 2 + 3);
         assert_eq!(
-            pattern_bytes(&serde_json::json!({"minLength": 1}), "[abcd]"),
+            pattern_bytes(&serde_json::json!({"items": {"minLength": 3}}), "[abcd]"),
+            4
+        );
+        // The bytes alone show that `abcd` holds at least one code point
+        assert_eq!(
+            pattern_bytes(&serde_json::json!({"items": {"minLength": 1}}), "[abcd]"),
             0
         );
     }
@@ -1352,7 +1465,10 @@ mod tests {
         let reason = over_budget(&validator, &model, &document(57 << 20)).unwrap();
         assert_eq!(
             reason,
-            format!("the file needs more than {MAX_FILE_PATTERN_BYTES} bytes scanned by patterns")
+            format!(
+                "the file needs more than {MAX_FILE_SCAN_BYTES} bytes scanned by pattern, format and \
+                 other length-dependent checks"
+            )
         );
     }
 
@@ -1375,7 +1491,7 @@ mod tests {
             panic!("{found:?}");
         };
         assert!(
-            refused.message.contains("scanned by patterns"),
+            refused.message.contains("bytes scanned by pattern"),
             "{refused:?}"
         );
         assert!(started.elapsed() < std::time::Duration::from_secs(30));
@@ -1485,7 +1601,7 @@ mod tests {
         // Nine patterns over 56 MiB of key, then over 57 MiB
         assert_eq!(over_budget(&validator, &model, &key(56 << 20)), None);
         let reason = over_budget(&validator, &model, &key(57 << 20)).unwrap();
-        assert!(reason.contains("scanned by patterns"), "{reason}");
+        assert!(reason.contains("bytes scanned by pattern"), "{reason}");
     }
 
     #[test]
@@ -1502,5 +1618,538 @@ mod tests {
         let invalid = [Value::String("A".repeat(40 << 20))];
         let reason = over_budget(&validator, &model, &invalid).unwrap();
         assert!(reason.contains("listing why needs more than"), "{reason}");
+    }
+
+    /// Applications of a value of `kind` without extra walks, at the root of `schema`.
+    fn root_applications(schema: &Json, kind: cost::Kind) -> usize {
+        let model = cost_model(schema);
+        model.state(model.root()).applications(kind, 0)
+    }
+
+    fn all_of(branches: usize) -> Json {
+        serde_json::json!({
+            "unevaluatedProperties": false,
+            "allOf": vec![serde_json::json!({"type": "object"}); branches]
+        })
+    }
+
+    /// The charges follow the path jsonschema takes: contributions check each part once, a
+    /// marking walk validates it again, and both are charged past 64 parts.
+    #[test]
+    fn the_walks_charged_follow_how_the_unevaluated_keyword_is_evaluated() {
+        let mapping = cost::Kind::Mapping;
+        // Each part once more for its condition
+        assert_eq!(root_applications(&all_of(64), mapping), 1 + 64 * 2);
+        // A marking walk and the conditions
+        assert_eq!(root_applications(&all_of(65), mapping), 1 + 65 * 3);
+        let marking = serde_json::json!({
+            "unevaluatedProperties": false,
+            "anyOf": [{"type": "object"}]
+        });
+        assert_eq!(root_applications(&marking, mapping), 1 + 2);
+        let items = serde_json::json!({"unevaluatedItems": false, "allOf": [{}]});
+        assert_eq!(root_applications(&items, cost::Kind::Sequence), 1 + 2);
+        assert_eq!(root_applications(&items, mapping), 2);
+        assert_eq!(root_applications(&all_of(1), cost::Kind::Sequence), 2);
+        assert_eq!(root_applications(&all_of(1), cost::Kind::Scalar), 2);
+    }
+
+    #[test]
+    fn the_walks_of_what_a_value_holds_are_affine_in_its_own() {
+        let inner = serde_json::json!({
+            "unevaluatedProperties": {},
+            "allOf": [{"properties": {"a": {}}}]
+        });
+        let model = cost_model(&serde_json::json!({
+            "unevaluatedProperties": {},
+            "allOf": [inner]
+        }));
+        let member = model.state(model.root()).member("a");
+        assert_eq!(
+            [member.walks(0), member.walks(1), member.walks(2)],
+            [3, 6, 9]
+        );
+    }
+
+    /// `levels` of `unevaluatedProperties` and `allOf` around `inner`.
+    fn nest(mut inner: Json, levels: usize) -> Json {
+        for _ in 0..levels {
+            inner = serde_json::json!({"unevaluatedProperties": {}, "allOf": [inner]});
+        }
+        inner["$schema"] = "https://json-schema.org/draft/2020-12/schema".into();
+        inner
+    }
+
+    fn refusal_of(schema: &Json, document: &Value) -> Option<String> {
+        let validator = jsonschema::validator_for(schema).unwrap();
+        over_budget(
+            &validator,
+            &cost_model(schema),
+            std::slice::from_ref(document),
+        )
+    }
+
+    fn yaml(text: &str) -> Value {
+        Parser::parse_str(text).unwrap().unwrap()
+    }
+
+    #[test]
+    fn nested_unevaluated_is_refused_before_it_takes_exponential_time() {
+        let integers = yaml(&format!(
+            "a: [{}]",
+            (0..20_000)
+                .map(|i| i.to_string())
+                .collect::<Vec<_>>()
+                .join(",")
+        ));
+        let leaf = serde_json::json!(
+            {"properties": {"a": {"items": {"type": "integer", "minimum": 0}}}}
+        );
+        for (levels, refused) in [(8, false), (10, true), (12, true)] {
+            let mut schema = nest(serde_json::json!({"$ref": "#/$defs/leaf"}), levels);
+            schema["$defs"] = serde_json::json!({"leaf": leaf.clone()});
+            assert_eq!(
+                refusal_of(&schema, &integers).is_some(),
+                refused,
+                "{levels}"
+            );
+        }
+        for (levels, refused) in [(6, false), (12, true)] {
+            let schema = nest(leaf.clone(), levels);
+            assert_eq!(
+                refusal_of(&schema, &integers).is_some(),
+                refused,
+                "{levels}"
+            );
+        }
+        let text = yaml(&format!("a: {}", "a".repeat(1 << 20)));
+        for (levels, refused) in [(6, false), (8, true), (12, true)] {
+            let mut schema = nest(serde_json::json!({"$ref": "#/$defs/leaf"}), levels);
+            schema["$defs"] = serde_json::json!({"leaf": {"properties": {
+                "a": {"pattern": "^[a-z]*$"},
+                "child": {"$ref": "#/$defs/leaf"}
+            }}});
+            assert_eq!(refusal_of(&schema, &text).is_some(), refused, "{levels}");
+        }
+        // A `!!set` reaches the validator as an object, so it is charged as one
+        let keys: Vec<String> = (0..4000).map(|i| format!("x{i:0>255}")).collect();
+        let schema = nest(serde_json::json!({"type": "object"}), 12);
+        let set = yaml(&format!("!!set\n? {}\n", keys.join("\n? ")));
+        let mapping = yaml(&format!("{}: 1\n", keys.join(": 1\n")));
+        let model = cost_model(&schema);
+        let applications =
+            |value: &Value| usage(&model, std::slice::from_ref(value)).file_applications;
+        assert_eq!(applications(&set), applications(&mapping));
+        assert!(refusal_of(&schema, &set).is_some());
+    }
+
+    #[test]
+    fn a_shared_closure_is_refused_without_scanning_each_path() {
+        let mut definitions = serde_json::Map::new();
+        for i in 0..26 {
+            let next = serde_json::json!({"$ref": format!("#/$defs/n{}", i + 1)});
+            definitions.insert(format!("n{i}"), serde_json::json!({"allOf": [next, next]}));
+        }
+        definitions.insert("n26".into(), serde_json::json!({}));
+        let schema = serde_json::json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "unevaluatedProperties": false,
+            "$ref": "#/$defs/n0",
+            "$defs": definitions
+        });
+        let sandbox = Sandbox {
+            root: PathBuf::new(),
+            patterns: None,
+        };
+        let started = std::time::Instant::now();
+        assert_eq!(
+            cost::check(&schema, "file:///s.json", sandbox).unwrap_err(),
+            cost::Refusal::TooComplex
+        );
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    }
+
+    /// Types that extend a `$ref`ed base and close it, `composed` as `own` says.
+    fn recursive_types(types: usize, own: impl Fn(usize, Json) -> Json) -> Json {
+        let mut definitions = serde_json::Map::new();
+        for i in 0..types {
+            let mut properties = serde_json::Map::new();
+            properties.insert(
+                format!("b{i}_name"),
+                serde_json::json!({"type": "string", "pattern": "^[a-z]+$"}),
+            );
+            for j in 0..types {
+                properties.insert(
+                    format!("c{j}"),
+                    serde_json::json!({"$ref": format!("#/$defs/t{j}")}),
+                );
+            }
+            let next = serde_json::json!({"$ref": format!("#/$defs/t{}", (i + 1) % types)});
+            properties.insert(
+                "list".into(),
+                serde_json::json!({"type": "array", "items": next}),
+            );
+            definitions.insert(
+                format!("b{i}"),
+                serde_json::json!({"type": "object", "properties": properties}),
+            );
+            let mut node = own(i, serde_json::json!({"$ref": format!("#/$defs/b{i}")}));
+            node["unevaluatedProperties"] = false.into();
+            definitions.insert(format!("t{i}"), node);
+        }
+        serde_json::json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$ref": "#/$defs/t0",
+            "$defs": definitions
+        })
+    }
+
+    /// The tree of those types; `stray` adds an unknown key to every node.
+    fn tree(types: usize, depth: usize, fan: usize, stray: bool) -> Value {
+        fn node(kind: usize, types: usize, depth: usize, fan: usize, stray: bool) -> Json {
+            let mut members = serde_json::Map::new();
+            members.insert(format!("b{kind}_name"), "abc".into());
+            if stray {
+                members.insert("stray".into(), 1.into());
+            }
+            if depth > 0 {
+                for child in 0..fan.min(types) {
+                    members.insert(
+                        format!("c{child}"),
+                        node(child, types, depth - 1, fan, stray),
+                    );
+                }
+                let next = (kind + 1) % types;
+                let list = (0..fan)
+                    .map(|_| node(next, types, depth - 1, fan, stray))
+                    .collect();
+                members.insert("list".into(), Json::Array(list));
+            }
+            Json::Object(members)
+        }
+        value_of(node(0, types, depth, fan, stray))
+    }
+
+    /// Built, not parsed: a tree this large on one line is over the parser's scan-ahead limit.
+    fn value_of(json: Json) -> Value {
+        match json {
+            Json::Object(members) => Value::Mapping(
+                members
+                    .into_iter()
+                    .map(|(name, value)| (Value::String(name), value_of(value)))
+                    .collect(),
+            ),
+            Json::Array(items) => Value::Sequence(items.into_iter().map(value_of).collect()),
+            Json::String(text) => Value::String(text),
+            Json::Number(number) => Value::Int(number.as_i64().unwrap()),
+            Json::Bool(flag) => Value::Bool(flag),
+            Json::Null => Value::Null,
+        }
+    }
+
+    #[test]
+    fn recursive_types_closed_with_unevaluated_are_within_every_budget() {
+        let all_of_and_sibling = |i: usize, base: Json| {
+            if i.is_multiple_of(2) {
+                serde_json::json!({"allOf": [base]})
+            } else {
+                base
+            }
+        };
+        let if_then = |i: usize, base: Json| serde_json::json!({"if": {"required": [format!("b{i}_name")]}, "then": base});
+        for (types, depth, fan) in [(1, 10, 2), (4, 6, 4), (8, 5, 5)] {
+            for schema in [
+                recursive_types(types, all_of_and_sibling),
+                recursive_types(types, if_then),
+            ] {
+                assert_eq!(refusal_of(&schema, &tree(types, depth, fan, false)), None);
+            }
+        }
+        let schema = recursive_types(1, all_of_and_sibling);
+        for levels in [24, 200] {
+            let chain = (0..levels).fold(
+                serde_json::json!({"b0_name": "abc"}),
+                |inner, _| serde_json::json!({"b0_name": "abc", "c0": inner}),
+            );
+            assert_eq!(refusal_of(&schema, &value_of(chain)), None, "{levels}");
+        }
+        // As before the rescans were charged: listed up to the bytes its errors would hold
+        assert_eq!(refusal_of(&schema, &tree(1, 7, 2, true)), None);
+        let reason = refusal_of(&schema, &tree(1, 10, 2, true)).unwrap();
+        assert!(reason.contains("1073741824 bytes of errors"), "{reason}");
+    }
+
+    /// A tagged union that closes recursion with `anyOf`/`oneOf` is charged as a marking walk,
+    /// which grows with each level (a known refusal, spec 014).
+    #[test]
+    fn recursion_composed_with_one_of_is_charged_as_a_marking_walk() {
+        let schema = recursive_types(
+            1,
+            |_, base| serde_json::json!({"oneOf": [base, {"type": "null"}]}),
+        );
+        assert_eq!(refusal_of(&schema, &tree(1, 6, 2, false)), None);
+        assert!(refusal_of(&schema, &tree(1, 10, 2, false)).is_some());
+    }
+
+    #[test]
+    fn listing_counts_the_bytes_of_every_rescan() {
+        let mut schema = nest(serde_json::json!({"$ref": "#/$defs/leaf"}), 1);
+        schema["$defs"] =
+            serde_json::json!({"leaf": {"properties": {"a": {"pattern": "^[a-z]*$"}}}});
+        let model = cost_model(&schema);
+        // Built, not parsed: a plain scalar this long is over the parser's scan-ahead limit
+        let document = |text: String| {
+            let entry = (Value::String("a".into()), Value::String(text));
+            Value::Mapping(std::iter::once(entry).collect())
+        };
+        let scanned = |len: usize| usage(&model, &[document("a".repeat(len))]).scanned_bytes;
+        let factor = scanned(1000) / 1000;
+        assert!(factor > 1, "{factor}");
+        // Within the budget as walked once, above half of it with the rescans
+        let len = MAX_FILE_SCAN_BYTES / 2 / factor + 1;
+        let invalid = document("A".repeat(len));
+        let reason = refusal_of(&schema, &invalid).unwrap();
+        assert!(
+            reason.contains("listing why needs more than 268435456"),
+            "{reason}"
+        );
+    }
+
+    /// The bytes charged for the rescans of nested `unevaluatedProperties` take no longer each
+    /// than a byte a `pattern` scans once: the charge is not below the work.
+    #[test]
+    fn a_rescanned_byte_takes_no_longer_than_it_is_charged() {
+        let dir = TempDir::new().unwrap();
+        let leaf = serde_json::json!({"properties": {"a": {"pattern": "^[a-z]*$"}}});
+        let entry = (
+            Value::String("a".into()),
+            Value::String("a".repeat(1 << 20)),
+        );
+        let documents = [Value::Mapping(std::iter::once(entry).collect())];
+        let json = value_to_json(&documents[0]).unwrap();
+        // Best of three, per charged byte
+        let per_byte = |schema: &Json| {
+            let schema = confined(dir.path(), &schema.to_string()).unwrap();
+            let charged = usage(schema.cost.as_ref().unwrap(), &documents).scanned_bytes;
+            let taken = (0..3)
+                .map(|_| {
+                    let started = std::time::Instant::now();
+                    assert!(schema.validator.is_valid(&json));
+                    started.elapsed()
+                })
+                .min()
+                .unwrap();
+            taken.as_secs_f64() * 1e9 / f64::from(u32::try_from(charged).unwrap())
+        };
+        let once = per_byte(&leaf);
+        let inline = per_byte(&nest(leaf.clone(), 6));
+        let mut over_ref = nest(serde_json::json!({"$ref": "#/$defs/leaf"}), 6);
+        over_ref["$defs"] = serde_json::json!({"leaf": leaf});
+        let over_ref = per_byte(&over_ref);
+        let allowed = once.mul_add(5.0, 1.0);
+        assert!(
+            inline <= allowed && over_ref <= allowed,
+            "once {once}, inline {inline}, over a ref {over_ref} ns/byte"
+        );
+    }
+
+    #[test]
+    fn a_copied_string_is_measured_as_json_writes_it() {
+        let text: String = (0_u8..0x80)
+            .map(char::from)
+            .chain("\u{e9}".chars())
+            .collect();
+        let written = serde_json::to_string(&text).unwrap();
+        assert_eq!(json_len(&text), written.len() - 2);
+
+        let model = cost_model(&serde_json::json!({}));
+        let bytes = |document| usage(&model, &[document]).document_bytes;
+        let keyed = |name: String| {
+            let entry = (Value::String(name), Value::Null);
+            Value::Mapping(std::iter::once(entry).collect())
+        };
+        let listed = |item: String| Value::Sequence(vec![Value::String(item)]);
+        let (controls, plain) = ("\u{1}".repeat(100), "a".repeat(100));
+        // Five bytes more for each, copied by the errors of the value and of what holds it
+        let more = 5 * 100 * 2;
+        assert_eq!(
+            bytes(keyed(controls.clone())) - bytes(keyed(plain.clone())),
+            more
+        );
+        assert_eq!(bytes(listed(controls)) - bytes(listed(plain)), more);
+    }
+
+    /// An `unevaluatedItems` error keeps the items as JSON, where a control character takes six
+    /// bytes.
+    #[test]
+    fn errors_over_escaped_items_are_refused_by_the_bytes_they_hold() {
+        let schema =
+            serde_json::json!({"allOf": vec![serde_json::json!({"unevaluatedItems": false}); 200]});
+        let document = Value::Sequence(vec![Value::String("\u{1}".repeat(1 << 20))]);
+        let reason = refusal_of(&schema, &document).unwrap();
+        assert!(reason.contains("bytes of errors"), "{reason}");
+    }
+
+    /// jsonschema loops over the `patternProperties` patterns of a mapping even when it is empty.
+    #[test]
+    fn a_pattern_property_costs_each_application_to_a_mapping() {
+        let patterns: serde_json::Map<String, Json> = (0..100)
+            .map(|i| (format!("^p{i}$"), serde_json::json!({})))
+            .collect();
+        let model = cost_model(&serde_json::json!({"patternProperties": patterns}));
+        let applications = |document| usage(&model, &[yaml(document)]).file_applications;
+        assert_eq!(applications("{}"), 101);
+        assert_eq!(applications("a"), 1);
+        assert_eq!(usage(&model, &[yaml("{}")]).listed_applications, 1);
+    }
+
+    /// `const` and `uniqueItems` read the members of a `!!set`, the digits of a long integer and
+    /// the node of a float.
+    #[test]
+    fn sets_and_numbers_inside_a_compared_container_are_charged() {
+        let document = yaml("[!!set {ab, c}, 123456789012345678901234567890, 1.5]");
+        // The keys and the digits, then the array, the set, its two members and the numbers
+        let (bytes, nodes) = (3 + 30, 6);
+        for (schema, units) in [
+            (serde_json::json!({"const": [1]}), bytes + nodes),
+            (
+                serde_json::json!({"uniqueItems": true}),
+                2 * (bytes + scans::NODE_UNITS * nodes),
+            ),
+        ] {
+            let scanned = usage(&cost_model(&schema), std::slice::from_ref(&document));
+            assert_eq!(scanned.scanned_bytes, units, "{schema}");
+        }
+        let set = usage(
+            &cost_model(&serde_json::json!({"const": {}})),
+            &[yaml("!!set {ab, c}")],
+        );
+        assert_eq!(set.scanned_bytes, 3 + 3);
+    }
+
+    /// jsonschema walks every entry of `dependencies` and `dependentRequired` at each
+    /// application, so one with an empty list is charged too.
+    #[test]
+    fn an_entry_with_an_empty_list_costs_each_application() {
+        for keyword in ["dependencies", "dependentRequired"] {
+            let entries: serde_json::Map<String, Json> = (0..100)
+                .map(|i| (format!("p{i}"), serde_json::json!([])))
+                .collect();
+            let schema = serde_json::json!({keyword: entries});
+            let charged = usage(&cost_model(&schema), &[yaml("{}")]).file_applications;
+            assert!(charged > 100, "{keyword}: {charged}");
+        }
+    }
+
+    /// Sizing a container walks it, so its nodes are charged even where it holds no string.
+    #[test]
+    fn a_compared_container_is_charged_for_its_nodes() {
+        for (schema, document) in [
+            (serde_json::json!({"const": [1]}), "[1, 2, 3]"),
+            (
+                serde_json::json!({"enum": [{"": 0}, 1]}),
+                "{? 1 : 2, ? 3 : 4}",
+            ),
+        ] {
+            let scanned = usage(&cost_model(&schema), &[yaml(document)]).scanned_bytes;
+            assert!(scanned >= 3, "{document}: {scanned}");
+        }
+    }
+
+    /// Without `unevaluated*`, `const`, `enum` and `uniqueItems` a container is not walked: only
+    /// strings are charged, and no value more than once.
+    #[test]
+    fn a_schema_without_those_keywords_charges_no_container() {
+        let schema = serde_json::json!({
+            "type": "object",
+            "properties": {"a": {"type": "array", "items": {"type": "string", "pattern": "^x"}}}
+        });
+        let usage = usage(&cost_model(&schema), &[yaml("{a: [xy, xyz]}")]);
+        assert_eq!(usage.scanned_bytes, 5);
+        assert_eq!(usage.file_applications, 4);
+        assert_eq!(usage.listed_applications, 4);
+    }
+
+    fn big_integer(digits: usize) -> Value {
+        Value::BigInt(fast_yaml_core::BigInt::parse(&"7".repeat(digits)).unwrap())
+    }
+
+    /// jsonschema compares each group name of a `format: regex` string with the earlier ones.
+    #[test]
+    fn the_names_of_a_regex_are_charged_quadratically() {
+        let mut groups = String::new();
+        for i in 0..20_000 {
+            write!(groups, "(?<a{i}>x)").unwrap();
+        }
+        for schema in [
+            serde_json::json!({"items": {"format": "regex"}}),
+            serde_json::json!({"items": {"propertyNames": {"format": "regex"}}}),
+        ] {
+            let text = Value::String(groups.clone());
+            let item = if schema["items"].get("format").is_some() {
+                text
+            } else {
+                Value::Mapping(std::iter::once((text, Value::Null)).collect())
+            };
+            let reason = refusal_of(&schema, &Value::Sequence(vec![item])).unwrap();
+            assert!(reason.contains("bytes scanned by pattern"), "{reason}");
+        }
+    }
+
+    /// The numeric keywords parse the digits of a long integer each time they apply.
+    #[test]
+    fn a_long_integer_is_charged_by_its_digits() {
+        for (keyword, checks) in [
+            (serde_json::json!({"multipleOf": 3}), 1000),
+            (serde_json::json!({"type": "integer"}), 1000),
+            (serde_json::json!({"type": ["string", "integer"]}), 1000),
+            (serde_json::json!({"minimum": 1}), 6000),
+            (serde_json::json!({"const": 1}), 6000),
+        ] {
+            let schema = serde_json::json!({"items": {"allOf": vec![keyword.clone(); checks]}});
+            let document = Value::Sequence(vec![big_integer(100_000)]);
+            let reason = refusal_of(&schema, &document).unwrap();
+            assert!(
+                reason.contains("bytes scanned by pattern"),
+                "{keyword}: {reason}"
+            );
+        }
+    }
+
+    /// A long name of the schema is hashed, and a long number parsed, at each application.
+    #[test]
+    fn a_long_literal_of_the_schema_costs_each_application() {
+        let name = "a".repeat(1 << 20);
+        let number: Json = serde_json::from_str(&format!("0.{}", "7".repeat(1 << 20))).unwrap();
+        let document = Value::Sequence(vec![Value::Int(1); 5000]);
+        for items in [
+            serde_json::json!({"required": [name]}),
+            serde_json::json!({"properties": {name.as_str(): {}}}),
+            serde_json::json!({"dependentRequired": {name.as_str(): []}}),
+            serde_json::json!({"const": number}),
+            serde_json::json!({"enum": [number, 1]}),
+            serde_json::json!({"minimum": number}),
+        ] {
+            let schema = serde_json::json!({"items": items});
+            let reason = refusal_of(&schema, &document).unwrap();
+            assert!(reason.contains("schema applications"), "{reason}");
+        }
+    }
+
+    /// Errors of the numeric keywords copy the number of the schema, so listing them is bounded
+    /// through the applications that number costs.
+    #[test]
+    fn listing_counts_the_long_numbers_its_errors_copy() {
+        let number: Json = serde_json::from_str(&format!("0.{}", "7".repeat(1 << 20))).unwrap();
+        let schema = serde_json::json!({"items": {"minimum": number}});
+        let invalid = |count| Value::Sequence(vec![Value::Int(0); count]);
+        assert_eq!(refusal_of(&schema, &invalid(10)), None);
+        let reason = refusal_of(&schema, &invalid(200)).unwrap();
+        assert!(
+            reason.contains("listing why needs more than 2000000"),
+            "{reason}"
+        );
+        let valid = Value::Sequence(vec![Value::Int(1); 200]);
+        assert_eq!(refusal_of(&schema, &valid), None);
     }
 }

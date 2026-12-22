@@ -10,7 +10,9 @@
 
 use std::collections::HashMap;
 
-use crate::events::{AnchorId, Event, EventItem, EventStream, ScalarStyle, Tag, TapeReader};
+use crate::events::{
+    AnchorId, Event, EventItem, EventStream, EventTape, ScalarStyle, Tag, TapeReader,
+};
 use crate::merge::{NodeRole, is_set_tag};
 use crate::{DocumentIndex, ParseError, ParseResult, SourcePosition, SyntaxError};
 
@@ -34,7 +36,7 @@ impl<'a> EventSource<'a> for EventStream<'a> {
     }
 }
 
-impl<'a> EventSource<'a> for TapeReader {
+impl<'a, I: Iterator<Item = EventTape>> EventSource<'a> for TapeReader<I> {
     fn next_item(&mut self) -> Option<ParseResult<EventItem<'a>>> {
         self.next()
     }
@@ -42,17 +44,6 @@ impl<'a> EventSource<'a> for TapeReader {
     fn document(&self) -> DocumentIndex {
         Self::document(self)
     }
-}
-
-/// Which container a [`HostBuilder::open`] call creates.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ContainerKind {
-    /// A sequence.
-    Sequence,
-    /// A mapping.
-    Mapping,
-    /// A `!!set` mapping, of which only the keys are kept.
-    Set,
 }
 
 /// An explicit mapping pair with the position of its key.
@@ -77,16 +68,23 @@ pub struct Merge<N> {
 
 /// Creates a binding's values for [`load_documents`].
 ///
-/// Implementors may assume that every container passed to a `close_*` method was returned by
-/// [`open`](Self::open) for the matching [`ContainerKind`] and is closed exactly once, that the
-/// children handed over are complete except for containers that hold them (cycles), and that a
-/// `<<` value never is such a container. They must guarantee that [`share`](Self::share) yields
-/// a handle to the same host value, never a copy.
+/// Every container has a token of its own kind, returned by the `open_*` method and consumed by
+/// the matching `close_*` method, so a binding never has to check what it is asked to fill.
+/// Implementors may assume that a token is closed exactly once by a load that succeeds (a failed
+/// load drops it), that the children handed over are complete except for containers that hold them
+/// (cycles), and that a `<<` value never is such a container. They must guarantee that
+/// [`share`](Self::share) yields a handle to the same host value, never a copy.
 pub trait HostBuilder {
     /// Handle to a host value.
     type Node;
     /// Failure of the binding; parse errors convert into it.
     type Error: From<ParseError>;
+    /// What is needed to fill an open sequence.
+    type OpenSequence;
+    /// What is needed to fill an open mapping.
+    type OpenMapping;
+    /// What is needed to fill an open `!!set` mapping, of which only the keys are kept.
+    type OpenSet;
 
     /// Another handle to the value of `node`, for an alias.
     fn share(&mut self, node: &Self::Node) -> Self::Node;
@@ -110,12 +108,26 @@ pub trait HostBuilder {
         tag: Option<&Tag<'_>>,
     ) -> Result<Self::Node, Self::Error>;
 
-    /// An empty container, filled by the matching `close_*` call.
+    /// An empty sequence and the token that fills it.
     ///
     /// # Errors
     ///
     /// Returns the binding's error when the host cannot create it.
-    fn open(&mut self, kind: ContainerKind) -> Result<Self::Node, Self::Error>;
+    fn open_sequence(&mut self) -> Result<(Self::Node, Self::OpenSequence), Self::Error>;
+
+    /// An empty mapping and the token that fills it.
+    ///
+    /// # Errors
+    ///
+    /// Returns the binding's error when the host cannot create it.
+    fn open_mapping(&mut self) -> Result<(Self::Node, Self::OpenMapping), Self::Error>;
+
+    /// An empty set and the token that fills it.
+    ///
+    /// # Errors
+    ///
+    /// Returns the binding's error when the host cannot create it.
+    fn open_set(&mut self) -> Result<(Self::Node, Self::OpenSet), Self::Error>;
 
     /// Rejects a node that cannot be a mapping key or set member.
     ///
@@ -124,20 +136,36 @@ pub trait HostBuilder {
     /// Returns the binding's error for a key the host cannot hold.
     fn check_key(&mut self, key: &Self::Node) -> Result<(), Self::Error>;
 
-    /// Called when the value of a key arrives, before anything after it is read, so a binding
-    /// whose keys can collide reports the collision in document order.
+    /// Called when the value of a mapping key arrives, before anything after it is read, so a
+    /// binding whose keys can collide reports the collision in document order.
     ///
     /// # Errors
     ///
     /// Returns the binding's error for a colliding key.
-    fn check_pair(
+    fn check_mapping_pair(
         &mut self,
-        mapping: &Self::Node,
+        mapping: &mut Self::OpenMapping,
         key: &Self::Node,
         at: SourcePosition,
         document: DocumentIndex,
     ) -> Result<(), Self::Error> {
         let _ = (mapping, key, at, document);
+        Ok(())
+    }
+
+    /// Like [`check_mapping_pair`](Self::check_mapping_pair) for a set member.
+    ///
+    /// # Errors
+    ///
+    /// Returns the binding's error for a colliding member.
+    fn check_set_member(
+        &mut self,
+        set: &mut Self::OpenSet,
+        member: &Self::Node,
+        at: SourcePosition,
+        document: DocumentIndex,
+    ) -> Result<(), Self::Error> {
+        let _ = (set, member, at, document);
         Ok(())
     }
 
@@ -148,7 +176,7 @@ pub trait HostBuilder {
     /// Returns the binding's error when the host cannot store the items.
     fn close_sequence(
         &mut self,
-        sequence: &Self::Node,
+        sequence: Self::OpenSequence,
         items: Vec<Self::Node>,
     ) -> Result<(), Self::Error>;
 
@@ -159,7 +187,7 @@ pub trait HostBuilder {
     /// Returns the binding's error for keys it cannot tell apart or values it cannot store.
     fn close_mapping(
         &mut self,
-        mapping: &Self::Node,
+        mapping: Self::OpenMapping,
         merge: Option<Merge<Self::Node>>,
         pairs: Vec<Pair<Self::Node>>,
         document: DocumentIndex,
@@ -172,7 +200,7 @@ pub trait HostBuilder {
     /// Returns the binding's error for members it cannot tell apart or store.
     fn close_set(
         &mut self,
-        set: &Self::Node,
+        set: Self::OpenSet,
         members: Vec<(Self::Node, SourcePosition)>,
         document: DocumentIndex,
     ) -> Result<(), Self::Error>;
@@ -184,53 +212,77 @@ enum PendingKey<N> {
     Key(N, SourcePosition),
 }
 
-/// What an open container collects as its children arrive.
-enum Children<N> {
-    Sequence(Vec<N>),
+/// What an open container collects as its children arrive, with the token that fills it.
+enum Children<B: HostBuilder> {
+    Sequence {
+        open: B::OpenSequence,
+        items: Vec<B::Node>,
+    },
     Mapping {
-        merge: Option<Merge<N>>,
-        pairs: Vec<Pair<N>>,
-        key: Option<PendingKey<N>>,
+        open: B::OpenMapping,
+        merge: Option<Merge<B::Node>>,
+        pairs: Vec<Pair<B::Node>>,
+        key: Option<PendingKey<B::Node>>,
     },
     Set {
-        members: Vec<(N, SourcePosition)>,
-        key: Option<(N, SourcePosition)>,
+        open: B::OpenSet,
+        members: Vec<(B::Node, SourcePosition)>,
+        key: Option<(B::Node, SourcePosition)>,
     },
 }
 
-struct OpenNode<N> {
-    node: N,
-    children: Children<N>,
+struct OpenNode<B: HostBuilder> {
+    node: B::Node,
+    children: Children<B>,
 }
 
-impl<N> OpenNode<N> {
-    const fn new(node: N, kind: ContainerKind) -> Self {
-        let children = match kind {
-            ContainerKind::Sequence => Children::Sequence(Vec::new()),
-            ContainerKind::Mapping => Children::Mapping {
-                merge: None,
-                pairs: Vec::new(),
-                key: None,
-            },
-            ContainerKind::Set => Children::Set {
-                members: Vec::new(),
-                key: None,
-            },
+impl<B: HostBuilder> OpenNode<B> {
+    fn sequence(builder: &mut B) -> Result<Self, B::Error> {
+        let (node, open) = builder.open_sequence()?;
+        let children = Children::Sequence {
+            open,
+            items: Vec::new(),
         };
-        Self { node, children }
+        Ok(Self { node, children })
     }
 
-    fn accept<B: HostBuilder<Node = N>>(
+    fn mapping(builder: &mut B) -> Result<Self, B::Error> {
+        let (node, open) = builder.open_mapping()?;
+        let children = Children::Mapping {
+            open,
+            merge: None,
+            pairs: Vec::new(),
+            key: None,
+        };
+        Ok(Self { node, children })
+    }
+
+    fn set(builder: &mut B) -> Result<Self, B::Error> {
+        let (node, open) = builder.open_set()?;
+        let children = Children::Set {
+            open,
+            members: Vec::new(),
+            key: None,
+        };
+        Ok(Self { node, children })
+    }
+
+    fn accept(
         &mut self,
         builder: &mut B,
-        value: N,
+        value: B::Node,
         merge_key: bool,
         at: SourcePosition,
         document: DocumentIndex,
     ) -> Result<(), B::Error> {
         match &mut self.children {
-            Children::Sequence(items) => items.push(value),
-            Children::Mapping { merge, pairs, key } => match key.take() {
+            Children::Sequence { items, .. } => items.push(value),
+            Children::Mapping {
+                open,
+                merge,
+                pairs,
+                key,
+            } => match key.take() {
                 None if merge_key => *key = Some(PendingKey::Merge(at)),
                 None => {
                     builder.check_key(&value)?;
@@ -239,17 +291,17 @@ impl<N> OpenNode<N> {
                 // A repeated `<<` keeps only the last value; the validator checked every one.
                 Some(PendingKey::Merge(at)) => *merge = Some(Merge { value, at }),
                 Some(PendingKey::Key(key, at)) => {
-                    builder.check_pair(&self.node, &key, at, document)?;
+                    builder.check_mapping_pair(open, &key, at, document)?;
                     pairs.push(Pair { key, value, at });
                 }
             },
-            Children::Set { members, key } => match key.take() {
+            Children::Set { open, members, key } => match key.take() {
                 None => {
                     builder.check_key(&value)?;
                     *key = Some((value, at));
                 }
                 Some((member, at)) => {
-                    builder.check_pair(&self.node, &member, at, document)?;
+                    builder.check_set_member(open, &member, at, document)?;
                     members.push((member, at));
                 }
             },
@@ -257,18 +309,14 @@ impl<N> OpenNode<N> {
         Ok(())
     }
 
-    fn close<B: HostBuilder<Node = N>>(
-        self,
-        builder: &mut B,
-        document: DocumentIndex,
-    ) -> Result<N, B::Error> {
+    fn close(self, builder: &mut B, document: DocumentIndex) -> Result<B::Node, B::Error> {
         let Self { node, children } = self;
         match children {
-            Children::Sequence(items) => builder.close_sequence(&node, items)?,
-            Children::Mapping { merge, pairs, .. } => {
-                builder.close_mapping(&node, merge, pairs, document)?;
-            }
-            Children::Set { members, .. } => builder.close_set(&node, members, document)?,
+            Children::Sequence { open, items } => builder.close_sequence(open, items)?,
+            Children::Mapping {
+                open, merge, pairs, ..
+            } => builder.close_mapping(open, merge, pairs, document)?,
+            Children::Set { open, members, .. } => builder.close_set(open, members, document)?,
         }
         Ok(node)
     }
@@ -283,53 +331,69 @@ impl<N> OpenNode<N> {
 ///
 /// ```
 /// use fast_yaml_core::events::{EventStream, ScalarStyle, Tag};
-/// use fast_yaml_core::host_load::{ContainerKind, HostBuilder, Merge, Pair, load_documents};
+/// use fast_yaml_core::host_load::{HostBuilder, Merge, Pair, load_documents};
 /// use fast_yaml_core::{DocumentIndex, NormalizedInput, ParseError, ParseLimits, SourcePosition};
 ///
 /// #[derive(Default)]
 /// struct Counter(Vec<usize>);
 ///
+/// impl Counter {
+///     fn open(&mut self) -> usize {
+///         self.0.push(0);
+///         self.0.len() - 1
+///     }
+/// }
+///
 /// impl HostBuilder for Counter {
 ///     type Node = usize;
 ///     type Error = ParseError;
+///     type OpenSequence = usize;
+///     type OpenMapping = usize;
+///     type OpenSet = usize;
 ///
 ///     fn share(&mut self, node: &usize) -> usize {
 ///         *node
 ///     }
 ///     fn null(&mut self) -> Result<usize, ParseError> {
-///         self.open(ContainerKind::Sequence)
+///         Ok(self.open())
 ///     }
 ///     fn scalar(&mut self, _: &str, _: ScalarStyle, _: Option<&Tag<'_>>) -> Result<usize, ParseError> {
 ///         self.null()
 ///     }
-///     fn open(&mut self, _: ContainerKind) -> Result<usize, ParseError> {
-///         self.0.push(0);
-///         Ok(self.0.len() - 1)
+///     fn open_sequence(&mut self) -> Result<(usize, usize), ParseError> {
+///         let id = self.open();
+///         Ok((id, id))
+///     }
+///     fn open_mapping(&mut self) -> Result<(usize, usize), ParseError> {
+///         self.open_sequence()
+///     }
+///     fn open_set(&mut self) -> Result<(usize, usize), ParseError> {
+///         self.open_sequence()
 ///     }
 ///     fn check_key(&mut self, _: &usize) -> Result<(), ParseError> {
 ///         Ok(())
 ///     }
-///     fn close_sequence(&mut self, node: &usize, items: Vec<usize>) -> Result<(), ParseError> {
-///         self.0[*node] = items.len();
+///     fn close_sequence(&mut self, open: usize, items: Vec<usize>) -> Result<(), ParseError> {
+///         self.0[open] = items.len();
 ///         Ok(())
 ///     }
 ///     fn close_mapping(
 ///         &mut self,
-///         node: &usize,
+///         open: usize,
 ///         _: Option<Merge<usize>>,
 ///         pairs: Vec<Pair<usize>>,
 ///         _: DocumentIndex,
 ///     ) -> Result<(), ParseError> {
-///         self.0[*node] = pairs.len();
+///         self.0[open] = pairs.len();
 ///         Ok(())
 ///     }
 ///     fn close_set(
 ///         &mut self,
-///         node: &usize,
+///         open: usize,
 ///         members: Vec<(usize, SourcePosition)>,
 ///         _: DocumentIndex,
 ///     ) -> Result<(), ParseError> {
-///         self.0[*node] = members.len();
+///         self.0[open] = members.len();
 ///         Ok(())
 ///     }
 /// }
@@ -367,7 +431,7 @@ pub fn load_documents<'a, B: HostBuilder>(
 fn load_document<'a, B: HostBuilder>(
     builder: &mut B,
     source: &mut impl EventSource<'a>,
-    stack: &mut Vec<OpenNode<B::Node>>,
+    stack: &mut Vec<OpenNode<B>>,
 ) -> Result<B::Node, B::Error> {
     // Anchors never cross documents, and ids restart in every recorded chunk.
     let mut anchors: HashMap<AnchorId, B::Node> = HashMap::new();
@@ -397,22 +461,17 @@ fn load_document<'a, B: HostBuilder>(
                 builder.share(node)
             }
             Event::SequenceStart { anchor, .. } => {
-                open(
-                    builder,
-                    stack,
-                    &mut anchors,
-                    ContainerKind::Sequence,
-                    anchor,
-                )?;
+                let open = OpenNode::sequence(builder)?;
+                push(builder, stack, &mut anchors, open, anchor);
                 continue;
             }
             Event::MappingStart { anchor, tag } => {
-                let kind = if tag.as_ref().is_some_and(is_set_tag) {
-                    ContainerKind::Set
+                let open = if tag.as_ref().is_some_and(is_set_tag) {
+                    OpenNode::set(builder)?
                 } else {
-                    ContainerKind::Mapping
+                    OpenNode::mapping(builder)?
                 };
-                open(builder, stack, &mut anchors, kind, anchor)?;
+                push(builder, stack, &mut anchors, open, anchor);
                 continue;
             }
             Event::SequenceEnd | Event::MappingEnd => {
@@ -437,17 +496,15 @@ fn load_document<'a, B: HostBuilder>(
     builder.null()
 }
 
-fn open<B: HostBuilder>(
+fn push<B: HostBuilder>(
     builder: &mut B,
-    stack: &mut Vec<OpenNode<B::Node>>,
+    stack: &mut Vec<OpenNode<B>>,
     anchors: &mut HashMap<AnchorId, B::Node>,
-    kind: ContainerKind,
+    open: OpenNode<B>,
     anchor: Option<AnchorId>,
-) -> Result<(), B::Error> {
-    let node = builder.open(kind)?;
+) {
     if let Some(id) = anchor {
-        anchors.insert(id, builder.share(&node));
+        anchors.insert(id, builder.share(&open.node));
     }
-    stack.push(OpenNode::new(node, kind));
-    Ok(())
+    stack.push(open);
 }

@@ -85,16 +85,13 @@ pub fn read_file_identified(path: &Path, max: MaxInputBytes) -> Result<(String, 
     Ok((content, id))
 }
 
-/// [`read_file_identified`] that refuses a `path` which is itself a symlink, with
-/// [`SymlinkRefused`] as the payload of [`Error::Io`].
+/// [`read_file_identified`] that fails with [`Error::ReadSymlinkRefused`] for a `path` which is
+/// itself a symlink.
 ///
 /// On Unix the file is opened with `O_NOFOLLOW`, so a link swapped in after the check is not
 /// followed either; elsewhere the check before and after the read is best effort.
 pub fn read_file_no_follow(path: &Path, max: MaxInputBytes) -> Result<(String, Option<FileId>)> {
-    let io_error = |source| Error::Io {
-        path: path.to_path_buf(),
-        source,
-    };
+    let io_error = |source| Error::read_failed(path, source);
     SymlinkRefused::check(path).map_err(io_error)?;
     #[cfg(unix)]
     {

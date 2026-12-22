@@ -1,6 +1,7 @@
 //! Error types for parallel processing operations.
 
-use std::path::PathBuf;
+use std::io;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use fast_yaml_core::DecodeError;
@@ -9,9 +10,13 @@ use fast_yaml_core::fs::DisplayPath;
 use fast_yaml_core::limits::InputTooLarge;
 use thiserror::Error;
 
+use crate::atomic::{AtomicWriteError, HardLinkRefused, SymlinkRefused};
+
 /// Unified error type for all parallel operations.
+///
+/// The `Markdown` variant exists only with the `markdown` feature. Cargo unifies features, so
+/// enable it yourself to `match` exhaustively in every build.
 #[derive(Error, Debug)]
-#[non_exhaustive]
 pub enum Error {
     /// Failed to parse a document; the source error names the document when it is not the first.
     #[error("failed to parse YAML: {source}")]
@@ -89,6 +94,31 @@ pub enum Error {
         source: std::io::Error,
     },
 
+    /// The file to read is a symbolic link and links are refused.
+    #[error("failed to read '{}': {SymlinkRefused}", DisplayPath::new(.path))]
+    ReadSymlinkRefused {
+        /// Path to the refused link.
+        path: PathBuf,
+    },
+
+    /// The file to write is a symbolic link and links are refused.
+    #[error("failed to write '{}': {SymlinkRefused}", DisplayPath::new(.path))]
+    WriteSymlinkRefused {
+        /// Path to the refused link.
+        path: PathBuf,
+    },
+
+    /// The file to write has other hard links and writing through them is refused.
+    #[error("failed to write '{}': {source}", DisplayPath::new(.path))]
+    HardLinkRefused {
+        /// Path to the refused file.
+        path: PathBuf,
+
+        /// How many links the file has.
+        #[source]
+        source: HardLinkRefused,
+    },
+
     /// Input larger than the configured maximum (`DoS` protection).
     #[error(transparent)]
     InputTooLarge(#[from] InputTooLarge),
@@ -127,7 +157,44 @@ pub enum ErrorKind {
     ThreadPool,
 }
 
+/// A policy refusal carried as the payload of an [`io::Error`].
+enum Refusal {
+    Symlink,
+    HardLinks(HardLinkRefused),
+}
+
+/// The one place that inspects the payload of an I/O error for a refusal.
+fn refusal(error: &io::Error) -> Option<Refusal> {
+    let payload = error.get_ref()?;
+    if payload.is::<SymlinkRefused>() {
+        return Some(Refusal::Symlink);
+    }
+    match payload.downcast_ref::<AtomicWriteError>() {
+        Some(AtomicWriteError::HardLinkRefused(refused)) => Some(Refusal::HardLinks(*refused)),
+        _ => None,
+    }
+}
+
 impl Error {
+    /// The error of a failed read of `path`; a refused symlink gets its own variant.
+    pub(crate) fn read_failed(path: &Path, source: io::Error) -> Self {
+        let path = path.to_path_buf();
+        match refusal(&source) {
+            Some(Refusal::Symlink) => Self::ReadSymlinkRefused { path },
+            Some(Refusal::HardLinks(_)) | None => Self::Io { path, source },
+        }
+    }
+
+    /// The error of a failed write of `path`; each refusal gets its own variant.
+    pub(crate) fn write_failed(path: &Path, source: io::Error) -> Self {
+        let path = path.to_path_buf();
+        match refusal(&source) {
+            Some(Refusal::Symlink) => Self::WriteSymlinkRefused { path },
+            Some(Refusal::HardLinks(source)) => Self::HardLinkRefused { path, source },
+            None => Self::Write { path, source },
+        }
+    }
+
     /// Returns the coarse class of this error.
     ///
     /// # Examples
@@ -142,13 +209,15 @@ impl Error {
     pub const fn kind(&self) -> ErrorKind {
         match self {
             Self::Parse { source, .. } => parse_kind(source),
-            Self::Io { .. } => ErrorKind::Io,
+            Self::Io { .. } | Self::ReadSymlinkRefused { .. } => ErrorKind::Io,
             Self::Decode { .. } => ErrorKind::Decode,
             Self::Format { source, .. } => emit_kind(source),
             #[cfg(feature = "markdown")]
             Self::Markdown { source, .. } => markdown_kind(source),
             Self::EmptyDocument { .. } => ErrorKind::EmptyDocument,
-            Self::Write { .. } => ErrorKind::Write,
+            Self::Write { .. }
+            | Self::WriteSymlinkRefused { .. }
+            | Self::HardLinkRefused { .. } => ErrorKind::Write,
             Self::InputTooLarge(_) => ErrorKind::Limit,
             Self::ThreadPool(_) => ErrorKind::ThreadPool,
         }
@@ -193,6 +262,7 @@ mod tests {
     use super::*;
     use fast_yaml_core::LimitKind;
     use fast_yaml_core::limits::MaxDepth;
+    use std::assert_matches;
 
     #[test]
     fn kind_follows_the_underlying_cause() {
@@ -233,6 +303,32 @@ mod tests {
             }
             .kind(),
             ErrorKind::Parse
+        );
+    }
+
+    #[test]
+    fn test_refusal_payloads_get_their_own_variants() {
+        let path = Path::new("a.yaml");
+        let symlink = || io::Error::new(io::ErrorKind::InvalidInput, SymlinkRefused);
+        assert_matches!(
+            Error::read_failed(path, symlink()),
+            Error::ReadSymlinkRefused { .. }
+        );
+        assert_matches!(
+            Error::write_failed(path, symlink()),
+            Error::WriteSymlinkRefused { .. }
+        );
+
+        let plain = || io::Error::from(io::ErrorKind::PermissionDenied);
+        assert_matches!(Error::read_failed(path, plain()), Error::Io { .. });
+        assert_matches!(Error::write_failed(path, plain()), Error::Write { .. });
+        let other_payload: io::Error = AtomicWriteError::ReadOnly {
+            path: path.to_path_buf(),
+        }
+        .into();
+        assert_matches!(
+            Error::write_failed(path, other_payload),
+            Error::Write { .. }
         );
     }
 

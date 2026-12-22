@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseParallel, parseParallelAsync } from '../index.js';
+import { parseParallel, parseParallelAsync, safeLoadAll } from '../index.js';
 
 describe('parseParallel', () => {
   it('parses single document', () => {
@@ -108,5 +108,34 @@ describe('parseParallelAsync', () => {
   it('returns error on invalid YAML in async mode', async () => {
     const yaml = '---\nfoo: bar\n---\n{ invalid: yaml: structure ]';
     await expect(parseParallelAsync(yaml)).rejects.toThrow(/parse|invalid|error/i);
+  });
+});
+
+describe('parseParallel over many batches of documents', { timeout: 30_000 }, () => {
+  // Long enough that recording runs ahead of the replay by more than one window.
+  const stream = Array.from(
+    { length: 20_000 },
+    (_, i) => `---\nbase: &b {i: ${i}}\nm: {<<: *b, s: !!set {x}}\nl: [*b]\n`
+  ).join('');
+
+  it('loads like safeLoadAll', () => {
+    for (const threadCount of [0, 1, 4]) {
+      expect(parseParallel(stream, { threadCount })).toEqual(safeLoadAll(stream));
+    }
+  });
+
+  it('raises the error of a late document', () => {
+    expect(() => parseParallel(`${stream}---\n{unclosed\n`, { threadCount: 4 })).toThrow(
+      /document 20000|line/
+    );
+  });
+
+  it('raises the complex key of an early document only when the whole stream parses', () => {
+    expect(() => parseParallel(`---\n{[1]: 2}\n${stream}`, { threadCount: 4 })).toThrow(
+      /complex keys|collection/i
+    );
+    expect(() => parseParallel(`---\n{[1]: 2}\n${stream}---\n[\n`, { threadCount: 4 })).toThrow(
+      /YAML parse error/
+    );
   });
 });

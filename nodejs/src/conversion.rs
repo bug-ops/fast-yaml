@@ -19,7 +19,7 @@ use napi::{Result as NapiResult, bindgen_prelude::*};
 /// - `number` (float) → `Value::Float`
 /// - `string` → `Value::String`
 /// - `Array` → `Value::Sequence`
-/// - `Object` → `Value::Mapping`
+/// - `Object` → `Value::Mapping` of its own enumerable string keys, in `Object.keys` order
 /// - `Set` → `Value::Set` (a `!!set`)
 /// - `Map` → `Value::Mapping`
 /// - `Date` → `Value::String` holding its ISO 8601 form
@@ -30,13 +30,17 @@ use napi::{Result as NapiResult, bindgen_prelude::*};
 /// too. An object that claims the tag without being one is an error. A cycle through a value
 /// becomes an anchor and an alias.
 ///
+/// An object is plain when its prototype is `null` or the `Object.prototype` of any realm. An
+/// object that is not plain and has no own enumerable string key is an error, because an empty
+/// mapping would silently drop its state.
+///
 /// # Errors
 ///
 /// Returns an error if the JavaScript value contains non-serializable types (including binary
 /// data, `RegExp`, `Error`, `WeakMap`, `WeakSet`, `WeakRef`, `Promise`, boxed `Symbol`, async
-/// iterables and invalid `Date`s, which would otherwise be emitted lossily), two `Set` members
-/// or `Map` keys are the same YAML value, a cycle runs through one, or converting it would
-/// exceed `budget`.
+/// iterables and invalid `Date`s, which would otherwise be emitted lossily), an instance without
+/// own enumerable properties, two `Set` members or `Map` keys are the same YAML value, a cycle
+/// runs through one, or converting it would exceed `budget`.
 pub fn js_to_yaml(
     env: Env,
     js_value: Unknown,
@@ -140,6 +144,35 @@ impl<'a> HostTracker<Object<'a>> for JsTracker<'a> {
     }
 }
 
+impl<'a> JsHost<'a> {
+    /// The own enumerable string properties of an object as `[k, v, k, v, ...]`, in
+    /// `Object.keys` order.
+    fn object_members(
+        &mut self,
+        object: Object<'a>,
+        budget: &mut DumpBudget,
+    ) -> Walk<Vec<JsItem<'a>>> {
+        let names = self.keyed.own_keys(object).map_err(Failure::Host)?;
+        let len = names.get_array_length().map_err(Failure::Host)?;
+        // Asked for every empty object: Node-API reports a `Proxy`'s prototype as `null`.
+        if len == 0 {
+            self.keyed.require_plain(object).map_err(Failure::Host)?;
+        }
+        // Each member costs a key node and a value node.
+        budget.charge_nodes((len as usize).saturating_mul(2))?;
+        let mut children = Vec::with_capacity(len as usize * 2);
+        for i in 0..len {
+            let name: Unknown = names.get_element(i).map_err(Failure::Host)?;
+            let name: String = FromNapiValue::from_unknown(name).map_err(Failure::Host)?;
+            budget.charge(name.len())?;
+            let value: Unknown = object.get_named_property(&name).map_err(Failure::Host)?;
+            children.push(JsItem::Key(name));
+            children.push(JsItem::Value(value));
+        }
+        Ok(children)
+    }
+}
+
 impl<'a> HostWalker for JsHost<'a> {
     type Item = JsItem<'a>;
     type Container = JsContainer<'a>;
@@ -214,7 +247,7 @@ impl<'a> HostWalker for JsHost<'a> {
                 .into_iter()
                 .map(JsItem::Value)
                 .collect()),
-            Source::Object => object_members(object, budget),
+            Source::Object => self.object_members(object, budget),
         }
     }
 
@@ -233,24 +266,6 @@ impl<'a> HostWalker for JsHost<'a> {
     fn dump_error(error: DumpError) -> napi::Error {
         napi::Error::from_reason(error.to_string())
     }
-}
-
-/// The enumerable properties of a plain object as `[k, v, k, v, ...]`.
-fn object_members<'a>(object: Object<'a>, budget: &mut DumpBudget) -> Walk<Vec<JsItem<'a>>> {
-    let names = object.get_property_names().map_err(Failure::Host)?;
-    let len = names.get_array_length().map_err(Failure::Host)?;
-    // Each member costs a key node and a value node.
-    budget.charge_nodes((len as usize).saturating_mul(2))?;
-    let mut children = Vec::with_capacity(len as usize * 2);
-    for i in 0..len {
-        let name: Unknown = names.get_element(i).map_err(Failure::Host)?;
-        let name: String = FromNapiValue::from_unknown(name).map_err(Failure::Host)?;
-        budget.charge(name.len())?;
-        let value: Unknown = object.get_named_property(&name).map_err(Failure::Host)?;
-        children.push(JsItem::Key(name));
-        children.push(JsItem::Value(value));
-    }
-    Ok(children)
 }
 
 /// Converts anything but an object, charging its text.
@@ -411,9 +426,10 @@ impl KeyedKind {
 /// built-in, or `'None'`), whatever its `Symbol.toStringTag` says. `isoString` returns the ISO
 /// 8601 form of a `Date` through the built-ins, never its own methods, and `null` for an invalid
 /// one. `unbox` returns the primitive
-/// of a boxed object. `drain` takes at most `max` items of an iterator, fewer once their strings are large, and `close` calls its `return`. Without `node:util` (Node 22.0-22.2), only same-realm objects are recognised.
+/// of a boxed object. `drain` takes at most `max` items of an iterator, fewer once their strings are large, and `close` calls its `return`. `keys` is `Object.keys`. `instanceName` returns `null` for a plain object (a `null` prototype, or the `Object.prototype` of any realm), else the name of the prototype's own `constructor`, falling back to `object`; it asks `Object.getPrototypeOf`, so a `Proxy` answers for its target, and reads through property descriptors, so no user getter runs. Without `node:util` (Node 22.0-22.2), only same-realm objects are recognised.
 const KEYED_INTRINSICS: &str = r"(() => {
   const apply = Reflect.apply;
+  const keys = Object.keys;
   const sizeOf = (proto) => Object.getOwnPropertyDescriptor(proto, 'size').get;
   const sizes = [sizeOf(Set.prototype), sizeOf(Map.prototype)];
   const openers = [Set.prototype.values, Map.prototype.entries];
@@ -431,7 +447,22 @@ const KEYED_INTRINSICS: &str = r"(() => {
   const types = process.getBuiltinModule?.('node:util').types;
   const predicates = types && [types.isAnyArrayBuffer, types.isRegExp, types.isSet, types.isMap];
   const protoOf = Object.getPrototypeOf;
+  const localPrototype = Object.prototype;
   const inherits = (proto, object) => apply(Object.prototype.isPrototypeOf, proto, [object]);
+  const { getOwnPropertyDescriptor, hasOwn } = Object;
+  const dataOf = (object, key) => {
+    const descriptor = getOwnPropertyDescriptor(object, key);
+    if (descriptor && hasOwn(descriptor, 'value')) return descriptor.value;
+  };
+  const instanceName = (object) => {
+    const proto = protoOf(object);
+    if (proto === null || proto === localPrototype) return null;
+    const constructor = dataOf(proto, 'constructor');
+    const name = typeof constructor === 'function' ? dataOf(constructor, 'name') : undefined;
+    if (name === 'Object' && protoOf(proto) === null
+      && dataOf(constructor, 'prototype') === proto) return null;
+    return typeof name === 'string' && name !== '' ? name : 'object';
+  };
   const asyncIteratorPrototype = protoOf(protoOf((async function* () {}).prototype));
   const boxes = [String, Number, Boolean, BigInt, Symbol].map((box) => box.prototype);
   const valueOfs = boxes.map((proto) => proto.valueOf);
@@ -503,6 +534,8 @@ const KEYED_INTRINSICS: &str = r"(() => {
       return true;
     },
     objectPrototype: Object.prototype,
+    keys,
+    instanceName,
     brand: brandOf,
     isoString: (object) => {
       const time = apply(getTime, object, []);
@@ -555,6 +588,8 @@ struct KeyedHandles<'a> {
     iterator_symbol: Unknown<'a>,
     async_iterator_symbol: Unknown<'a>,
     object_prototype: Unknown<'a>,
+    keys: Function<'a, FnArgs<(Object<'a>,)>, Object<'a>>,
+    instance_name: Function<'a, FnArgs<(Object<'a>,)>, Option<String>>,
     brand: Function<'a, FnArgs<(Object<'a>,)>, String>,
     unbox: Function<'a, FnArgs<(Object<'a>,)>, Unknown<'a>>,
     iso_string: Function<'a, FnArgs<(Object<'a>,)>, Option<String>>,
@@ -594,6 +629,8 @@ impl<'a> KeyedCollections<'a> {
                 iterator_symbol: symbol.get_named_property("iterator")?,
                 async_iterator_symbol: symbol.get_named_property("asyncIterator")?,
                 object_prototype: intrinsics.get_named_property("objectPrototype")?,
+                keys: intrinsics.get_named_property("keys")?,
+                instance_name: intrinsics.get_named_property("instanceName")?,
                 brand: intrinsics.get_named_property("brand")?,
                 unbox: intrinsics.get_named_property("unbox")?,
                 iso_string: intrinsics.get_named_property("isoString")?,
@@ -611,6 +648,26 @@ impl<'a> KeyedCollections<'a> {
 
     fn unbox(&mut self, object: Object<'a>) -> NapiResult<Unknown<'a>> {
         self.handles()?.unbox.call(FnArgs::from((object,)))
+    }
+
+    fn own_keys(&mut self, object: Object<'a>) -> NapiResult<Object<'a>> {
+        // `apply`, not `call`: an exception of a proxy trap reaches the caller unchanged.
+        self.handles()?.keys.apply(object, FnArgs::from((object,)))
+    }
+
+    /// Refuses an object that is not plain, naming its type.
+    fn require_plain(&mut self, object: Object<'a>) -> NapiResult<()> {
+        let name = self
+            .handles()?
+            .instance_name
+            .apply(object, FnArgs::from((object,)))?;
+        let Some(name) = name else {
+            return Ok(());
+        };
+        Err(napi::Error::from_reason(format!(
+            "cannot serialize to YAML: a JavaScript {name} instance has no own enumerable \
+             properties"
+        )))
     }
 
     fn iso_string(&mut self, object: Object<'a>) -> NapiResult<String> {

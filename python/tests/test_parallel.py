@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 from _fy_support import core_parse_parallel
 
+import fast_yaml
 from fast_yaml._core import parallel
 
 
@@ -610,3 +611,23 @@ class TestThreadCountBounds:
 
     def test_thread_count_cap_is_accepted(self):
         assert parallel.ParallelConfig(thread_count=128) is not None
+
+
+class TestManyBatches:
+    """Streams long enough that recording runs ahead of the replay by more than one window."""
+
+    STREAM = "".join(
+        f"---\nbase: &b {{i: {i}}}\nm: {{<<: *b, s: !!set {{x}}}}\nl: [*b]\n" for i in range(20_000)
+    )
+
+    @pytest.mark.parametrize("threads", [0, 1, 4])
+    def test_loads_like_safe_load_all(self, threads: int) -> None:
+        config = parallel.ParallelConfig(thread_count=threads)
+        assert parallel.parse_parallel(self.STREAM, config) == list(
+            fast_yaml.safe_load_all(self.STREAM)
+        )
+
+    def test_late_error_wins_over_an_earlier_complete_load(self) -> None:
+        config = parallel.ParallelConfig(thread_count=4)
+        with pytest.raises(ValueError, match="YAML parse error"):
+            parallel.parse_parallel(self.STREAM + "---\n{unclosed\n", config)

@@ -5,14 +5,13 @@ use std::convert::Infallible;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
 use fast_yaml_core::fs::DisplayPath;
 use fast_yaml_core::limits::MaxInputBytes;
 use fast_yaml_linter::config::CanonicalPath;
 use fast_yaml_linter::{DiagnosticCode, FixOutcome, Linter, fix_source};
 use fast_yaml_parallel::{
-    AtomicWriteError, Error as ParallelError, FileId, InPlaceTarget, RewriteError, SymlinkPolicy,
-    SymlinkRefused, read_file, shared_pool,
+    Error as ParallelError, FileId, InPlaceTarget, RewriteError, SymlinkPolicy, SymlinkRefused,
+    read_file, shared_pool,
 };
 use rayon::ThreadPool;
 use rayon::prelude::*;
@@ -21,10 +20,10 @@ use crate::commands::diff::write_unified;
 use crate::commands::lint::LintCommand;
 use crate::commands::ordered::{NodeShare, run_ordered};
 use crate::discovery::{BatchSource, DiscoveryOrigin, FileDiscovery, InputPath};
-use crate::error::{self, ExitCode};
+use crate::error::{self, CliError, Doing, ExitCode, Result, WhileDoing as _};
 use crate::invocation::{BatchTarget, Target};
 use crate::io::InputSource;
-use crate::io::in_place::{HARD_LINK_HINT, hard_link_policy};
+use crate::io::in_place::{HARD_LINK_HINT, WriteAdvice, hard_link_policy, write_advice};
 
 /// A file to fix, and how it was named.
 struct FixFile {
@@ -34,11 +33,10 @@ struct FixFile {
 
 /// The files a batch lints.
 fn batch_files(target: &BatchTarget, source: &BatchSource) -> Result<Vec<FixFile>> {
-    let discovery = FileDiscovery::new(target.discovery.clone())
-        .context("Failed to initialize file discovery")?;
+    let discovery = FileDiscovery::new(target.discovery.clone()).doing(|| Doing::InitDiscovery)?;
     let files = discovery
         .discover_source(source)
-        .context("Failed to discover files")?;
+        .doing(|| Doing::DiscoverFiles)?;
     let mut files: Vec<FixFile> = files
         .into_iter()
         .map(|file| FixFile {
@@ -203,7 +201,7 @@ fn in_file_order<T: Send>(
     mut consume: impl FnMut(&FixFile, T) -> Result<()>,
 ) -> Result<()> {
     let workers = batch.workers.threads();
-    let pool = shared_pool(workers).context("Failed to build thread pool")?;
+    let pool = shared_pool(workers).doing(|| Doing::BuildThreadPool)?;
     let share = NodeShare::of(cmd.lint_config.max_nodes, workers);
     let routes = route_all(&pool, files, share);
     let job = |index: usize| match routes[index] {
@@ -303,28 +301,20 @@ fn report_fix(file: &FixFile, outcome: FileFix) -> bool {
     }
 }
 
-/// The message of a failed file: `Io` and `Write` name the path themselves, the rest do not.
+/// The message of a failed file: `Io`, `Write` and refusals name the path themselves, the rest do
+/// not.
 fn failure_message(path: &Path, error: &ParallelError) -> String {
-    let source = match error {
-        ParallelError::Write { source, .. } | ParallelError::Io { source, .. } => source.get_ref(),
-        _ => None,
-    };
-    let hint = if source.is_some_and(|e| {
-        matches!(
-            e.downcast_ref::<AtomicWriteError>(),
-            Some(AtomicWriteError::HardLinkRefused(_))
-        )
-    }) {
-        format!("; {HARD_LINK_HINT}")
-    } else {
-        String::new()
-    };
-    if source.is_some_and(<dyn std::error::Error + Send + Sync>::is::<SymlinkRefused>) {
-        return format!("'{}': {SymlinkRefused}", DisplayPath::new(path));
-    }
-    match error {
-        ParallelError::Io { .. } | ParallelError::Write { .. } => format!("{error}{hint}"),
-        _ => format!("'{}': {error}{hint}", DisplayPath::new(path)),
+    match write_advice(error) {
+        Some(WriteAdvice::Symlink) => format!("'{}': {SymlinkRefused}", DisplayPath::new(path)),
+        Some(WriteAdvice::HardLink) => format!("{error}; {HARD_LINK_HINT}"),
+        None if matches!(
+            error,
+            ParallelError::Io { .. } | ParallelError::Write { .. }
+        ) =>
+        {
+            error.to_string()
+        }
+        None => format!("'{}': {error}", DisplayPath::new(path)),
     }
 }
 
@@ -393,8 +383,8 @@ fn preview_text(
     text: &str,
     canonical: Option<&CanonicalPath>,
 ) -> Result<Preview> {
-    let outcome = fix_source(linter, text, canonical)
-        .with_context(|| format!("failed to lint '{}'", DisplayPath::new(label)))?;
+    let outcome =
+        fix_source(linter, text, canonical).doing(|| Doing::LintFile(label.to_path_buf()))?;
     Ok(match outcome {
         FixOutcome::Fixed(fixed) => {
             let mut diff = Vec::new();
@@ -405,7 +395,7 @@ fn preview_text(
                 &fixed.text,
                 &fixed.changes,
             )
-            .context("Failed to write the diff")?;
+            .doing(|| Doing::WriteDiff)?;
             Preview::Fixed {
                 refused: fixed.rejected_rules,
                 incomplete: fixed.incomplete,
@@ -420,7 +410,7 @@ fn preview_text(
 /// Why a file of a batch could not be previewed.
 enum PreviewError {
     Read(ParallelError),
-    Lint(anyhow::Error),
+    Lint(CliError),
 }
 
 /// Previews one file of a batch, unless `admit` refuses its size.
@@ -458,7 +448,7 @@ fn emit_preview(label: &Path, preview: Preview, out: &mut impl Write) -> Result<
             if incomplete {
                 warn_incomplete(label);
             }
-            out.write_all(&diff).context("Failed to write the diff")?;
+            out.write_all(&diff).doing(|| Doing::WriteDiff)?;
             Ok(true)
         }
     }
@@ -507,7 +497,7 @@ pub fn preview(cmd: &LintCommand, target: &Target) -> Result<ExitCode> {
     let max = cmd.lint_config.max_input_bytes;
     let mut print_one = |label: &Path, preview: Preview| {
         changed |= emit_preview(label, preview, &mut out)?;
-        anyhow::Ok(())
+        Ok::<_, CliError>(())
     };
     match target {
         Target::Stdin => {
@@ -540,7 +530,7 @@ pub fn preview(cmd: &LintCommand, target: &Target) -> Result<ExitCode> {
                         failed = true;
                     }
                     Err(PreviewError::Lint(err)) => {
-                        error::stderr_line(format_args!("error: {err:#}"));
+                        error::stderr_line(format_args!("error: {}", err.one_line()));
                         failed = true;
                     }
                 }
@@ -549,7 +539,7 @@ pub fn preview(cmd: &LintCommand, target: &Target) -> Result<ExitCode> {
             in_file_order(cmd, batch, &files, bounded, alone, consume)?;
         }
     }
-    out.flush().context("Failed to write the diff")?;
+    out.flush().doing(|| Doing::WriteDiff)?;
     drop(out);
     sink.finish()?;
     Ok(if changed || failed {

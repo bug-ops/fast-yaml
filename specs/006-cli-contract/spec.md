@@ -176,7 +176,7 @@ The former top-level `-f/--format` is removed (usage error, exit 2). `-o` and `-
 |----|-------------|----------|
 | FR-020 | THE SYSTEM SHALL use exit codes exactly as the table above states. | must |
 | FR-021 | WHEN a batch contains failures and would-change files, THE SYSTEM SHALL prefer 1 over 5. | must |
-| FR-022 | THE SYSTEM SHALL emit errors as `error: <message>` followed by `  caused by[i] <cause>` lines and, when the failing limit can be raised, `  hint: raise with <flag>`. Hints exist for `--max-depth`, `--max-alias-bytes`, `--max-documents`, `--max-input-bytes` (or config key) and `--max-scan-ahead` (or config key). | must |
+| FR-022 | THE SYSTEM SHALL emit errors as `error: <message>` followed by `  caused by[i] <cause>` lines and, when the failing limit can be raised, `  hint: raise with <flag>`. Hints exist for `--max-depth`, `--max-alias-bytes`, `--max-documents`, `--max-input-bytes` (or config key) and `--max-scan-ahead` (or config key). A cause whose text is already contained in an earlier message SHALL be left out, in this format, in report diagnostics and in one-line stderr errors (#880). Errors are the exhaustive `fast_yaml_cli::error::CliError` (no `anyhow`); library functions return it and `format_error` and `RaiseHint::of` take `&CliError` (#868). | must |
 | FR-023 | WHEN stdout or stderr is closed by the reader THE SYSTEM SHALL NOT panic: `fy lint` stops writing silently and keeps the exit code of its diagnostics, and the final error printer ignores a closed stderr (exit 1 stays). | must |
 
 ### 3.5 Limit flags
@@ -218,6 +218,7 @@ The former top-level `-f/--format` is removed (usage error, exit 2). `-o` and `-
 | `OutputTarget`, `WriteTarget`, `EditIntent`, `WriteMode` | Encode the `-o`/`-i` destination and the `-n` precedence for format as types, not booleans; `-n` wins over `-i` in `EditIntent::resolve`. |
 | `InputSource`, `OutputWriter` | File or stdin input; stdout/stderr/atomic-file output. |
 | `MaxInputBytes`, `MaxScanAhead`, `MaxDepth`, `MaxAliasBytes`, `Indent` | Range-checked newtypes from `fast-yaml-core::limits`. |
+| `CliError`, `Doing`, `UsageError` | The one error type of the CLI, the step that failed and the unrunnable-command errors; some variants exist only with the `linter` feature. |
 | `PathError`, `RaiseHint` | Discovery errors and limit hints rendered by `format_error`. |
 
 ## 5. Edge cases
@@ -284,7 +285,8 @@ The former top-level `-f/--format` is removed (usage error, exit 2). `-o` and `-
 | 8 | Single-file text lint labels location `input:L:C` (P3, GAP-CLI-015) | Batch prints `<path>:` header; single file does not show the path. | Show the file name in single mode? **Proposed:** paths as given on the command line; file name in every format. |
 | 9 | `-v` has no effect on `format`, README says it lists files (P3, GAP-CLI-004) | Verified: only the standard summary. | Implement per-file lines or fix docs. |
 | 10 | Broken pipe (GAP-CLI-013, resolved by #591) | `fy lint`, `format`, `convert` and `parse` are quiet on a closed stdout or stderr (piped to `head -1`, or `>&-`) and keep the exit code the result implies (lint 2, `format --dry-run` 5); a real write error such as `-o /nonexistent/x` still exits 1. | closed |
-| 11 | Cause chain repeats text (P4, GAP-CLI-014) | `caused by[0]` and `[1]` are identical for I/O errors. | Dedupe in `format_error`. |
+| 11 | Cause chain repeats text (P4, GAP-CLI-014) | Resolved by #880 (FR-022): a single-file error names each cause once. Batch `format -i` write refusals and single-file read failures can still name the path twice (#887). | closed; #887 open |
+| 20 | Missing raise hints (P4) | Batch `format` and limit errors inside a Markdown block print no `hint: raise with`. | open, #886 |
 | 12 | Doc drift (P3, GAP-CLI-002/003/006/021) | Crate README synopsis, `skills/fast-yaml-cli/SKILL.md` (key sorting, `--indent` range, `convert -i` renaming, lint formats) disagree with behaviour. | Refresh docs from this spec. |
 | 13 | Single explicit non-YAML file accepted (P4, GAP-CLI-026) | `fy format -n a.txt` works; in a batch it errors on include patterns. | Make consistent? |
 | 15 | `.yamllint` target (P4) | `.yamllint` is a default target of `fy lint` only (also for hidden-file skipping); `fy format` skips it. It is linted as YAML, never read as configuration. | accept |

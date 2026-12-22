@@ -257,7 +257,13 @@ Every document of a stream is validated. A `$ref` may only name files in the dir
 - it must be inside the directory of that config file, after symlinks are followed;
 - `pattern`s run on a linear-time engine, so look-around and backreferences are refused;
 - `$dynamicRef`, `$recursiveRef` and schemas that can apply too many subschemas to one value are refused;
-- a file gets one `schema` error instead of being validated when it needs more than 50,000,000 schema applications (each value counted with the cost of the subschemas that can apply at its path), or does not match the schema and either needs more than 2,000,000 applications across its documents or has a document whose errors could retain more than 1 GiB, counting about 512 bytes per error plus what it copies (the violations are not listed); the same applies when matching `pattern`s would scan more than 512 MiB of bytes in one file (an invalid file counts twice), or when the patterns together compile to more than an estimated 512 MiB. These budgets do not bound the time to compile the schema, and patterns with a Unicode word boundary `\b` whose automaton exceeds 64 states, such as `^[\p{L}]+\b`, are refused. `--schema` or `--config` removes these budgets. See [SECURITY.md](../../SECURITY.md).
+- a schema whose patterns together compile to more than an estimated 512 MiB is refused when it is loaded;
+- a file gets one `schema` error instead of being validated when it is over a budget:
+  - more than 50,000,000 schema applications. Each value is counted with the cost of the subschemas that can apply at its path, and again when `unevaluatedProperties` or `unevaluatedItems` rescans it. Very long property names and numbers written in the schema count as further applications;
+  - it does not match the schema and either needs more than 2,000,000 applications across its documents, or has a document whose errors are estimated to retain more than 1 GiB (about 512 bytes per error plus what it copies). The violations are not listed. The 1 GiB is an estimate, not a cap on resident memory;
+  - `pattern`, `format`, content, length, `const`, `enum` and `uniqueItems` checks, and the numeric keywords on integers past 64 bits (`type: integer`, `multipleOf`, `minimum`, `maximum` and their exclusive forms), would read more than 512 MiB in one file. Reads are weighted by their cost, `format: regex` is also charged by pairs of group names and groups, and an invalid file counts twice.
+
+  These budgets do not bound the time to compile the schema. `--schema` or `--config` removes them. See [SECURITY.md](../../SECURITY.md).
 
 To use a schema without these restrictions, pass `--schema` or `--config`.
 

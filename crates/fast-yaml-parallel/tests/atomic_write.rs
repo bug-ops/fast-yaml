@@ -186,7 +186,6 @@ mod unix {
 
     #[test]
     fn format_in_place_applies_the_policy_of_each_target() {
-        use fast_yaml_parallel::AtomicWriteError;
         use std::os::unix::fs::MetadataExt;
 
         let dir = TempDir::new().unwrap();
@@ -218,16 +217,7 @@ mod unix {
         );
         let (path, error) = &result.errors()[0];
         assert_eq!(path, &refused);
-        let io_error = match error {
-            fast_yaml_parallel::Error::Write { source, .. } => source,
-            other => panic!("unexpected error: {other}"),
-        };
-        assert_matches!(
-            io_error
-                .get_ref()
-                .and_then(|e| e.downcast_ref::<AtomicWriteError>()),
-            Some(AtomicWriteError::HardLinkRefused(_))
-        );
+        assert_matches!(error, fast_yaml_parallel::Error::HardLinkRefused { .. });
         for untouched in [&refused, &refused_alias] {
             assert_eq!(fs::read_to_string(untouched).unwrap(), "key:   value\n");
         }

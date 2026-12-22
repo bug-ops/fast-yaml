@@ -1,8 +1,17 @@
-use crate::color::ColorMode;
+use std::fmt;
 use std::path::PathBuf;
 
 use fast_yaml_core::fs::{DisplayPath, EscapedText};
+use fast_yaml_core::limits::{
+    InputTooLarge, MaxAliasBytes, MaxDepth, MaxDocuments, MaxInputBytes, MaxScanAhead,
+};
+use fast_yaml_core::{EmitError, LimitKind, ParseError};
+use fast_yaml_parallel::Error as ParallelError;
+use fast_yaml_parallel::markdown::MarkdownError;
 use thiserror::Error;
+
+use crate::color::ColorMode;
+use crate::convert::JsonToYamlError;
 
 /// Writes one line to stderr and ignores a failure such as a closed pipe.
 ///
@@ -211,6 +220,261 @@ impl ExitCode {
     }
 }
 
+/// What the CLI was doing when a failure happened; its text heads the error chain.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Doing {
+    /// Reading a named input file.
+    ReadFile(PathBuf),
+    /// Reading stdin.
+    ReadStdin,
+    /// Writing a result to stdout or stderr.
+    WriteOutput,
+    /// Writing a result to a file.
+    WriteFile(PathBuf),
+    /// Moving a finished output file into place.
+    WriteOutputFile,
+    /// Writing a lint report.
+    WriteLintOutput,
+    /// Writing a per-file failure to stderr.
+    WriteStderr,
+    /// Writing the diff of `lint --diff`.
+    WriteDiff,
+    /// Formatting an input that has no path to name.
+    FormatYaml,
+    /// Formatting a Markdown file.
+    FormatFile(PathBuf),
+    /// Parsing the input.
+    ParseYaml,
+    /// Serializing the JSON result.
+    SerializeJson,
+    /// Linting the input.
+    LintYaml,
+    /// Linting one file for `lint --diff`.
+    LintFile(PathBuf),
+    /// Compiling the include and exclude patterns.
+    InitDiscovery,
+    /// Listing the files of a batch.
+    DiscoverFiles,
+    /// Building the worker pool.
+    BuildThreadPool,
+    /// Loading a config file.
+    LoadConfig(PathBuf),
+    /// Making a path absolute.
+    ResolvePath(PathBuf),
+    /// Waiting for the language server's reader and writer.
+    JoinLspStreams,
+}
+
+impl fmt::Display for Doing {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ReadFile(path) => write!(f, "Failed to read file: {}", DisplayPath::new(path)),
+            Self::ReadStdin => f.write_str("Failed to read from stdin"),
+            Self::WriteOutput => f.write_str("Failed to write output"),
+            Self::WriteFile(path) => write!(f, "Failed to write file: {}", DisplayPath::new(path)),
+            Self::WriteOutputFile => f.write_str("Failed to write the output file"),
+            Self::WriteLintOutput => f.write_str("Failed to write lint output"),
+            Self::WriteStderr => f.write_str("Failed to write to stderr"),
+            Self::WriteDiff => f.write_str("Failed to write the diff"),
+            Self::FormatYaml => f.write_str("Failed to format YAML"),
+            Self::FormatFile(path) => write!(f, "Failed to format '{}'", DisplayPath::new(path)),
+            Self::ParseYaml => f.write_str("Failed to parse YAML"),
+            Self::SerializeJson => f.write_str("Failed to serialize JSON"),
+            Self::LintYaml => f.write_str("Failed to lint YAML"),
+            Self::LintFile(path) => write!(f, "failed to lint '{}'", DisplayPath::new(path)),
+            Self::InitDiscovery => f.write_str("Failed to initialize file discovery"),
+            Self::DiscoverFiles => f.write_str("Failed to discover files"),
+            Self::BuildThreadPool => f.write_str("Failed to build thread pool"),
+            Self::LoadConfig(path) => {
+                write!(f, "failed to load config file '{}'", DisplayPath::new(path))
+            }
+            Self::ResolvePath(path) => {
+                write!(f, "failed to resolve '{}'", DisplayPath::new(path))
+            }
+            Self::JoinLspStreams => f.write_str("the language server streams failed"),
+        }
+    }
+}
+
+/// Why the command line cannot be run as given, or would destroy an input.
+#[derive(Debug, Error)]
+pub enum UsageError {
+    /// `-i` was given for a command whose input is not a file.
+    #[error("--in-place requires a file argument")]
+    InPlaceWithoutFile,
+
+    /// `fy format -i` was given without a file.
+    #[error("--in-place (-i) requires a file argument")]
+    InPlaceWithStdin,
+
+    /// Several files were given to `fy format` with neither `-i` nor `--dry-run`.
+    #[error("use -i to format files in-place or --dry-run to preview changes")]
+    BatchWithoutWriteMode,
+
+    /// `--output` names a file that is also read.
+    #[error(
+        "--output '{}' is also an input file; refusing to overwrite it",
+        DisplayPath::new(.0)
+    )]
+    OutputIsInput(PathBuf),
+}
+
+/// A failed command, typed so that hints, advice and the printed chain need no downcasts.
+///
+/// Every wrapped error keeps its own message and source chain; [`CliError::Context`] puts what
+/// the CLI was doing in front of them.
+///
+/// The variants from `Lint` to `ClientGone` exist only with the `linter` feature. Cargo unifies
+/// features, so an exhaustive `match` must be written for a build that enables it.
+///
+/// # Examples
+///
+/// ```
+/// use fast_yaml_cli::error::{CliError, Doing, WhileDoing as _};
+///
+/// let failed: Result<(), std::io::Error> = Err(std::io::Error::other("disk full"));
+/// let error = failed.doing(|| Doing::WriteOutput).unwrap_err();
+/// assert_eq!(error.one_line(), "Failed to write output: disk full");
+/// ```
+#[derive(Debug, Error)]
+pub enum CliError {
+    /// A failure of one step, headed by what the CLI was doing.
+    #[error("{doing}")]
+    Context {
+        /// The step that failed.
+        doing: Doing,
+        /// Why it failed.
+        #[source]
+        source: Box<Self>,
+    },
+
+    /// The input is not valid YAML or exceeds a parse limit.
+    #[error(transparent)]
+    Parse(#[from] fast_yaml_core::ParseError),
+
+    /// Emitting YAML failed.
+    #[error(transparent)]
+    Emit(#[from] fast_yaml_core::EmitError),
+
+    /// Formatting a YAML block of a Markdown input failed.
+    #[error(transparent)]
+    Markdown(#[from] MarkdownError<fast_yaml_core::EmitError>),
+
+    /// The input exceeds `--max-input-bytes`.
+    #[error(transparent)]
+    InputTooLarge(#[from] InputTooLarge),
+
+    /// The input is not UTF-8 text.
+    #[error(transparent)]
+    Decode(#[from] fast_yaml_core::DecodeError),
+
+    /// Stdin could not be read.
+    #[error(transparent)]
+    ReadInput(#[from] fast_yaml_core::fs::ReadFileError),
+
+    /// A file operation of the parallel engine failed.
+    #[error(transparent)]
+    Parallel(#[from] fast_yaml_parallel::Error),
+
+    /// The files of a batch could not be listed.
+    #[error(transparent)]
+    Discovery(#[from] DiscoveryError),
+
+    /// An I/O operation failed.
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+
+    /// A value has no JSON form.
+    #[error(transparent)]
+    ToJson(#[from] fast_yaml_core::JsonError),
+
+    /// Serializing JSON failed.
+    #[error(transparent)]
+    Json(#[from] serde_json::Error),
+
+    /// JSON could not be converted to YAML.
+    #[error(transparent)]
+    JsonToYaml(#[from] JsonToYamlError),
+
+    /// The stream of `fy convert json` holds no document.
+    #[error("Empty YAML document")]
+    EmptyStream,
+
+    /// The command cannot be run as given.
+    #[error(transparent)]
+    Usage(#[from] UsageError),
+
+    /// Linting failed.
+    #[cfg(feature = "linter")]
+    #[error(transparent)]
+    Lint(#[from] fast_yaml_linter::LintError),
+
+    /// A config file could not be loaded.
+    #[cfg(feature = "linter")]
+    #[error(transparent)]
+    ConfigFile(#[from] fast_yaml_linter::ConfigFileError),
+
+    /// A JSON Schema could not be loaded.
+    #[cfg(feature = "linter")]
+    #[error(transparent)]
+    Schema(#[from] fast_yaml_linter::SchemaError),
+
+    /// A report path is not absolute.
+    #[cfg(feature = "linter")]
+    #[error(transparent)]
+    ReportPath(#[from] fast_yaml_linter::formatter::NotAbsolute),
+
+    /// The language server protocol was broken.
+    #[cfg(feature = "linter")]
+    #[error(transparent)]
+    Lsp(#[from] lsp_server::ProtocolError),
+
+    /// The language server client closed the connection.
+    #[cfg(feature = "linter")]
+    #[error("the client is gone")]
+    ClientGone,
+}
+
+/// The result of a command step.
+pub type Result<T, E = CliError> = std::result::Result<T, E>;
+
+/// Names what a fallible step was doing.
+pub trait WhileDoing<T> {
+    /// Wraps a failure in [`CliError::Context`]; `doing` runs only on failure.
+    fn doing(self, doing: impl FnOnce() -> Doing) -> Result<T>;
+}
+
+impl<T, E: Into<CliError>> WhileDoing<T> for Result<T, E> {
+    fn doing(self, doing: impl FnOnce() -> Doing) -> Result<T> {
+        self.map_err(|source| CliError::Context {
+            doing: doing(),
+            source: Box::new(source.into()),
+        })
+    }
+}
+
+impl CliError {
+    /// The message and then each cause, outermost first, leaving out a cause whose text an
+    /// earlier message already holds.
+    #[must_use]
+    pub fn messages(&self) -> Vec<String> {
+        let mut messages = vec![self.to_string()];
+        for cause in std::iter::successors(std::error::Error::source(self), |e| e.source()) {
+            let cause = cause.to_string();
+            if !messages.iter().any(|message| message.contains(&cause)) {
+                messages.push(cause);
+            }
+        }
+        messages
+    }
+
+    /// [`Self::messages`] joined by `": "`, for a report or a warning that has one line.
+    #[must_use]
+    pub fn one_line(&self) -> String {
+        self.messages().join(": ")
+    }
+}
+
 /// The CLI flag that raises the limit a parse error ran into.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RaiseHint {
@@ -228,8 +492,8 @@ pub enum RaiseHint {
     MaxLintNodes,
 }
 
-impl std::fmt::Display for RaiseHint {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for RaiseHint {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::MaxDepth => "raise with --max-depth",
             Self::MaxAliasBytes => "raise with --max-alias-bytes",
@@ -242,98 +506,151 @@ impl std::fmt::Display for RaiseHint {
 }
 
 impl RaiseHint {
-    /// Finds a raisable limit failure anywhere in the error's source chain.
+    /// The flag that would let a failed command pass.
     ///
     /// Tag, output and dump-node limits have no CLI flag and yield `None`, as do config file
     /// failures, which always use the default limits, and limits already at their maximum.
     #[must_use]
-    pub fn of(err: &(dyn std::error::Error + 'static)) -> Option<Self> {
-        #[cfg(feature = "linter")]
-        if std::iter::successors(Some(err), |e| e.source())
-            .any(<dyn std::error::Error>::is::<fast_yaml_linter::ConfigFileError>)
-        {
-            return None;
+    pub fn of(error: &CliError) -> Option<Self> {
+        match error {
+            CliError::Context { source, .. } => Self::of(source),
+            CliError::Parse(error) => Self::of_parse(error),
+            CliError::Emit(error) | CliError::JsonToYaml(JsonToYamlError::Emit(error)) => {
+                Self::of_emit(error)
+            }
+            CliError::InputTooLarge(error) => Self::of_input(*error),
+            CliError::Parallel(error) => Self::of_parallel(error),
+            #[cfg(feature = "linter")]
+            CliError::Lint(error) => Self::of_lint(error),
+            CliError::JsonToYaml(
+                JsonToYamlError::TooManyNodes { .. }
+                | JsonToYamlError::TooMuchIndentation { .. }
+                | JsonToYamlError::Parse(_),
+            )
+            | CliError::Markdown(_)
+            | CliError::Decode(_)
+            | CliError::ReadInput(_)
+            | CliError::Discovery(_)
+            | CliError::Io(_)
+            | CliError::ToJson(_)
+            | CliError::Json(_)
+            | CliError::EmptyStream
+            | CliError::Usage(_) => None,
+            #[cfg(feature = "linter")]
+            CliError::ConfigFile(_)
+            | CliError::Schema(_)
+            | CliError::ReportPath(_)
+            | CliError::Lsp(_)
+            | CliError::ClientGone => None,
         }
-        std::iter::successors(Some(err), |e| e.source()).find_map(Self::of_link)
     }
 
-    fn of_link(err: &(dyn std::error::Error + 'static)) -> Option<Self> {
-        use fast_yaml_core::limits::{
-            InputTooLarge, MaxAliasBytes, MaxDepth, MaxDocuments, MaxInputBytes, MaxScanAhead,
+    /// [`Self::of`] for one failed file of a batch.
+    #[must_use]
+    pub const fn of_parallel(error: &ParallelError) -> Option<Self> {
+        match error {
+            ParallelError::Parse { source, .. } => Self::of_parse(source),
+            ParallelError::Format { source, .. } => Self::of_emit(source),
+            ParallelError::InputTooLarge(error) => Self::of_input(*error),
+            ParallelError::Io { .. }
+            | ParallelError::Decode { .. }
+            | ParallelError::Markdown { .. }
+            | ParallelError::EmptyDocument { .. }
+            | ParallelError::Write { .. }
+            | ParallelError::ReadSymlinkRefused { .. }
+            | ParallelError::WriteSymlinkRefused { .. }
+            | ParallelError::HardLinkRefused { .. }
+            | ParallelError::ThreadPool(_) => None,
+        }
+    }
+
+    /// [`Self::of`] for one file of a batch that could not be linted.
+    #[cfg(feature = "linter")]
+    #[must_use]
+    pub const fn of_lint(error: &fast_yaml_linter::LintError) -> Option<Self> {
+        use fast_yaml_linter::LintError;
+        match error {
+            LintError::ParseError(error) => Self::of_parse(error),
+            LintError::InputTooLarge(error) => Self::of_input(*error),
+            LintError::TooManyNodes { .. } => Some(Self::MaxLintNodes),
+        }
+    }
+
+    const fn of_input(error: InputTooLarge) -> Option<Self> {
+        if error.limit.get() < MaxInputBytes::MAX.get() {
+            Some(Self::MaxInputBytes)
+        } else {
+            None
+        }
+    }
+
+    const fn of_emit(error: &EmitError) -> Option<Self> {
+        match error {
+            EmitError::Parse(error) => Self::of_parse(error),
+            EmitError::Format { .. }
+            | EmitError::ComplexFlowKey
+            | EmitError::SetAsKey
+            | EmitError::DepthLimitExceeded { .. }
+            | EmitError::AnchorLimitExceeded { .. }
+            | EmitError::TagLimitExceeded { .. }
+            | EmitError::UnsupportedComment { .. } => None,
+        }
+    }
+
+    const fn of_parse(error: &ParseError) -> Option<Self> {
+        let kind = match error {
+            ParseError::LimitExceeded { kind, .. } => *kind,
+            ParseError::Syntax { .. }
+            | ParseError::Merge { .. }
+            | ParseError::SetValue { .. }
+            | ParseError::Key { .. } => return None,
         };
-        use fast_yaml_core::{LimitKind, ParseError};
-        let input_limit = |e: &InputTooLarge| {
-            (e.limit.get() < MaxInputBytes::MAX.get()).then_some(Self::MaxInputBytes)
+        let (hint, raisable) = match kind {
+            LimitKind::Depth(limit) => (Self::MaxDepth, limit.get() < MaxDepth::MAX.get()),
+            LimitKind::AliasBytes(limit) | LimitKind::AnchorCopies(limit) => {
+                (Self::MaxAliasBytes, limit.get() < MaxAliasBytes::MAX.get())
+            }
+            LimitKind::ScanAhead(limit) => {
+                (Self::MaxScanAhead, limit.get() < MaxScanAhead::MAX.get())
+            }
+            LimitKind::Documents(limit) => {
+                (Self::MaxDocuments, limit.get() < MaxDocuments::MAX.get())
+            }
+            LimitKind::TagBytes(_)
+            | LimitKind::OutputBytes(_)
+            | LimitKind::DumpNodes(_)
+            | LimitKind::FlowNesting => return None,
         };
-        let parse_error = |e: &ParseError| match e {
-            ParseError::LimitExceeded {
-                kind: LimitKind::Depth(limit),
-                ..
-            } if limit.get() < MaxDepth::MAX.get() => Some(Self::MaxDepth),
-            ParseError::LimitExceeded {
-                kind: LimitKind::AliasBytes(limit) | LimitKind::AnchorCopies(limit),
-                ..
-            } if limit.get() < MaxAliasBytes::MAX.get() => Some(Self::MaxAliasBytes),
-            ParseError::LimitExceeded {
-                kind: LimitKind::ScanAhead(limit),
-                ..
-            } if limit.get() < MaxScanAhead::MAX.get() => Some(Self::MaxScanAhead),
-            ParseError::LimitExceeded {
-                kind: LimitKind::Documents(limit),
-                ..
-            } if limit.get() < MaxDocuments::MAX.get() => Some(Self::MaxDocuments),
-            _ => None,
-        };
-        if let Some(e) = err.downcast_ref::<ParseError>() {
-            return parse_error(e);
-        }
-        if let Some(fast_yaml_core::EmitError::Parse(e)) =
-            err.downcast_ref::<fast_yaml_core::EmitError>()
-        {
-            return parse_error(e);
-        }
-        if let Some(e) = err.downcast_ref::<InputTooLarge>() {
-            return input_limit(e);
-        }
-        #[cfg(feature = "linter")]
-        if let Some(e) = err.downcast_ref::<fast_yaml_linter::LintError>() {
-            return match e {
-                fast_yaml_linter::LintError::ParseError(e) => parse_error(e),
-                fast_yaml_linter::LintError::InputTooLarge(e) => input_limit(e),
-                fast_yaml_linter::LintError::TooManyNodes { .. } => Some(Self::MaxLintNodes),
-                _ => None,
-            };
-        }
-        if let Some(fast_yaml_parallel::Error::InputTooLarge(e)) = err.downcast_ref() {
-            return input_limit(e);
-        }
-        None
+        if raisable { Some(hint) } else { None }
     }
 }
 
-/// Format error with colored output (if enabled)
+/// Renders a command failure: its message, the causes that add to it and the raise hint.
+#[must_use]
 #[cfg_attr(
     not(feature = "colors"),
     expect(unused_variables, reason = "only the colors feature reads color")
 )]
-pub fn format_error(err: &anyhow::Error, color: ColorMode) -> String {
+pub fn format_error(err: &CliError, color: ColorMode) -> String {
     use std::fmt::Write;
     let mut output = String::new();
-    let hint = RaiseHint::of(err.as_ref());
+    let hint = RaiseHint::of(err);
+    let messages = err.messages();
+    let mut messages = messages.iter();
+    let headline = messages.next().map_or("", String::as_str);
 
     #[cfg(feature = "colors")]
     if color == ColorMode::Ansi {
         use colored::Colorize;
-        let _ = writeln!(output, "{} {}", "error:".red().bold(), err);
+        let _ = writeln!(output, "{} {headline}", "error:".red().bold());
 
-        // Show error chain
-        for (i, cause) in err.chain().skip(1).enumerate() {
+        for (i, cause) in messages.enumerate() {
             let _ = writeln!(
                 output,
                 "  {}{} {}",
                 "caused by".dimmed(),
                 format!("[{i}]").dimmed(),
-                cause.to_string().dimmed()
+                cause.dimmed()
             );
         }
         if let Some(hint) = hint {
@@ -343,9 +660,9 @@ pub fn format_error(err: &anyhow::Error, color: ColorMode) -> String {
     }
 
     // Fallback for no-color or when colors feature is disabled
-    let _ = writeln!(output, "error: {err}");
+    let _ = writeln!(output, "error: {headline}");
 
-    for (i, cause) in err.chain().skip(1).enumerate() {
+    for (i, cause) in messages.enumerate() {
         let _ = writeln!(output, "  caused by[{i}] {cause}");
     }
 
@@ -369,6 +686,39 @@ mod tests {
     }
 
     #[test]
+    fn test_every_doing_renders_its_step_and_path() {
+        let path = || PathBuf::from("a.yaml");
+        let cases = [
+            (Doing::ReadFile(path()), "Failed to read file: a.yaml"),
+            (Doing::ReadStdin, "Failed to read from stdin"),
+            (Doing::WriteOutput, "Failed to write output"),
+            (Doing::WriteFile(path()), "Failed to write file: a.yaml"),
+            (Doing::WriteOutputFile, "Failed to write the output file"),
+            (Doing::WriteLintOutput, "Failed to write lint output"),
+            (Doing::WriteStderr, "Failed to write to stderr"),
+            (Doing::WriteDiff, "Failed to write the diff"),
+            (Doing::FormatYaml, "Failed to format YAML"),
+            (Doing::FormatFile(path()), "Failed to format 'a.yaml'"),
+            (Doing::ParseYaml, "Failed to parse YAML"),
+            (Doing::SerializeJson, "Failed to serialize JSON"),
+            (Doing::LintYaml, "Failed to lint YAML"),
+            (Doing::LintFile(path()), "failed to lint 'a.yaml'"),
+            (Doing::InitDiscovery, "Failed to initialize file discovery"),
+            (Doing::DiscoverFiles, "Failed to discover files"),
+            (Doing::BuildThreadPool, "Failed to build thread pool"),
+            (
+                Doing::LoadConfig(path()),
+                "failed to load config file 'a.yaml'",
+            ),
+            (Doing::ResolvePath(path()), "failed to resolve 'a.yaml'"),
+            (Doing::JoinLspStreams, "the language server streams failed"),
+        ];
+        for (doing, text) in cases {
+            assert_eq!(doing.to_string(), text, "{doing:?}");
+        }
+    }
+
+    #[test]
     #[cfg(feature = "linter")]
     fn test_no_raise_hint_for_config_file_failures() {
         use fast_yaml_core::limits::MaxDepth;
@@ -381,7 +731,7 @@ mod tests {
                 document: fast_yaml_core::DocumentIndex::FIRST,
             },
         };
-        assert_eq!(RaiseHint::of(&error), None);
+        assert_eq!(RaiseHint::of(&error.into()), None);
     }
 
     #[test]
@@ -390,10 +740,12 @@ mod tests {
             MaxAliasBytes, MaxDepth, MaxDocuments, MaxScanAhead, MaxTagBytes,
         };
         use fast_yaml_core::{LimitKind, ParseError};
-        let limit = |kind| ParseError::LimitExceeded {
-            kind,
-            at: fast_yaml_core::SourcePosition::START,
-            document: fast_yaml_core::DocumentIndex::FIRST,
+        let limit = |kind| {
+            CliError::from(ParseError::LimitExceeded {
+                kind,
+                at: fast_yaml_core::SourcePosition::START,
+                document: fast_yaml_core::DocumentIndex::FIRST,
+            })
         };
         assert_eq!(
             RaiseHint::of(&limit(LimitKind::Depth(MaxDepth::DEFAULT))),
@@ -436,18 +788,17 @@ mod tests {
         let too_large = |limit| InputTooLarge { size: 99, limit };
         let small = MaxInputBytes::new(8).unwrap();
         let expected = Some(RaiseHint::MaxInputBytes);
-        assert_eq!(RaiseHint::of(&too_large(small)), expected);
+        assert_eq!(RaiseHint::of(&too_large(small).into()), expected);
         assert_eq!(
-            RaiseHint::of(&fast_yaml_parallel::Error::InputTooLarge(too_large(small))),
+            RaiseHint::of_parallel(&ParallelError::InputTooLarge(too_large(small))),
             expected
         );
-        assert_eq!(RaiseHint::of(&too_large(MaxInputBytes::MAX)), None);
-        assert_eq!(
-            RaiseHint::of(&fast_yaml_parallel::Error::InputTooLarge(too_large(
-                MaxInputBytes::MAX
-            ))),
-            None
-        );
+        assert_eq!(RaiseHint::of(&too_large(MaxInputBytes::MAX).into()), None);
+        let nested = Err::<(), _>(too_large(small))
+            .doing(|| Doing::ReadStdin)
+            .doing(|| Doing::ParseYaml)
+            .unwrap_err();
+        assert_eq!(RaiseHint::of(&nested), expected);
     }
 
     #[test]
@@ -461,7 +812,7 @@ mod tests {
             limit: MaxInputBytes::new(8).unwrap(),
         };
         assert_eq!(
-            RaiseHint::of(&LintError::InputTooLarge(size)),
+            RaiseHint::of(&LintError::InputTooLarge(size).into()),
             Some(RaiseHint::MaxInputBytes)
         );
         let depth = ParseError::LimitExceeded {
@@ -470,29 +821,47 @@ mod tests {
             document: fast_yaml_core::DocumentIndex::FIRST,
         };
         assert_eq!(
-            RaiseHint::of(&LintError::ParseError(depth)),
+            RaiseHint::of_lint(&LintError::ParseError(depth)),
             Some(RaiseHint::MaxDepth)
         );
     }
 
     #[test]
     fn test_format_error_no_color() {
-        let err = anyhow::anyhow!("test error");
+        let err = CliError::Io(std::io::Error::other("test error"));
         let formatted = format_error(&err, ColorMode::Plain);
-        assert!(formatted.contains("error: test error"));
+        assert_eq!(formatted, "error: test error\n");
     }
 
     #[test]
     fn test_format_error_with_chain() {
-        use anyhow::Context;
         let io_err = std::io::Error::new(std::io::ErrorKind::NotFound, "file not found");
-        // Context trait applies to Result, not Error directly
-        let err: anyhow::Error = Err::<(), _>(io_err)
-            .context("Failed to read config")
+        let err = Err::<(), _>(io_err)
+            .doing(|| Doing::LoadConfig("c.yaml".into()))
             .unwrap_err();
-        let formatted = format_error(&err, ColorMode::Plain);
-        assert!(formatted.contains("Failed to read config"));
-        assert!(formatted.contains("caused by"));
+        assert_eq!(
+            format_error(&err, ColorMode::Plain),
+            "error: failed to load config file 'c.yaml'\n  caused by[0] file not found\n"
+        );
+    }
+
+    #[test]
+    fn test_a_cause_already_in_an_earlier_message_is_left_out() {
+        let bytes = std::hint::black_box(vec![b'a', 0xFF]);
+        let decode = fast_yaml_core::DecodeError::from(std::str::from_utf8(&bytes).unwrap_err());
+        let err = Err::<(), _>(ParallelError::Decode {
+            path: "d.yaml".into(),
+            source: decode,
+        })
+        .doing(|| Doing::ReadFile("d.yaml".into()))
+        .unwrap_err();
+        let messages = err.messages();
+        assert_eq!(messages.len(), 2, "{messages:?}");
+        assert_eq!(
+            err.one_line().matches("invalid utf-8 sequence").count(),
+            1,
+            "{err:?}"
+        );
     }
 
     #[test]
@@ -500,12 +869,13 @@ mod tests {
     fn test_format_error_colors_only_in_ansi_mode() {
         use fast_yaml_core::limits::MaxDocuments;
         use fast_yaml_core::{LimitKind, ParseError};
-        let err = anyhow::Error::new(ParseError::LimitExceeded {
+        let err = Err::<(), _>(ParseError::LimitExceeded {
             kind: LimitKind::Documents(MaxDocuments::DEFAULT),
             at: fast_yaml_core::SourcePosition::START,
             document: fast_yaml_core::DocumentIndex::FIRST,
         })
-        .context("outer");
+        .doing(|| Doing::ParseYaml)
+        .unwrap_err();
 
         colored::control::set_override(true);
         let ansi = format_error(&err, ColorMode::Ansi);
@@ -514,7 +884,7 @@ mod tests {
 
         assert!(ansi.contains("\x1b["), "{ansi:?}");
         assert!(!plain.contains('\x1b'), "{plain:?}");
-        for part in ["outer", "caused by", "--max-documents"] {
+        for part in ["Failed to parse YAML", "caused by", "--max-documents"] {
             assert!(ansi.contains(part) && plain.contains(part), "{part}");
         }
     }

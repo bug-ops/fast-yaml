@@ -157,26 +157,26 @@ A `.fast-yaml.yaml` that `fy` discovers in a checked-out project is untrusted in
 
 `--config` and `--schema` are **trusted**: they can raise limits and name any schema file, and such a schema runs without the last two restrictions. Do not pass them a file from a source you do not trust. Schemas are never fetched over the network.
 
-A discovered schema also has a budget. Each value is charged with the cost of the subschemas that can apply at its path (every combinator and `if` branch counts): subschema applications, plus the names in `required`, `dependentRequired` and `dependencies`, plus the size of non-string `enum` and `const` values. A file is refused with one `schema` error when:
+A discovered schema also has a budget. Each value is charged with the cost of the subschemas that can apply at its path (every combinator and `if` branch counts): subschema applications, plus the names in `required`, `dependentRequired` and `dependencies` (each `dependentRequired` entry and each list-valued `dependencies` entry costs one more, even with an empty list), plus the size of non-string `enum` and `const` values. Very long names and numbers written in the schema (property names, names in `required` and the dependency keywords, numeric bounds, `multipleOf`, and the keys and numbers of `const` and `enum`) count as further applications, one per 64 bytes. Each `patternProperties` pattern costs one more application for every mapping it applies to, even an empty one. Values that `unevaluatedProperties` and `unevaluatedItems` validate again are counted again. A file is refused with one `schema` error when:
 
 - its documents together need more than 50,000,000 applications (refused before validation);
 - it does not match the schema and needs more than 2,000,000 applications, because listing every violation keeps one error per failed application and takes time for each; or
-- it does not match the schema and the errors of one document could retain more than 1 GiB, estimated from about 512 bytes per error plus the sizes of its values, their paths and the schema's strings.
+- it does not match the schema and the errors of one document are estimated to retain more than 1 GiB, counting about 512 bytes per error plus the sizes of its values, their paths and the schema's strings.
 
-The first two bounds count all documents of a file together. The last one is per document, because errors are dropped once a document is reported.
+The first two bounds count all documents of a file together; rescans by `unevaluated*` count against the first, not the second. The last one is per document, because errors are dropped once a document is reported.
 
-The 1 GiB estimate is an upper bound on what the errors of one document retain: it assumes that every application fails and counts the error itself together with what it copies. It does not limit the memory of the whole process, which also holds the input and its parsed values. If a file is refused and you trust the schema, pass it with `--schema` or `--config` to get the full list.
+The 1 GiB figure is an estimate, not a guarantee, and not an upper bound on resident memory. It assumes that every application fails, counts the error itself together with what it copies (strings and keys at the length JSON writes them), and leaves out the input and its parsed values. If a file is refused and you trust the schema, pass it with `--schema` or `--config` to get the full list.
 
-A file that matches the schema is held only to the first bound.
+A file that matches the schema is held only to the first bound and to the scan budget below.
 
-Patterns have a second budget: matching them against the strings of a file may scan at most 512 MiB of bytes per file, and a file that does not match the schema counts twice, because listing its violations scans the strings again. A file over this budget is refused with one `schema` error.
+Keywords that read a value have a second budget of 512 MiB per file: `pattern`, `patternProperties`, `format`, `contentEncoding`, `contentMediaType`, `minLength`, `maxLength`, `const`, `enum` and `uniqueItems`. For an integer too long for 64 bits it also covers the numeric keywords, which read its digits again each time: `type: integer`, `multipleOf`, `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`, `const` and `enum`. A lone `minLength` or `maxLength` is charged only for strings whose characters the validator has to count; the two in one subschema are charged for every string. Each byte or digit is counted once per check, or more for costlier checks (at least 64 times for a pattern with a Unicode word boundary `\b`), and again for each `unevaluated*` rescan. `format: regex` is charged for more than the length of the string: every named group and `\k` reference is also charged against every `(` and `\` in it, because the parser compares each group name with the others. A file that does not match the schema counts twice, because listing its violations reads the values again. A file over this budget is refused with one `schema` error.
+
+The charge for `unevaluated*` errs on the high side: a recursive schema that combines `anyOf` or `oneOf` with `unevaluatedProperties` can be refused at a moderate nesting depth.
 
 **What is not bounded:**
 
 - The time to compile the schema. The budget does not cover it, and a discovered schema can still make `fy` slow.
 - The memory of the bounded backtracker that some patterns use. It is not bounded statically.
-- `unevaluatedProperties` rescans (#878) and `format` and length-dependent keywords (#879) are not charged yet.
-- Patterns with a Unicode word boundary `\b` whose automaton exceeds 64 states, such as `^[\p{L}]+\b`, are refused (#881).
 
 These limits reduce the denial-of-service surface of a discovered schema; they do not remove it. Treat a project you do not trust accordingly, for example by running `fy` under a time and memory limit.
 

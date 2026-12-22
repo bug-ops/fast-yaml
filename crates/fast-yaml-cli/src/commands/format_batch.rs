@@ -2,18 +2,16 @@
 
 use std::path::PathBuf;
 
-use anyhow::{Context, Result};
 use fast_yaml_parallel::{
-    AtomicWriteError, CommentPolicy, Error as ParallelError, FileProcessor, InPlaceTarget,
-    ScanAheadPolicy,
+    CommentPolicy, Error as ParallelError, FileProcessor, InPlaceTarget, ScanAheadPolicy,
 };
 
 use crate::commands::format::error_message;
 use crate::config::{CommonConfig, FormatterConfig, ParallelConfig};
 use crate::discovery::FileDiscovery;
-use crate::error::ExitCode;
+use crate::error::{Doing, ExitCode, Result, WhileDoing as _};
 use crate::invocation::BatchTarget;
-use crate::io::in_place::{HARD_LINK_HINT, hard_link_policy};
+use crate::io::in_place::{HARD_LINK_HINT, WriteAdvice, hard_link_policy, write_advice};
 use crate::io::input::InputOrigin;
 use crate::reporter::{BatchStats, ReportEvent, Reporter};
 use fast_yaml_core::limits::MaxInputBytes;
@@ -29,18 +27,9 @@ pub enum BatchWrite {
 
 fn batch_error_message(error: &ParallelError) -> String {
     let message = error_message(error);
-    match error {
-        ParallelError::Write { source, .. }
-            if matches!(
-                source
-                    .get_ref()
-                    .and_then(|e| e.downcast_ref::<AtomicWriteError>()),
-                Some(AtomicWriteError::HardLinkRefused(_))
-            ) =>
-        {
-            format!("{message}; {HARD_LINK_HINT}")
-        }
-        _ => message,
+    match write_advice(error) {
+        Some(WriteAdvice::HardLink) => format!("{message}; {HARD_LINK_HINT}"),
+        Some(WriteAdvice::Symlink) | None => message,
     }
 }
 
@@ -54,12 +43,11 @@ pub fn execute_batch(
     max_input: MaxInputBytes,
     scan_ahead: ScanAheadPolicy,
 ) -> Result<ExitCode> {
-    let discovery = FileDiscovery::new(target.discovery.clone())
-        .context("Failed to initialize file discovery")?;
+    let discovery = FileDiscovery::new(target.discovery.clone()).doing(|| Doing::InitDiscovery)?;
 
     let files = discovery
         .discover_source(&target.source)
-        .context("Failed to discover files")?;
+        .doing(|| Doing::DiscoverFiles)?;
     tracing::debug!(
         files = files.len(),
         workers = target.workers.threads().get(),
