@@ -23,6 +23,8 @@ env:
   CARGO_NET_RETRY: 10
   RUST_BACKTRACE: short
   RUSTUP_MAX_RETRIES: 10
+  # Old cross linkers warn, which .cargo/config.toml would turn into a failed build
+  CARGO_BUILD_WARNINGS: warn
 
 # No concurrent releases; only a superseded pull request dry run is cancelled
 concurrency:
