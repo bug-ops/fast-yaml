@@ -156,7 +156,7 @@ def safe_load(
         The parsed YAML document as Python objects
 
     Raises:
-        ValueError: If the YAML is invalid, input exceeds 100MB limit, a limit is out of range,
+        ValueError: If the YAML is invalid, input exceeds 100 MiB limit, a limit is out of range,
             or it holds a decimal integer beyond the i64 range with more digits than
                 ``sys.get_int_max_str_digits()`` (CPython's ``int()`` limit;
             ``sys.set_int_max_str_digits()`` raises it)
@@ -187,7 +187,7 @@ def safe_load_all(
         A list of parsed YAML documents
 
     Raises:
-        ValueError: If the YAML is invalid, input exceeds 100MB limit, a limit is out of range,
+        ValueError: If the YAML is invalid, input exceeds 100 MiB limit, a limit is out of range,
             or it holds a decimal integer beyond the i64 range with more digits than
                 ``sys.get_int_max_str_digits()`` (CPython's ``int()`` limit;
             ``sys.set_int_max_str_digits()`` raises it)
