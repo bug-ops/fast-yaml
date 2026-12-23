@@ -1,13 +1,16 @@
 //! The ids that the files of a schema declare.
 //!
-//! `referencing` keeps one resource per URI and retrieves the referenced files in a random order,
-//! so when two files declare different schemas under one `$id`, which of them a `$ref` reaches
-//! changes from run to run. Copies of one schema under one draft, as separately bundled files
-//! hold of what they both use, are not told apart and so are accepted.
+//! JSON Schema makes an id that two different schemas declare an error. `referencing` keeps one
+//! resource per URI instead and retrieves the referenced files in a random order, so that between
+//! two files which of them a `$ref` reaches changes from run to run. Such an id is refused,
+//! whether one file declares it or two. Copies of one schema under one draft, as separately
+//! bundled files hold of what they both use, are accepted, and reported when they differ in the
+//! order of their keys, which the text of a diagnostic would show.
 //! An `$id` is read where `referencing` reads one: under the subschema keywords, and wherever the
 //! JSON pointer of a `$ref` leads, so that one inside `enum` or `examples` is not taken for one.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -37,22 +40,41 @@ struct SchemaDocument<'a> {
     schema: &'a Json,
 }
 
-/// A URI that two files declare different schemas under.
+/// How the declarations of the ids of a schema agree.
+pub(super) enum Declarations {
+    /// Each id stands for one text.
+    Alike,
+    /// Some copies of one schema differ in the order of their keys.
+    Reordered,
+    /// An id stands for two schemas.
+    Clash(Clash),
+}
+
+/// A URI that different schemas are declared under.
 pub(super) struct Clash {
     id: String,
-    files: [PathBuf; 2],
+    files: Declaring,
+}
+
+/// Where the schemas of a [`Clash`] are declared.
+enum Declaring {
+    OneFile(PathBuf),
+    TwoFiles([PathBuf; 2]),
 }
 
 impl fmt::Display for Clash {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let [first, second] = &self.files;
-        write!(
-            f,
-            "id '{}' is declared by both '{}' and '{}' with different schemas",
-            echo(&self.id, MESSAGE_LIMIT),
-            DisplayPath::new(first),
-            DisplayPath::new(second)
-        )
+        write!(f, "id '{}' is declared ", echo(&self.id, MESSAGE_LIMIT))?;
+        match &self.files {
+            Declaring::OneFile(file) => write!(f, "twice in '{}'", DisplayPath::new(file))?,
+            Declaring::TwoFiles([first, second]) => write!(
+                f,
+                "by both '{}' and '{}'",
+                DisplayPath::new(first),
+                DisplayPath::new(second)
+            )?,
+        }
+        f.write_str(" with different schemas")
     }
 }
 
@@ -88,37 +110,40 @@ impl DeclaredIds {
             .and_then(jsonschema::RegistryBuilder::prepare);
     }
 
-    /// The first URI, in order, that two files declare different schemas under.
-    ///
-    /// The files are read again here rather than kept when they are served, so that no second copy
-    /// of them is held while the validator is built.
-    pub(super) fn clash(&self) -> Option<Clash> {
-        let files = self
-            .files
+    /// Each URI served so far with the file it serves, in order.
+    pub(super) fn served(&self) -> Vec<(Uri<String>, PathBuf)> {
+        self.files
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .clone();
-        let mut served = files.values().map(|(_, file)| file);
-        let first = served.next()?;
-        // One file cannot differ from another
-        if served.all(|file| file == first) {
-            return None;
-        }
-        // Each file once, however many URIs serve it; one that can no longer be read is left out
-        let parsed: BTreeMap<&Path, Json> = files
             .values()
+            .cloned()
+            .collect()
+    }
+
+    /// Compares the declarations of the files served; a clash is that of the first URI in order.
+    /// `root` is the parsed schema of `root_file`, which is not read again.
+    ///
+    /// The other files are read again here rather than kept when they are served, so that no
+    /// second copy of them is held while the validator is built.
+    pub(super) fn compare(&self, root_file: &Path, root: &Json) -> Declarations {
+        let files = self.served();
+        // Each file once, however many URIs serve it; one that can no longer be read is left out
+        let parsed: BTreeMap<&Path, Cow<'_, Json>> = files
+            .iter()
             .map(|(_, file)| file.as_path())
             .collect::<BTreeSet<_>>()
             .into_iter()
             .filter_map(|file| {
-                Some((
-                    file,
-                    serde_json::from_slice(&read_bounded(file).ok()?).ok()?,
-                ))
+                let schema = if file == root_file {
+                    Cow::Borrowed(root)
+                } else {
+                    Cow::Owned(serde_json::from_slice(&read_bounded(file).ok()?).ok()?)
+                };
+                Some((file, schema))
             })
             .collect();
         let documents: Vec<SchemaDocument<'_>> = files
-            .values()
+            .iter()
             .filter_map(|(served, file)| {
                 Some(SchemaDocument {
                     served: served.clone(),
@@ -127,12 +152,12 @@ impl DeclaredIds {
                 })
             })
             .collect();
-        clash_among(&documents, self.default_draft)
+        compare_documents(&documents, self.default_draft)
     }
 }
 
 /// The URI a file is served under counts as declared by it.
-fn clash_among(documents: &[SchemaDocument<'_>], default_draft: Draft) -> Option<Clash> {
+fn compare_documents(documents: &[SchemaDocument<'_>], default_draft: Draft) -> Declarations {
     let mut walk = Walk::default();
     let mut bases = HashMap::new();
     for document in documents {
@@ -148,18 +173,20 @@ fn clash_among(documents: &[SchemaDocument<'_>], default_draft: Draft) -> Option
             origin,
         };
         let id = walk.declare(Arc::new(document.served.clone()), root);
-        walk.subschemas(root, id);
+        walk.subschemas(root, Base::of(id));
     }
     walk.follow_pointers();
-    std::mem::take(&mut walk.ids)
-        .into_iter()
-        .find_map(|(id, resource)| {
-            let files = walk
-                .get_mut(resource)
-                .differing_files()?
-                .map(Path::to_path_buf);
-            Some(Clash { id, files })
-        })
+    let mut found = Declarations::Alike;
+    for (id, resource) in std::mem::take(&mut walk.ids) {
+        let resource = walk.get_mut(resource);
+        if let Some(files) = resource.clash() {
+            return Declarations::Clash(Clash { id, files });
+        }
+        if resource.reordered {
+            found = Declarations::Reordered;
+        }
+    }
+    found
 }
 
 /// Serves an empty schema for what the inner retriever refuses, so that no reference stops the
@@ -195,6 +222,20 @@ impl Position<'_> {
     }
 }
 
+/// Whether two equal values list their keys in one order, which equality ignores.
+fn same_key_order(first: &Json, second: &Json) -> bool {
+    match (first, second) {
+        (Json::Object(first), Json::Object(second)) => first
+            .iter()
+            .zip(second)
+            .all(|((a, x), (b, y))| a == b && same_key_order(x, y)),
+        (Json::Array(first), Json::Array(second)) => {
+            first.iter().zip(second).all(|(x, y)| same_key_order(x, y))
+        }
+        _ => true,
+    }
+}
+
 /// Identifies a [`Resource`] of a [`Walk`], so that naming one costs nothing however long its URI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct ResourceId(usize);
@@ -207,23 +248,68 @@ struct Resource<'a> {
     files: BTreeSet<&'a Path>,
     /// The file of the first declaration that is no copy of the one at `at`.
     differing: Option<&'a Path>,
+    /// Whether a copy of the schema at `at` orders its keys otherwise.
+    reordered: bool,
     /// The pointers into it that wait for it to be declared.
-    waiting: Vec<String>,
+    waiting: Vec<Pointer>,
 }
 
-impl<'a> Resource<'a> {
-    /// Two files whose declarations of it are not copies of one schema, in order.
-    fn differing_files(&self) -> Option<[&'a Path; 2]> {
+impl Resource<'_> {
+    /// The files of two declarations of it that are not copies of one schema, in order.
+    fn clash(&self) -> Option<Declaring> {
         let (first, differing) = (self.at?.file, self.differing?);
-        // One file that declares it twice over is read the same way each time
         let other = if differing == first {
-            self.files.iter().copied().find(|&file| file != first)?
+            self.files.iter().copied().find(|&file| file != first)
         } else {
-            differing
+            Some(differing)
         };
-        Some([first.min(other), first.max(other)])
+        Some(other.map_or_else(
+            || Declaring::OneFile(first.to_path_buf()),
+            |other| {
+                Declaring::TwoFiles([first.min(other), first.max(other)].map(Path::to_path_buf))
+            },
+        ))
     }
 }
+
+/// How the `$ref` of a pointer names the document it leads into.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Reach {
+    /// By a fragment alone. `referencing` indexes no id of such a target, and resolves relative
+    /// ids there against the closest `$id` the pointer passes.
+    Local,
+    /// By a URI. `referencing` can index the target under the URI of the document, whatever ids
+    /// the pointer passes.
+    Named,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct Pointer {
+    path: String,
+    reach: Reach,
+}
+
+/// The resources that the references of a value are relative to.
+#[derive(Debug, Clone, Copy)]
+struct Base {
+    /// What a fragment points into.
+    resource: ResourceId,
+    /// What a relative id or URI resolves against: another one only below a local pointer that
+    /// passed an `$id` outside the subschema keywords.
+    ids: ResourceId,
+}
+
+impl Base {
+    const fn of(id: ResourceId) -> Self {
+        Self {
+            resource: id,
+            ids: id,
+        }
+    }
+}
+
+/// The resource and the draft inside a value, by the value and the resource around it.
+type Entered = HashMap<(*const Json, ResourceId), (ResourceId, Draft)>;
 
 /// Reads each value of the files once and follows each pointer into a resource once, so that it
 /// takes time linear in the schema.
@@ -232,9 +318,9 @@ struct Walk<'a> {
     /// In order, so that the clash reported is the same on every run.
     ids: BTreeMap<String, ResourceId>,
     resources: Vec<Resource<'a>>,
-    /// The pointers into declared resources not followed yet.
-    ready: Vec<(ResourceId, String)>,
-    followed: HashSet<(ResourceId, String)>,
+    /// The pointers into declared resources not followed yet, the local ones in front.
+    ready: VecDeque<(ResourceId, Pointer)>,
+    followed: HashSet<(ResourceId, Pointer)>,
     /// The values read, per URI their file was reached by.
     walked: HashSet<(*const Json, usize)>,
 }
@@ -259,6 +345,7 @@ impl<'a> Walk<'a> {
             at: None,
             files: BTreeSet::new(),
             differing: None,
+            reordered: false,
             waiting: Vec::new(),
         });
         id
@@ -270,26 +357,39 @@ impl<'a> Walk<'a> {
         resource.files.insert(at.file);
         let Some(first) = resource.at else {
             resource.at = Some(at);
-            let waiting = std::mem::take(&mut resource.waiting);
-            self.ready
-                .extend(waiting.into_iter().map(|pointer| (id, pointer)));
+            for pointer in std::mem::take(&mut resource.waiting) {
+                self.queue(id, pointer);
+            }
             return id;
         };
         // None is compared once two differ: a copy cannot hold another, so comparing the copies
         // takes time linear in the schema
-        if resource.differing.is_none() && !first.is_copy_of(at) {
-            resource.differing = Some(at.file);
+        if resource.differing.is_none() {
+            if !first.is_copy_of(at) {
+                resource.differing = Some(at.file);
+            } else if !resource.reordered && !std::ptr::eq(first.schema, at.schema) {
+                resource.reordered = !same_key_order(first.schema, at.schema);
+            }
         }
         id
     }
 
-    /// Takes note of a `$ref` in the resource `base`, if it ends in a JSON pointer.
-    fn refer(&mut self, base: ResourceId, reference: &str) {
+    /// Queues `pointer` into a declared resource. The named ones are followed first, so that a
+    /// value both kinds reach is read as `referencing` indexes it.
+    fn queue(&mut self, id: ResourceId, pointer: Pointer) {
+        match pointer.reach {
+            Reach::Local => self.ready.push_front((id, pointer)),
+            Reach::Named => self.ready.push_back((id, pointer)),
+        }
+    }
+
+    /// Takes note of a `$ref` in a value of `base`, if it ends in a JSON pointer.
+    fn refer(&mut self, base: Base, reference: &str) {
         // A local one is not resolved, which would copy the URI of the base for each
         let (target, fragment) = if let Some(fragment) = reference.strip_prefix('#') {
             (None, fragment.to_owned())
         } else {
-            let base = Arc::clone(&self.get_mut(base).base);
+            let base = Arc::clone(&self.get_mut(base.ids).base);
             let Ok(mut target) = uri::resolve_against(&base.borrow(), reference) else {
                 return;
             };
@@ -299,21 +399,24 @@ impl<'a> Walk<'a> {
             target.set_fragment(None);
             (Some(target), fragment)
         };
-        let Some(pointer) = percent_decode(&fragment).filter(|p| p.starts_with('/')) else {
+        let Some(path) = percent_decode(&fragment).filter(|p| p.starts_with('/')) else {
             return;
         };
-        let id = target.map_or(base, |target| self.resource(Arc::new(target)));
+        let (id, reach) = target.map_or((base.resource, Reach::Local), |target| {
+            (self.resource(Arc::new(target)), Reach::Named)
+        });
+        let pointer = Pointer { path, reach };
         let resource = self.get_mut(id);
         if resource.at.is_some() {
-            self.ready.push((id, pointer));
+            self.queue(id, pointer);
         } else {
             resource.waiting.push(pointer);
         }
     }
 
-    /// Reads the ids and the pointer `$ref`s of `root`, a schema in the resource `base`, and of
-    /// its subschemas.
-    fn subschemas(&mut self, root: Position<'a>, base: ResourceId) {
+    /// Reads the ids and the pointer `$ref`s of `root`, a schema of `base`, and of its
+    /// subschemas.
+    fn subschemas(&mut self, root: Position<'a>, base: Base) {
         let mut pending = vec![(root, base)];
         while let Some((mut at, mut base)) = pending.pop() {
             if !self
@@ -323,12 +426,8 @@ impl<'a> Walk<'a> {
                 continue;
             }
             at.draft = at.draft.detect(at.schema);
-            // `#name` is an anchor, which leaves the base as it is
-            if let Some(id) = at.draft.create_resource_ref(at.schema).id()
-                && !id.starts_with('#')
-                && let Ok(resolved) = uri::resolve_against(&self.get_mut(base).base.borrow(), id)
-            {
-                base = self.declare(Arc::new(resolved), at);
+            if let Some(uri) = self.declared_id(at, base.ids) {
+                base = Base::of(self.declare(Arc::new(uri), at));
             }
             if let Some(reference) = at.schema.get("$ref").and_then(Json::as_str) {
                 self.refer(base, reference);
@@ -341,16 +440,89 @@ impl<'a> Walk<'a> {
         }
     }
 
+    /// The URI that the `$id` of `at` declares inside `base`.
+    fn declared_id(&mut self, at: Position<'a>, base: ResourceId) -> Option<Uri<String>> {
+        // `#name` is an anchor, which leaves the base as it is
+        let resource = at.draft.create_resource_ref(at.schema);
+        let id = resource.id()?;
+        if id.starts_with('#') {
+            return None;
+        }
+        uri::resolve_against(&self.get_mut(base).base.borrow(), id).ok()
+    }
+
     /// Reads where the pointers lead: a schema found there can declare the URI others wait for.
     fn follow_pointers(&mut self) {
-        while let Some((id, pointer)) = self.ready.pop() {
-            if let Some(at) = self.get_mut(id).at
-                && self.followed.insert((id, pointer.clone()))
-                && let Some(schema) = referencing::pointer(at.schema, &pointer)
-            {
-                self.subschemas(Position { schema, ..at }, id);
+        let mut entered = Entered::new();
+        while let Some((id, pointer)) = self.ready.pop_back() {
+            let Some(at) = self.get_mut(id).at else {
+                continue;
+            };
+            if !self.followed.insert((id, pointer.clone())) {
+                continue;
+            }
+            match pointer.reach {
+                Reach::Named => {
+                    if let Some(schema) = referencing::pointer(at.schema, &pointer.path) {
+                        self.subschemas(Position { schema, ..at }, Base::of(id));
+                    }
+                }
+                Reach::Local => {
+                    if let Some((target, ids)) = self.descend(at, id, &pointer.path, &mut entered) {
+                        self.subschemas(target, Base { resource: id, ids });
+                    }
+                }
             }
         }
+    }
+
+    /// What `path` leads to from `at`, the schema of `resource`, and the resource of the closest
+    /// `$id` passed on the way there.
+    fn descend(
+        &mut self,
+        mut at: Position<'a>,
+        resource: ResourceId,
+        path: &str,
+        entered: &mut Entered,
+    ) -> Option<(Position<'a>, ResourceId)> {
+        at.draft = at.draft.detect(at.schema);
+        let mut base = resource;
+        for (depth, token) in path.split('/').skip(1).enumerate() {
+            // The id of the start is that of `resource`, and that of the target is for the caller
+            if depth > 0 {
+                base = self.enter(&mut at, base, entered);
+            }
+            let token = referencing::unescape_segment(token);
+            at.schema = match at.schema {
+                Json::Object(members) => members.get(token.as_ref()),
+                Json::Array(items) => {
+                    referencing::parse_index(&token).and_then(|index| items.get(index))
+                }
+                _ => None,
+            }?;
+        }
+        Some((at, base))
+    }
+
+    /// The resource inside `at`, `base` around it. Each value resolves its `$id` once per base: a
+    /// long one that many pointers cross would else be resolved for each.
+    fn enter(
+        &mut self,
+        at: &mut Position<'a>,
+        base: ResourceId,
+        entered: &mut Entered,
+    ) -> ResourceId {
+        let key = (std::ptr::from_ref(at.schema), base);
+        if let Some(&(inner, draft)) = entered.get(&key) {
+            at.draft = draft;
+            return inner;
+        }
+        at.draft = at.draft.detect(at.schema);
+        let inner = self
+            .declared_id(*at, base)
+            .map_or(base, |uri| self.resource(Arc::new(uri)));
+        entered.insert(key, (inner, at.draft));
+        inner
     }
 }
 
@@ -393,7 +565,15 @@ mod tests {
             "$id": format!("urn:x:{}", "a".repeat(1 << 20)),
             "allOf": list(|i| json!({"$ref": format!("#/p{i}")})),
         });
+        let pointers_across_a_long_id = json!({
+            "components": {"holder": {
+                "$id": format!("urn:x:{}", "a".repeat(1 << 20)),
+                "members": members(|_| json!({})),
+            }},
+            "allOf": list(|i| json!({"$ref": format!("#/components/holder/members/m{i}")})),
+        });
         for (name, schema) in [
+            ("pointers across a long id", pointers_across_a_long_id),
             ("an id declared often", id_declared_often),
             ("a chain beside refs that wait", chain_beside_refs_that_wait),
             ("local refs under a long id", local_refs_under_a_long_id),
@@ -405,7 +585,9 @@ mod tests {
                 schema: &schema,
             };
             let started = Instant::now();
-            assert!(clash_among(&[document], draft).is_none(), "{name}");
+            let found = compare_documents(&[document], draft);
+            // `id_declared_often` holds copies of one schema
+            assert!(matches!(found, Declarations::Alike), "{name}");
             let elapsed = started.elapsed();
             assert!(elapsed < Duration::from_secs(20), "{name}: {elapsed:?}");
         }

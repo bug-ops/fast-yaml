@@ -24,7 +24,9 @@ use fast_yaml_core::limits::{ParseLimits, StreamBudget};
 use fast_yaml_core::{NormalizedInput, Parser, Value, resolve_scalar, value_to_json};
 use jsonschema::error::ValidationErrorKind;
 use jsonschema::paths::LocationSegment;
-use jsonschema::{PatternOptions, Retrieve, Uri, ValidationError, Validator};
+use jsonschema::{
+    Draft, PatternOptions, Registry, Resource, Retrieve, Uri, ValidationError, Validator,
+};
 use serde_json::Value as Json;
 
 use crate::config::{CustomRuleCode, RuleConfigError};
@@ -113,8 +115,8 @@ pub enum SchemaError {
         #[source]
         source: serde_json::Error,
     },
-    /// The schema does not compile, including a `$ref` that is refused and an `$id` that two of
-    /// its files declare different schemas under.
+    /// The schema does not compile, including a `$ref` that is refused and an `$id` that two
+    /// different schemas are declared under, in one of its files or in two.
     #[error("invalid schema '{}': {message}", DisplayPath::new(.path))]
     Compile {
         /// The schema file.
@@ -206,8 +208,11 @@ impl SchemaFile {
 ///
 /// A `$ref` is resolved only to files inside the directory of the schema, after symlinks are
 /// followed; every other scheme is refused, so loading a schema never reaches the network or
-/// the rest of the file system. A schema in which two files declare different schemas under one
-/// `$id` is refused.
+/// the rest of the file system. A schema that declares different schemas under one `$id`, in
+/// one file or in two, is refused.
+///
+/// An `$id` embedded in a referenced file resolves too, unless only a JSON pointer leads to it,
+/// as one under a keyword that holds no subschema.
 pub struct Schema {
     validator: Validator,
     /// Set for a confined schema only, whose work per file is budgeted.
@@ -273,44 +278,79 @@ impl Schema {
             source,
         })?;
         let root = canonical.parent().map_or_default(Path::to_owned);
-        let uri = file_uri(&canonical);
+        let patterns = within.is_some().then_some(budget);
+        let Compiled {
+            validator,
+            schema,
+            known,
+        } = Compiled::new(path, &canonical, schema, patterns.as_ref())?;
+        let cost = within
+            .is_some()
+            .then(|| {
+                cost::check(
+                    &schema,
+                    &file_uri(&canonical),
+                    Sandbox {
+                        root,
+                        patterns: None,
+                        ids: None,
+                        read: None,
+                    },
+                    &known,
+                )
+            })
+            .transpose()
+            .map_err(|refusal| SchemaError::Costly {
+                path: path.to_owned(),
+                reason: echo_display(&refusal, 4 * MESSAGE_LIMIT),
+            })?;
+        Ok(Self { validator, cost })
+    }
+}
+
+/// A schema compiled from its files.
+struct Compiled {
+    validator: Validator,
+    /// The root schema, its keys sorted if copies of one id differ in their order.
+    schema: Json,
+    /// The files registered ahead of the build, none if it read them as it went.
+    known: Vec<(String, Resource)>,
+}
+
+impl Compiled {
+    /// Compiles `schema`, the content of the file `canonical` that was named `path`. `patterns`
+    /// is the budget of a confined schema.
+    fn new(
+        path: &Path,
+        canonical: &Path,
+        mut schema: Json,
+        patterns: Option<&PatternBudget>,
+    ) -> Result<Self, SchemaError> {
+        let root = canonical.parent().map_or_default(Path::to_owned);
+        let uri = file_uri(canonical);
+        let confined = patterns.is_some();
         let costly = |reason: String| SchemaError::Costly {
             path: path.to_owned(),
             reason,
         };
-        let patterns = within.is_some().then_some(budget);
-        if let Some(budget) = &patterns {
+        if let Some(budget) = patterns {
             budget.charge(&schema).map_err(&costly)?;
         }
         let ids = ids::DeclaredIds::new(&schema);
         if let Ok(served) = referencing::uri::from_str(&uri) {
-            ids.declare(&served, &canonical);
+            ids.declare(&served, canonical);
         }
-        let options = jsonschema::options()
-            .with_base_uri(uri.clone())
-            .with_retriever(Sandbox {
-                root: root.clone(),
-                patterns: patterns.clone(),
-                ids: Some(ids.clone()),
-                read: None,
-            });
-        // Backtracking is bounded per match only, which strings times patterns multiplies
-        let options = if within.is_some() {
-            options.with_pattern_options(
-                PatternOptions::regex()
-                    .size_limit(patterns::ENGINE_BYTES)
-                    .dfa_size_limit(patterns::CACHE_BYTES),
-            )
-        } else {
-            options.with_pattern_options(
-                PatternOptions::fancy_regex().backtrack_limit(REGEX_BACKTRACK_LIMIT),
-            )
+        let files = Sandbox {
+            root: root.clone(),
+            patterns: patterns.cloned(),
+            ids: Some(ids.clone()),
+            read: None,
         };
-        let built = options.build(&schema);
+        let built = compile(&schema, &uri, files, None);
         // Which files a failed build has read depends on the order of retrieval
         let all_read = if built.is_err() {
             // A refusal for cost ends the reading
-            if let Some(reason) = patterns.as_ref().and_then(PatternBudget::refusal) {
+            if let Some(reason) = patterns.and_then(PatternBudget::refusal) {
                 return Err(costly(reason));
             }
             read_rest(&ids, &uri, &schema, &root)
@@ -318,15 +358,43 @@ impl Schema {
             true
         };
         // Before the compile error, which can depend on the file that was kept
-        if all_read && let Some(clash) = ids.clash() {
-            return Err(SchemaError::Compile {
-                path: path.to_owned(),
-                message: clash.to_string(),
-            });
-        }
+        let reordered = match all_read.then(|| ids.compare(canonical, &schema)) {
+            Some(ids::Declarations::Clash(clash)) => {
+                return Err(SchemaError::Compile {
+                    path: path.to_owned(),
+                    message: clash.to_string(),
+                });
+            }
+            Some(ids::Declarations::Reordered) => true,
+            Some(ids::Declarations::Alike) | None => false,
+        };
+        // An id embedded in a referenced file resolves only once that file is registered, and
+        // whichever of two reordered copies is kept, it prints alike once the keys are sorted
+        let mut known = Vec::new();
+        let unretrievable = built.as_ref().is_err_and(is_unretrievable);
+        let built = if all_read && (reordered || unretrievable) {
+            let patterns = patterns.map(PatternBudget::fresh);
+            let files = Sandbox {
+                root,
+                patterns: patterns.clone(),
+                ids: None,
+                read: None,
+            };
+            if reordered {
+                schema.sort_all_objects();
+            }
+            known = read_known(&ids, &uri, &schema, &files, reordered);
+            let built = build_known(&schema, &uri, files, &known);
+            if let Some(reason) = patterns.as_ref().and_then(PatternBudget::refusal) {
+                return Err(costly(reason));
+            }
+            built
+        } else {
+            built
+        };
         let validator = built.map_err(|error| {
             let mut message = compile_message(&schema, &error);
-            if within.is_some() && message.contains("regex") {
+            if confined && message.contains("regex") {
                 message.push_str(
                     " (a discovered config's schema may not use look-around or backreferences; \
                      pass --config or --schema)",
@@ -337,24 +405,99 @@ impl Schema {
                 message,
             }
         })?;
-        let cost = within
-            .is_some()
-            .then(|| {
-                cost::check(
-                    &schema,
-                    &uri,
-                    Sandbox {
-                        root,
-                        patterns: None,
-                        ids: None,
-                        read: None,
-                    },
-                )
-            })
-            .transpose()
-            .map_err(|refusal| costly(echo_display(&refusal, 4 * MESSAGE_LIMIT)))?;
-        Ok(Self { validator, cost })
+        Ok(Self {
+            validator,
+            schema,
+            known,
+        })
     }
+}
+
+/// Compiles `schema`, the document at `uri`, reading what is not in `registry` through `files`.
+/// A confined schema is one whose files are charged for their patterns.
+fn compile(
+    schema: &Json,
+    uri: &str,
+    files: Sandbox,
+    registry: Option<&Registry<'_>>,
+) -> Result<Validator, ValidationError<'static>> {
+    let confined = files.patterns.is_some();
+    let mut options = jsonschema::options()
+        .with_base_uri(uri.to_owned())
+        .with_retriever(files);
+    if let Some(registry) = registry {
+        options = options.with_registry(registry);
+    }
+    // Backtracking is bounded per match only, which strings times patterns multiplies
+    let options = if confined {
+        options.with_pattern_options(
+            PatternOptions::regex()
+                .size_limit(patterns::ENGINE_BYTES)
+                .dfa_size_limit(patterns::CACHE_BYTES),
+        )
+    } else {
+        options.with_pattern_options(
+            PatternOptions::fancy_regex().backtrack_limit(REGEX_BACKTRACK_LIMIT),
+        )
+    };
+    options.build(schema)
+}
+
+/// Each file that `ids` was told of, but for the root schema at `uri`, read through `files`,
+/// with the keys of its objects sorted if `sorted`. The root and every file read are charged to
+/// the pattern budget of `files`, which keeps a refusal; a file that cannot be read is left out,
+/// and the build reports it.
+fn read_known(
+    ids: &ids::DeclaredIds,
+    uri: &str,
+    schema: &Json,
+    files: &Sandbox,
+    sorted: bool,
+) -> Vec<(String, Resource)> {
+    if let Some(budget) = &files.patterns
+        && budget.charge(schema).is_err()
+    {
+        return Vec::new();
+    }
+    let draft = Draft::default().detect(schema);
+    let root = referencing::uri::from_str(uri).ok();
+    ids.served()
+        .into_iter()
+        .filter(|(served, _)| Some(served) != root.as_ref())
+        .filter_map(|(served, _)| {
+            let mut file = files.retrieve(&served).ok()?;
+            if sorted {
+                file.sort_all_objects();
+            }
+            let resource = draft.detect(&file).create_resource(file);
+            Some((served.as_str().to_owned(), resource))
+        })
+        .collect()
+}
+
+/// [`compile`] with the files of `known` and the schema registered ahead of the build.
+fn build_known(
+    schema: &Json,
+    uri: &str,
+    files: Sandbox,
+    known: &[(String, Resource)],
+) -> Result<Validator, ValidationError<'static>> {
+    let draft = Draft::default().detect(schema);
+    let mut registry = Registry::new()
+        .draft(draft)
+        .retriever(Arc::new(files.clone()) as Arc<dyn Retrieve>)
+        .add(uri, draft.create_resource(schema.clone()))?;
+    for (served, resource) in known {
+        registry = registry.add(served, resource.clone())?;
+    }
+    compile(schema, uri, files, Some(&registry.prepare()?))
+}
+
+fn is_unretrievable(error: &ValidationError<'_>) -> bool {
+    matches!(
+        error.kind(),
+        ValidationErrorKind::Referencing(referencing::Error::Unretrievable { .. })
+    )
 }
 
 /// Reads the files that a failed build did not get to, so that which ids are declared does not
@@ -448,6 +591,7 @@ fn percent_decode(path: &str) -> Option<String> {
 }
 
 /// Serves `$ref` targets from inside `root`, the canonical directory of the schema.
+#[derive(Clone)]
 struct Sandbox {
     root: PathBuf,
     /// Charged with the patterns of each file served, for a confined schema.
@@ -1181,7 +1325,7 @@ mod tests {
             ids: None,
             read: None,
         };
-        cost::check(schema, "file:///s.json", sandbox).unwrap()
+        cost::check(schema, "file:///s.json", sandbox, &[]).unwrap()
     }
 
     /// Line and column of every schema diagnostic of `yaml`.
@@ -1900,7 +2044,7 @@ mod tests {
         };
         let started = std::time::Instant::now();
         assert_eq!(
-            cost::check(&schema, "file:///s.json", sandbox).unwrap_err(),
+            cost::check(&schema, "file:///s.json", sandbox, &[]).unwrap_err(),
             cost::Refusal::TooComplex
         );
         assert!(started.elapsed() < std::time::Duration::from_secs(5));
@@ -2449,7 +2593,7 @@ mod tests {
                 ids: None,
                 read: None,
             };
-            let Ok(models) = cost::check(&schema, "file:///s.json", sandbox) else {
+            let Ok(models) = cost::check(&schema, "file:///s.json", sandbox, &[]) else {
                 continue;
             };
             let (validator, applications) = counting_validator(&schema);
@@ -2770,7 +2914,7 @@ mod tests {
             read: None,
         };
         assert_eq!(
-            cost::check(&schema, "file:///s.json", sandbox).unwrap_err(),
+            cost::check(&schema, "file:///s.json", sandbox, &[]).unwrap_err(),
             cost::Refusal::TooLarge
         );
     }
@@ -3101,21 +3245,73 @@ mod tests {
     }
 
     #[test]
-    fn an_id_that_one_file_alone_declares_twice_is_accepted() {
+    fn an_id_that_one_file_alone_declares_twice_is_refused() {
         let declaring = serde_json::json!({"$defs": {
             "s": {"$id": "urn:example:twice", "type": "string"},
             "i": {"$id": "urn:example:twice", "type": "integer"},
         }});
         let dir = TempDir::new().unwrap();
-        let loaded = load_files(
+        let message = load_files(
             dir.path(),
             &[
                 ("s.json", all_of_refs(&["a.json", "b.json"])),
                 ("a.json", declaring),
                 ("b.json", serde_json::json!({})),
             ],
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            message.contains("id 'urn:example:twice' is declared twice in"),
+            "{message}"
         );
-        loaded.unwrap();
+    }
+
+    /// A `$ref` to a file with a pointer makes `referencing` index the target under the URI of
+    /// the file, whatever ids the pointer passes, and `#` there resolves against that.
+    #[test]
+    fn ids_of_targets_named_by_a_file_and_a_pointer_resolve_against_the_file() {
+        let holding = |base: &str, kind: &str| {
+            serde_json::json!({
+                "properties": {"v": {"$ref": "#/components/holder/b"}},
+                "components": {"holder": {"$id": base, "b": {
+                    "$id": "b",
+                    "$defs": {"x": {"type": kind}},
+                    "$ref": "#/$defs/x"
+                }}}
+            })
+        };
+        let dir = TempDir::new().unwrap();
+        let files = [
+            (
+                "s.json",
+                all_of_refs(&["a.json#/components/holder/b", "c.json#/components/holder/b"]),
+            ),
+            ("a.json", holding("https://a.test/", "string")),
+            ("c.json", holding("https://c.test/", "integer")),
+        ];
+        for _ in 0..30 {
+            let message = load_files(dir.path(), &files).unwrap_err().to_string();
+            assert!(message.contains("/b' is declared by both"), "{message}");
+        }
+    }
+
+    #[test]
+    fn the_root_and_a_file_resolve_ids_embedded_in_each_other() {
+        let dir = TempDir::new().unwrap();
+        let root = serde_json::json!({
+            "$defs": {"r": {"$id": "urn:example:root", "type": "integer"}},
+            "allOf": [{"$ref": "a.json"}],
+            "properties": {"v": {"$ref": "urn:example:file"}}
+        });
+        let file = serde_json::json!({
+            "$defs": {"f": {"$id": "urn:example:file", "type": "string"}},
+            "properties": {"w": {"$ref": "urn:example:root"}}
+        });
+        let schema = load_files(dir.path(), &[("s.json", root), ("a.json", file)]).unwrap();
+        let linter = Linter::with_config(LintConfig::new().with_schema(Arc::new(schema)));
+        assert_eq!(linter.lint("v: x\nw: 1\n").unwrap(), []);
+        assert_eq!(linter.lint("v: 1\nw: x\n").unwrap().len(), 2);
     }
 
     #[test]

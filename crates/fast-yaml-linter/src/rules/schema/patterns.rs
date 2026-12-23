@@ -255,6 +255,11 @@ impl PatternBudget {
         }
     }
 
+    /// A budget of the same limit with nothing spent.
+    pub(super) fn fresh(&self) -> Self {
+        Self::with_limit(self.limit)
+    }
+
     /// Charges the patterns of `schema`, stopping at the first the budget cannot take.
     ///
     /// # Errors

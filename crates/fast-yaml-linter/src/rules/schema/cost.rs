@@ -34,7 +34,7 @@ use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
-use jsonschema::{Draft, Registry, Retrieve};
+use jsonschema::{Draft, Registry, Resource, Retrieve};
 use referencing::Resolver;
 use serde_json::{Map, Value as Json};
 
@@ -1343,19 +1343,24 @@ impl<'r> Walk<'r> {
 }
 
 /// Refuses `schema`, the document at `uri`, if validating one value against it can cost too much,
-/// and reports the cost of each state otherwise.
+/// and reports the cost of each state otherwise. The files of `known` are registered ahead, as
+/// for the validator; the others are read through `retriever`.
 pub(super) fn check(
     schema: &Json,
     uri: &str,
     retriever: impl Retrieve + 'static,
+    known: &[(String, Resource)],
 ) -> Result<CostModels, Refusal> {
     let draft = Draft::default().detect(schema);
-    let registry = Registry::new()
+    let mut builder = Registry::new()
         .draft(draft)
         .retriever(std::sync::Arc::new(retriever) as std::sync::Arc<dyn Retrieve>)
         .add(uri, draft.create_resource(schema.clone()))
-        .and_then(jsonschema::RegistryBuilder::prepare)
         .map_err(unresolved)?;
+    for (served, resource) in known {
+        builder = builder.add(served, resource.clone()).map_err(unresolved)?;
+    }
+    let registry = builder.prepare().map_err(unresolved)?;
     let base = referencing::uri::from_str(uri).map_err(unresolved)?;
     let (schema, resolver, draft) = registry
         .resolver(base)
