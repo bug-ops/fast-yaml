@@ -4,6 +4,8 @@
 //! unless [`LintConfig::schema`](crate::LintConfig::schema) holds a loaded [`Schema`].
 
 mod cost;
+mod error_bytes;
+mod ids;
 mod patterns;
 mod scans;
 
@@ -14,6 +16,7 @@ use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use fast_yaml_core::events::{Event, EventItem};
 use fast_yaml_core::fs::DisplayPath;
@@ -26,6 +29,7 @@ use serde_json::Value as Json;
 
 use crate::config::{CustomRuleCode, RuleConfigError};
 use crate::echo::{MESSAGE_LIMIT, echo, echo_display};
+use crate::rules::schema::error_bytes::ERROR_BYTES;
 use crate::rules::schema::patterns::PatternBudget;
 use crate::rules::{LintRule, RuleId, SourceRule};
 use crate::scan::lint_load_options;
@@ -48,6 +52,8 @@ const MAX_REPORTED_APPLICATIONS: usize = 2_000_000;
 /// half of the file bounds, as the file is listed twice.
 const MAX_LISTING_APPLICATIONS: usize = MAX_FILE_APPLICATIONS / 2;
 const MAX_LISTING_SCAN_BYTES: usize = MAX_FILE_SCAN_BYTES / 2;
+/// Most bytes of referenced files read after a failed build, to find a duplicate id.
+const MAX_REREAD_BYTES: u64 = MAX_SCHEMA_BYTES;
 /// jsonschema keeps a copy of the instance, path and pattern per failed combinator branch.
 const MAX_LISTED_BYTES: usize = 1 << 30;
 /// Schemas on the stack of the active marking visits of `unevaluated*`, scanned at each visit,
@@ -58,9 +64,6 @@ const STACK_PER_APPLICATION: usize = 64;
 const NAME_BYTES_PER_UNIT: usize = 32;
 /// Memory of one copied value beyond its text.
 const NODE_BYTES: usize = 64;
-/// Memory of one kept error beyond what it copies. Measured on jsonschema 0.65 (the
-/// `ValidationError` and its location allocations); measure again when it is bumped.
-const ERROR_BYTES: usize = 512;
 const REGEX_BACKTRACK_LIMIT: usize = 1_000_000;
 /// What the scanned bytes of a file are, in the refusals.
 const SCANNED: &str = "bytes scanned by pattern, format and other length-dependent checks";
@@ -110,7 +113,8 @@ pub enum SchemaError {
         #[source]
         source: serde_json::Error,
     },
-    /// The schema does not compile, including a `$ref` that is refused.
+    /// The schema does not compile, including a `$ref` that is refused and an `$id` that two of
+    /// its files declare different schemas under.
     #[error("invalid schema '{}': {message}", DisplayPath::new(.path))]
     Compile {
         /// The schema file.
@@ -202,7 +206,8 @@ impl SchemaFile {
 ///
 /// A `$ref` is resolved only to files inside the directory of the schema, after symlinks are
 /// followed; every other scheme is refused, so loading a schema never reaches the network or
-/// the rest of the file system.
+/// the rest of the file system. A schema in which two files declare different schemas under one
+/// `$id` is refused.
 pub struct Schema {
     validator: Validator,
     /// Set for a confined schema only, whose work per file is budgeted.
@@ -277,11 +282,17 @@ impl Schema {
         if let Some(budget) = &patterns {
             budget.charge(&schema).map_err(&costly)?;
         }
+        let ids = ids::DeclaredIds::new(&schema);
+        if let Ok(served) = referencing::uri::from_str(&uri) {
+            ids.declare(&served, &canonical);
+        }
         let options = jsonschema::options()
             .with_base_uri(uri.clone())
             .with_retriever(Sandbox {
                 root: root.clone(),
                 patterns: patterns.clone(),
+                ids: Some(ids.clone()),
+                read: None,
             });
         // Backtracking is bounded per match only, which strings times patterns multiplies
         let options = if within.is_some() {
@@ -295,10 +306,25 @@ impl Schema {
                 PatternOptions::fancy_regex().backtrack_limit(REGEX_BACKTRACK_LIMIT),
             )
         };
-        let validator = options.build(&schema).map_err(|error| {
+        let built = options.build(&schema);
+        // Which files a failed build has read depends on the order of retrieval
+        let all_read = if built.is_err() {
+            // A refusal for cost ends the reading
             if let Some(reason) = patterns.as_ref().and_then(PatternBudget::refusal) {
-                return costly(reason);
+                return Err(costly(reason));
             }
+            read_rest(&ids, &uri, &schema, &root)
+        } else {
+            true
+        };
+        // Before the compile error, which can depend on the file that was kept
+        if all_read && let Some(clash) = ids.clash() {
+            return Err(SchemaError::Compile {
+                path: path.to_owned(),
+                message: clash.to_string(),
+            });
+        }
+        let validator = built.map_err(|error| {
             let mut message = compile_message(&schema, &error);
             if within.is_some() && message.contains("regex") {
                 message.push_str(
@@ -320,6 +346,8 @@ impl Schema {
                     Sandbox {
                         root,
                         patterns: None,
+                        ids: None,
+                        read: None,
                     },
                 )
             })
@@ -327,6 +355,20 @@ impl Schema {
             .map_err(|refusal| costly(echo_display(&refusal, 4 * MESSAGE_LIMIT)))?;
         Ok(Self { validator, cost })
     }
+}
+
+/// Reads the files that a failed build did not get to, so that which ids are declared does not
+/// depend on the order of retrieval. `false` if they are too large for all to be read.
+fn read_rest(ids: &ids::DeclaredIds, uri: &str, schema: &Json, root: &Path) -> bool {
+    let read = Arc::new(AtomicU64::new(0));
+    let files = Sandbox {
+        root: root.to_owned(),
+        patterns: None,
+        ids: Some(ids.clone()),
+        read: Some(Arc::clone(&read)),
+    };
+    ids.declare_rest(uri, schema, files);
+    read.load(Ordering::Relaxed) <= MAX_REREAD_BYTES
 }
 
 /// A root `$id` with another scheme is what relative references resolve against, so a refusal
@@ -410,6 +452,10 @@ struct Sandbox {
     root: PathBuf,
     /// Charged with the patterns of each file served, for a confined schema.
     patterns: Option<PatternBudget>,
+    /// Told the URIs of each file served, where a duplicate is to be refused.
+    ids: Option<ids::DeclaredIds>,
+    /// Counts the bytes of the files, and refuses those past [`MAX_REREAD_BYTES`].
+    read: Option<Arc<AtomicU64>>,
 }
 
 impl Retrieve for Sandbox {
@@ -432,9 +478,24 @@ impl Retrieve for Sandbox {
         if !target.starts_with(&self.root) {
             return Err(refused().into());
         }
-        let schema: Json = serde_json::from_slice(&read_bounded(&target)?)?;
+        let too_much = || "too many bytes of referenced files";
+        let spent = |read: &AtomicU64| read.load(Ordering::Relaxed) > MAX_REREAD_BYTES;
+        if self.read.as_deref().is_some_and(spent) {
+            return Err(too_much().into());
+        }
+        let text = read_bounded(&target)?;
+        if let Some(read) = &self.read {
+            read.fetch_add(text.len() as u64, Ordering::Relaxed);
+            if spent(read) {
+                return Err(too_much().into());
+            }
+        }
+        let schema: Json = serde_json::from_slice(&text)?;
         if let Some(budget) = &self.patterns {
             budget.charge(&schema)?;
+        }
+        if let Some(ids) = &self.ids {
+            ids.declare(uri, &target);
         }
         Ok(schema)
     }
@@ -1088,6 +1149,8 @@ impl Walker<'_, '_> {
 
 #[cfg(test)]
 mod budget_tests;
+#[cfg(test)]
+mod version_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1115,6 +1178,8 @@ mod tests {
         let sandbox = Sandbox {
             root: PathBuf::new(),
             patterns: None,
+            ids: None,
+            read: None,
         };
         cost::check(schema, "file:///s.json", sandbox).unwrap()
     }
@@ -1830,6 +1895,8 @@ mod tests {
         let sandbox = Sandbox {
             root: PathBuf::new(),
             patterns: None,
+            ids: None,
+            read: None,
         };
         let started = std::time::Instant::now();
         assert_eq!(
@@ -2379,6 +2446,8 @@ mod tests {
             let sandbox = Sandbox {
                 root: PathBuf::new(),
                 patterns: None,
+                ids: None,
+                read: None,
             };
             let Ok(models) = cost::check(&schema, "file:///s.json", sandbox) else {
                 continue;
@@ -2697,6 +2766,8 @@ mod tests {
         let sandbox = Sandbox {
             root: PathBuf::new(),
             patterns: None,
+            ids: None,
+            read: None,
         };
         assert_eq!(
             cost::check(&schema, "file:///s.json", sandbox).unwrap_err(),
@@ -2713,5 +2784,364 @@ mod tests {
         // The schema and its branch each visit the mapping
         let scanned = usage(&model, &[document]).scanned_bytes;
         assert_eq!(scanned, 2 * (1 + (1 << 20) / NAME_BYTES_PER_UNIT));
+    }
+
+    /// Writes `files`, then loads the first as the schema.
+    fn load_files(dir: &Path, files: &[(&str, Json)]) -> Result<Schema, SchemaError> {
+        for (name, content) in files {
+            fs::write(dir.join(name), content.to_string()).unwrap();
+        }
+        Schema::load(&dir.join(files[0].0))
+    }
+
+    fn all_of_refs(refs: &[&str]) -> Json {
+        let refs: Vec<Json> = refs
+            .iter()
+            .map(|r| serde_json::json!({"$ref": r}))
+            .collect();
+        serde_json::json!({"allOf": refs})
+    }
+
+    /// Which of the two files `referencing` keeps changes from run to run (#923).
+    #[test]
+    fn an_id_that_two_referenced_files_declare_is_refused() {
+        let declaring = |name: &str, kind: &str| {
+            serde_json::json!({
+                "$id": format!("https://example.test/{name}"),
+                "$defs": {"d": {"$id": "dup", "type": kind}},
+                "properties": {"v": {"$ref": "dup"}}
+            })
+        };
+        let dir = TempDir::new().unwrap();
+        let files = [
+            ("s.json", all_of_refs(&["a.json", "b.json"])),
+            ("a.json", declaring("a", "string")),
+            ("b.json", declaring("b", "integer")),
+        ];
+        let messages: std::collections::BTreeSet<String> = (0..30)
+            .map(|_| load_files(dir.path(), &files).unwrap_err().to_string())
+            .collect();
+        assert_eq!(messages.len(), 1, "{messages:?}");
+        let message = messages.first().unwrap();
+        assert!(
+            message.contains("id 'https://example.test/dup' is declared by both"),
+            "{message}"
+        );
+        let (a, b) = (
+            message.find("a.json").unwrap(),
+            message.find("b.json").unwrap(),
+        );
+        assert!(a < b, "{message}");
+    }
+
+    /// `id` is the keyword of draft 4, and a confined schema is refused alike.
+    #[test]
+    fn a_draft_4_id_declared_twice_is_refused_for_a_confined_schema() {
+        let declaring = |kind: &str| serde_json::json!({"definitions": {"d": {"id": "urn:example:dup", "type": kind}}});
+        let dir = TempDir::new().unwrap();
+        let mut root = all_of_refs(&["a.json", "b.json"]);
+        root["$schema"] = "http://json-schema.org/draft-04/schema#".into();
+        for (name, content) in [
+            ("s.json", root),
+            ("a.json", declaring("string")),
+            ("b.json", declaring("integer")),
+        ] {
+            fs::write(dir.path().join(name), content.to_string()).unwrap();
+        }
+        let message = SchemaFile::new(dir.path().join("s.json"))
+            .confined_to(dir.path())
+            .load()
+            .unwrap_err()
+            .to_string();
+        assert!(message.contains("id 'urn:example:dup'"), "{message}");
+    }
+
+    /// `referencing` reads ids where a JSON pointer leads too, outside the subschema keywords.
+    #[test]
+    fn an_id_declared_twice_where_only_a_pointer_leads_is_refused() {
+        let holding = |d: Json| serde_json::json!({"components": {"d": d}});
+        let dir = TempDir::new().unwrap();
+        let files = [
+            (
+                "s.json",
+                all_of_refs(&["a.json#/components/d", "b.json#/components/d"]),
+            ),
+            (
+                "a.json",
+                holding(serde_json::json!({
+                    "$id": "dup",
+                    "$defs": {"x": {"type": "string"}},
+                    "properties": {"v": {"$ref": "dup#/$defs/x"}}
+                })),
+            ),
+            (
+                "b.json",
+                holding(serde_json::json!({"$id": "dup", "$defs": {"x": {"type": "integer"}}})),
+            ),
+        ];
+        for _ in 0..30 {
+            let message = load_files(dir.path(), &files).unwrap_err().to_string();
+            assert!(message.contains("/dup' is declared by both"), "{message}");
+        }
+    }
+
+    /// The build stops at the URI it cannot retrieve, which can be before it read both files.
+    #[test]
+    fn a_duplicate_is_reported_whatever_else_the_build_fails_on() {
+        let declaring = |kind: &str| {
+            let dup = serde_json::json!({"$id": "https://example.test/dup", "type": kind});
+            serde_json::json!({"$defs": {"d": dup}})
+        };
+        let dir = TempDir::new().unwrap();
+        let files = [
+            (
+                "s.json",
+                all_of_refs(&["a.json", "b.json", "https://example.test/dup"]),
+            ),
+            ("a.json", declaring("string")),
+            ("b.json", declaring("integer")),
+        ];
+        for _ in 0..30 {
+            let message = load_files(dir.path(), &files).unwrap_err().to_string();
+            assert!(message.contains("/dup' is declared by both"), "{message}");
+        }
+    }
+
+    #[test]
+    fn an_id_equal_to_the_uri_of_another_file_is_refused() {
+        let dir = TempDir::new().unwrap();
+        let message = load_files(
+            dir.path(),
+            &[
+                ("s.json", all_of_refs(&["a.json", "b.json"])),
+                (
+                    "a.json",
+                    serde_json::json!({"$defs": {"d": {"$id": "b.json"}}}),
+                ),
+                ("b.json", serde_json::json!({})),
+            ],
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            message.contains("/b.json' is declared by both"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn an_id_of_the_root_file_declared_again_is_refused() {
+        let root = serde_json::json!({
+            "$defs": {"d": {"$id": "urn:example:dup"}},
+            "$ref": "a.json"
+        });
+        let other = serde_json::json!({"$defs": {"d": {"$id": "urn:example:dup", "type": "null"}}});
+        let dir = TempDir::new().unwrap();
+        let message = load_files(dir.path(), &[("s.json", root), ("a.json", other)])
+            .unwrap_err()
+            .to_string();
+        assert!(message.contains("id 'urn:example:dup'"), "{message}");
+    }
+
+    /// The pointer of `a.json`, read first, waits for the id that the pointer of `b.json` finds,
+    /// and only it leads to the second declaration.
+    #[test]
+    fn a_pointer_into_an_id_found_through_another_pointer_is_followed() {
+        let dir = TempDir::new().unwrap();
+        let message = load_files(
+            dir.path(),
+            &[
+                ("s.json", all_of_refs(&["a.json", "b.json", "c.json"])),
+                (
+                    "a.json",
+                    serde_json::json!({"$ref": "urn:example:late#/components/inner"}),
+                ),
+                (
+                    "b.json",
+                    serde_json::json!({
+                        "$ref": "#/components/holder",
+                        "components": {"holder": {
+                            "$id": "urn:example:late",
+                            "components": {"inner": {"$id": "urn:example:dup"}}
+                        }}
+                    }),
+                ),
+                (
+                    "c.json",
+                    serde_json::json!({"$id": "urn:example:dup", "type": "null"}),
+                ),
+            ],
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(message.contains("id 'urn:example:dup'"), "{message}");
+    }
+
+    /// Separately bundled files that share a dependency: whichever copy is kept, it is the same.
+    #[test]
+    fn identical_copies_under_one_id_are_accepted() {
+        let bundling = |name: &str| {
+            let common =
+                serde_json::json!({"$id": "https://example.test/common", "type": "string"});
+            serde_json::json!({
+                "$defs": {"common": common},
+                "properties": {name: {"$ref": "https://example.test/common"}}
+            })
+        };
+        let dir = TempDir::new().unwrap();
+        let files = [
+            ("s.json", all_of_refs(&["a.json", "b.json"])),
+            ("a.json", bundling("a")),
+            ("b.json", bundling("b")),
+        ];
+        for _ in 0..30 {
+            let schema = Arc::new(load_files(dir.path(), &files).unwrap());
+            let linter = Linter::with_config(LintConfig::new().with_schema(schema));
+            assert_eq!(linter.lint("a: x\nb: y\n").unwrap(), []);
+            assert_eq!(linter.lint("a: 1\nb: 2\n").unwrap().len(), 2);
+        }
+    }
+
+    /// The same text means another schema under another draft.
+    #[test]
+    fn identical_copies_under_two_drafts_are_refused() {
+        let bundling = |meta: &str| {
+            serde_json::json!({
+                "$schema": meta,
+                "definitions": {"d": {"$id": "urn:example:dup", "type": "string"}}
+            })
+        };
+        let dir = TempDir::new().unwrap();
+        let files = [
+            ("s.json", all_of_refs(&["a.json", "b.json"])),
+            (
+                "a.json",
+                bundling("http://json-schema.org/draft-07/schema#"),
+            ),
+            (
+                "b.json",
+                bundling("https://json-schema.org/draft/2020-12/schema"),
+            ),
+        ];
+        for _ in 0..30 {
+            let message = load_files(dir.path(), &files).unwrap_err().to_string();
+            assert!(message.contains("id 'urn:example:dup'"), "{message}");
+        }
+    }
+
+    /// Two files that declare one id differently, then a file with `third`.
+    fn clashing_beside(third: Json) -> [(&'static str, Json); 3] {
+        let declaring = |kind: &str| serde_json::json!({"$defs": {"d": {"$id": "urn:example:dup", "type": kind}}});
+        [
+            ("a.json", declaring("string")),
+            ("b.json", declaring("integer")),
+            ("c.json", third),
+        ]
+    }
+
+    /// A refusal for cost is the end of the reading.
+    #[test]
+    fn a_schema_refused_for_its_patterns_is_not_read_further() {
+        let dir = TempDir::new().unwrap();
+        let files = clashing_beside(serde_json::json!({"pattern": "[a-z]{2000}"}));
+        let root = all_of_refs(&["a.json", "b.json", "c.json"]);
+        for (name, content) in files.into_iter().chain([("s.json", root)]) {
+            fs::write(dir.path().join(name), content.to_string()).unwrap();
+        }
+        for _ in 0..30 {
+            let refused = Schema::load_with(
+                &dir.path().join("s.json"),
+                Some(dir.path()),
+                PatternBudget::with_limit(1 << 10),
+            );
+            assert_matches!(refused, Err(SchemaError::Costly { .. }));
+        }
+    }
+
+    /// Past the bound on what is read again, the failure of the build is the one reported.
+    #[test]
+    fn what_is_read_after_a_failed_build_is_bounded() {
+        let dir = TempDir::new().unwrap();
+        let filler = serde_json::json!({"title": "x".repeat(3 << 20)});
+        let root = all_of_refs(&[
+            "a.json",
+            "b.json",
+            "c.json",
+            "c.json?2",
+            "c.json?3",
+            "https://example.test/absent",
+        ]);
+        for (name, content) in clashing_beside(filler)
+            .into_iter()
+            .chain([("s.json", root)])
+        {
+            fs::write(dir.path().join(name), content.to_string()).unwrap();
+        }
+        for _ in 0..10 {
+            let message = Schema::load(&dir.path().join("s.json"))
+                .unwrap_err()
+                .to_string();
+            assert!(!message.contains("declared by both"), "{message}");
+        }
+    }
+
+    #[test]
+    fn a_file_served_under_several_uris_is_not_a_duplicate_of_itself() {
+        let declaring = serde_json::json!({"$defs": {"d": {"$id": "urn:example:one"}}});
+        let dir = TempDir::new().unwrap();
+        let loaded = load_files(
+            dir.path(),
+            &[
+                ("s.json", all_of_refs(&["a.json", "a.json?2", "b.json"])),
+                ("a.json", declaring),
+                ("b.json", serde_json::json!({})),
+            ],
+        );
+        loaded.unwrap();
+    }
+
+    #[test]
+    fn an_id_that_one_file_alone_declares_twice_is_accepted() {
+        let declaring = serde_json::json!({"$defs": {
+            "s": {"$id": "urn:example:twice", "type": "string"},
+            "i": {"$id": "urn:example:twice", "type": "integer"},
+        }});
+        let dir = TempDir::new().unwrap();
+        let loaded = load_files(
+            dir.path(),
+            &[
+                ("s.json", all_of_refs(&["a.json", "b.json"])),
+                ("a.json", declaring),
+                ("b.json", serde_json::json!({})),
+            ],
+        );
+        loaded.unwrap();
+    }
+
+    #[test]
+    fn one_declaration_of_each_id_is_accepted() {
+        let dir = TempDir::new().unwrap();
+        // One file read again under its id, one relative id under two bases, an anchor in two
+        // files, and ids that are only data
+        let common = |base: &str| {
+            serde_json::json!({
+                "$id": format!("https://{base}.test/root"),
+                "$defs": {"d": {"$id": "leaf", "$anchor": "here"}},
+                "enum": [{"$id": "https://example.test/data"}],
+                "examples": [{"$id": "https://example.test/data"}]
+            })
+        };
+        load_files(
+            dir.path(),
+            &[
+                (
+                    "s.json",
+                    all_of_refs(&["a.json", "a.json#/$defs/d", "b.json"]),
+                ),
+                ("a.json", common("a")),
+                ("b.json", common("b")),
+            ],
+        )
+        .unwrap();
     }
 }

@@ -57,8 +57,13 @@ description = "Lint-level allowances match the reviewed list, and the gate rejec
 run = ["scripts/check-unsafe-allow.sh", "scripts/check-unsafe-allow.sh --self-test"]
 
 [tasks."test:release-scripts"]
-description = "The release version and distribution checks reject known violations (CI: Release Scripts)"
-run = ["bash scripts/release-version.sh --self-test", "bash scripts/check-python-dist.sh --self-test"]
+description = "The release version, distribution, wheel smoke and npm publish scripts reject known violations (CI: Release Scripts)"
+run = [
+  "bash scripts/release-version.sh --self-test",
+  "bash scripts/check-python-dist.sh --self-test",
+  "sh scripts/smoke-wheels.sh --self-test",
+  "bash scripts/publish-npm.sh --self-test",
+]
 
 [tasks."lint:clippy-hack"]
 description = "Clippy and a dev-dependency-free check over the feature powerset of the non-FFI crates (CI: Clippy Feature Powerset)"

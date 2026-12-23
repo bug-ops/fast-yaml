@@ -155,7 +155,8 @@ export declare class Linter {
    * # Errors
    *
    * Returns an error if the YAML cannot be parsed, the source exceeds `maxInputBytes`
-   * (default 100 MiB), or the directory of `path` does not exist.
+   * (default 100 MiB), the directory of `path` does not exist, or `source` or `path` holds a
+   * lone surrogate (`InvalidArg`).
    */
   lint(source: string, path?: string | undefined | null): Array<Diagnostic>
 }
@@ -195,7 +196,8 @@ export declare class Mark {
    *
    * # Errors
    *
-   * Returns an `InvalidArg` error if `line` or `column` is not an integer in `0..=4294967295`.
+   * Returns an `InvalidArg` error if `line` or `column` is not an integer in `0..=4294967295`,
+   * or if `name` holds a lone surrogate.
    */
   constructor(name: string, line: number, column: number)
   /**
@@ -374,6 +376,10 @@ export declare enum FileErrorKind {
  *
  * Array of `FormatResult` objects
  *
+ * # Errors
+ *
+ * Throws if an option is invalid or a path holds a lone surrogate (`InvalidArg`).
+ *
  * # Example
  *
  * ```javascript
@@ -402,6 +408,11 @@ export declare function formatFiles(paths: Array<string>, config?: BatchConfig |
  * # Returns
  *
  * `BatchResult` with changed/unchanged counts; refused files are listed in its errors
+ *
+ * # Errors
+ *
+ * Throws, before any file is touched, if an option is invalid or a path or `baseDir` holds a
+ * lone surrogate (`InvalidArg`).
  *
  * # Example
  *
@@ -465,7 +476,8 @@ export interface InPlaceOptions {
  * # Errors
  *
  * Returns an error if the YAML cannot be parsed, the source exceeds `maxInputBytes`
- * (default 100 MiB), or the directory of `path` does not exist.
+ * (default 100 MiB), the directory of `path` does not exist, or a string of `source`, `path` or
+ * `config` holds a lone surrogate (`InvalidArg`).
  *
  * # Example
  *
@@ -554,6 +566,7 @@ export interface LintConfig {
  * Throws an error if:
  * - The YAML is invalid
  * - Input exceeds size limit (100MB)
+ * - The input holds a lone surrogate (`InvalidArg`)
  *
  * # Example
  *
@@ -586,6 +599,7 @@ export declare function load(yamlStr: string, options?: LoadOptions | undefined 
  * Throws an error if:
  * - The YAML is invalid
  * - Input exceeds size limit (100MB)
+ * - The input holds a lone surrogate (`InvalidArg`)
  *
  * # Example
  *
@@ -707,7 +721,8 @@ export interface ParallelConfig {
  *
  * # Errors
  *
- * Throws if parsing fails or limits exceeded
+ * Throws if parsing fails, limits are exceeded, or the input holds a lone surrogate (`InvalidArg`;
+ * the message gives its UTF-16 position)
  *
  * # Performance
  *
@@ -742,6 +757,11 @@ export declare function parseParallel(yamlStr: string, config?: ParallelConfig |
  *
  * Promise resolving to array of parsed YAML documents
  *
+ * # Errors
+ *
+ * The promise rejects where `parseParallel` would throw, a lone surrogate included. A `yamlStr`
+ * that is not a string throws at the call.
+ *
  * # Example
  *
  * ```javascript
@@ -767,6 +787,10 @@ export declare function parseParallelAsync(yamlStr: string, config?: ParallelCon
  * # Returns
  *
  * `BatchResult` with processing statistics
+ *
+ * # Errors
+ *
+ * Throws if an option is invalid or a path holds a lone surrogate (`InvalidArg`).
  *
  * # Example
  *
@@ -885,6 +909,7 @@ export declare function safeDumpAll(documents: Array<unknown>, options?: DumpOpt
  * - A `!!set` member has a non-null value, a `<<` key is repeated in one mapping, or two keys differ in
  *   YAML but share a JavaScript property name (`1` and `"1"`); the message carries the position
  * - Input exceeds size limit (100MB)
+ * - The input holds a lone surrogate (`InvalidArg`; the message gives its UTF-16 position)
  *
  * # Security
  *
@@ -920,6 +945,7 @@ export declare function safeLoad(yamlStr: string, options?: LoadOptions | undefi
  * Throws an error if:
  * - The YAML is invalid
  * - Input exceeds size limit (100MB)
+ * - The input holds a lone surrogate (`InvalidArg`; the message gives its UTF-16 position)
  * - `maxDepth`, `maxAliasBytes`, `maxScanAhead` or `maxDocuments` is not an integer within its range
  *
  * # Security

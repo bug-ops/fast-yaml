@@ -6,9 +6,12 @@
 
 #![allow(unsafe_code, reason = "raw napi access; SAFETY at each block")]
 
+use crate::text::decode_argument;
 use napi::{
     Error, Result, Status, ValueType,
-    bindgen_prelude::{Array, FromNapiValue, Object, TypeName, ValidateNapiValue, sys},
+    bindgen_prelude::{
+        Array, FromNapiValue, Object, TypeName, Utf16String, ValidateNapiValue, sys,
+    },
 };
 use serde_json::{Map, Number, Value};
 
@@ -20,6 +23,9 @@ const MAX_NODES: usize = 100_000;
 /// A rule configuration read from JavaScript under depth and node limits.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuleInput(pub Value);
+
+/// How an error names a string of the configuration.
+const STRING_NAME: &str = "a string in rules";
 
 struct RawValue(sys::napi_value);
 
@@ -101,7 +107,10 @@ impl Converter {
                 ValueType::BigInt => Err(invalid_arg(
                     "BigInt is not supported in rule configuration, use a number".to_owned(),
                 )),
-                ValueType::String => Ok(Value::String(String::from_napi_value(env, value)?)),
+                ValueType::String => {
+                    let units = Utf16String::from_napi_value(env, value)?;
+                    decode_argument(&units, STRING_NAME).map(Value::String)
+                }
                 ValueType::Object => self.convert_object(value, depth),
                 other => Err(invalid_arg(format!(
                     "unsupported value of type '{other}' in rule configuration"
@@ -143,9 +152,10 @@ impl Converter {
         self.reserve(keys.len() as usize)?;
         let mut map = Map::new();
         for index in 0..keys.len() {
-            let Some(key) = keys.get::<String>(index)? else {
+            let Some(units) = keys.get::<Utf16String>(index)? else {
                 continue;
             };
+            let key = decode_argument(&units, STRING_NAME)?;
             if let Some(RawValue(item)) = object.get(&key)? {
                 // SAFETY: `item` is a property handle of `object` in the same `env`.
                 map.insert(key, unsafe { self.convert(item, depth + 1)? });
