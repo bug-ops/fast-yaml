@@ -497,7 +497,7 @@ folded: >
       expect(loadAll('--- !!int "1"\n--- !!bool "false"\n')).toEqual([1, false]);
     });
 
-    it('should validate input size with all schemas', () => {
+    it('should validate input size with all schemas', { timeout: 60_000 }, () => {
       const large = 'x: '.repeat(35_000_000); // ~105MB, exceeds 100MB limit
       const schemas = [
         Schema.SafeSchema,

@@ -6,6 +6,7 @@
 mod cost;
 mod error_bytes;
 mod ids;
+mod meter;
 mod patterns;
 mod scans;
 
@@ -24,12 +25,16 @@ use fast_yaml_core::limits::{ParseLimits, StreamBudget};
 use fast_yaml_core::{NormalizedInput, Parser, Value, resolve_scalar, value_to_json};
 use jsonschema::error::ValidationErrorKind;
 use jsonschema::paths::LocationSegment;
-use jsonschema::{PatternOptions, Retrieve, Uri, ValidationError, Validator};
+use jsonschema::{
+    Draft, PatternCache, PatternOptions, Registry, Resource, Retrieve, Uri, ValidationError,
+    Validator,
+};
 use serde_json::Value as Json;
 
 use crate::config::{CustomRuleCode, RuleConfigError};
 use crate::echo::{MESSAGE_LIMIT, echo, echo_display};
 use crate::rules::schema::error_bytes::ERROR_BYTES;
+use crate::rules::schema::meter::{MeteredSchema, Run};
 use crate::rules::schema::patterns::PatternBudget;
 use crate::rules::{LintRule, RuleId, SourceRule};
 use crate::scan::lint_load_options;
@@ -38,6 +43,10 @@ use crate::{DiagnosticSink, Finding, LintConfig, LintContext, OneBased, Severity
 
 /// Largest schema file read, the root one and each referenced one.
 const MAX_SCHEMA_BYTES: u64 = 4 << 20;
+/// The most schemas one path of a document may nest for it to be validated through the meter,
+/// which bounds work and not the stack, of which jsonschema takes a few KiB for each schema in a
+/// debug build. A tagged union nests about 4 for each level of a document.
+const MAX_METERED_NESTING: usize = 256;
 /// Most subschema applications one file may need against a confined schema.
 const MAX_FILE_APPLICATIONS: usize = 50_000_000;
 /// Most bytes that the patterns, formats and other length-dependent checks of a confined schema
@@ -113,8 +122,8 @@ pub enum SchemaError {
         #[source]
         source: serde_json::Error,
     },
-    /// The schema does not compile, including a `$ref` that is refused and an `$id` that two of
-    /// its files declare different schemas under.
+    /// The schema does not compile, including a `$ref` that is refused and an `$id` that two
+    /// different schemas are declared under, in one of its files or in two.
     #[error("invalid schema '{}': {message}", DisplayPath::new(.path))]
     Compile {
         /// The schema file.
@@ -134,24 +143,27 @@ pub enum SchemaError {
 /// more than 10 000 subschemas to one value, as a branching recursion does. Each value is charged
 /// with what the schemas that can apply at its path cost, and a mapping with one application more
 /// for each of their `patternProperties` patterns, even an empty one.
-/// A file whose values would together need
-/// more than 50 000 000 applications is reported instead of validated, and so is one that does not
-/// match its schema and needs more than 2 000 000, or has a document whose errors are estimated to
-/// hold more than 1 GiB. A file is reported as well when its values would be read for more than
-/// 512 MiB in
-/// all by patterns, formats, content and length checks, `const`, `enum`, `uniqueItems` and, for
-/// integers too long for 64 bits, the numeric keywords (256 MiB if it does not match its schema,
-/// as listing the errors reads it again). A file that does not match is also reported if listing
-/// its errors once needs more than 25 000 000 applications, counting that a failing `anyOf` or
-/// `oneOf` applies everything below it once more. The scanned bytes include each member name of a
-/// mapping, once for each time a subschema with `properties` looks it up: one unit and one more for
-/// every 8 names, and the bytes of long names that differ only in the middle. `format: regex` is
-/// also charged for every pair of a group name and a group, and a name or number of the schema
-/// longer than 64 bytes costs further applications. The values that `unevaluatedProperties` and `unevaluatedItems` validate again
-/// are counted again in both budgets, and the walks that mark what they cover are charged by the
-/// schemas they visit and by every member name or item they read there. A schema whose patterns
-/// would need more than 512 MiB to compile and match, or a pattern that no bounded state machine
-/// can search, is refused at load, the files it references included.
+/// A file whose values would together need more than 50 000 000 applications is validated only
+/// for as long as what it reads keeps within that bound: every read is counted as the most
+/// applications one value of the file can need, so that it is accepted if it matches, and
+/// reported instead if the reads run out. Such a file is not validated at all if one path of it
+/// could nest more than 256 schemas. A file is also reported if it does not match its
+/// schema and needs more than 2 000 000, or has a document whose errors are estimated to hold
+/// more than 1 GiB. A file is reported as well when its values would be read for more than 512
+/// MiB in all by patterns, formats, content and length checks, `const`, `enum`, `uniqueItems`
+/// and, for integers too long for 64 bits, the numeric keywords (256 MiB if it does not match
+/// its schema, as listing the errors reads it again). A file that does not match is also
+/// reported if listing its errors once needs more than 25 000 000 applications, counting that a
+/// failing `anyOf` or `oneOf` applies everything below it once more. The scanned bytes include
+/// each member name of a mapping, once for each time a subschema with `properties` looks it up:
+/// one unit and one more for every 8 names, and the bytes of long names that differ only in the
+/// middle. `format: regex` is also charged for every pair of a group name and a group, and a
+/// name or number of the schema longer than 64 bytes costs further applications. The values
+/// that `unevaluatedProperties` and `unevaluatedItems` validate again are counted again in both
+/// budgets, and the walks that mark what they cover are charged by the schemas they visit and
+/// by every member name or item they read there. A schema whose patterns would need more than
+/// 512 MiB to compile and match, or a pattern that no bounded state machine can search, is
+/// refused at load, the files it references included.
 ///
 /// # Examples
 ///
@@ -206,12 +218,22 @@ impl SchemaFile {
 ///
 /// A `$ref` is resolved only to files inside the directory of the schema, after symlinks are
 /// followed; every other scheme is refused, so loading a schema never reaches the network or
-/// the rest of the file system. A schema in which two files declare different schemas under one
-/// `$id` is refused.
+/// the rest of the file system. A schema that declares different schemas under one `$id`, in
+/// one file or in two, is refused.
+///
+/// An `$id` embedded in a referenced file resolves too, unless only a JSON pointer leads to it,
+/// as one under a keyword that holds no subschema, or the referenced files total more than
+/// 4 MiB.
 pub struct Schema {
     validator: Validator,
     /// Set for a confined schema only, whose work per file is budgeted.
-    cost: Option<cost::CostModels>,
+    confined: Option<Box<Confined>>,
+}
+
+/// What budgeting the work of a confined schema takes.
+struct Confined {
+    cost: cost::CostModels,
+    metered: MeteredSchema,
 }
 
 impl fmt::Debug for Schema {
@@ -273,44 +295,102 @@ impl Schema {
             source,
         })?;
         let root = canonical.parent().map_or_default(Path::to_owned);
-        let uri = file_uri(&canonical);
+        let patterns = within.is_some().then_some(budget);
+        let Compiled {
+            validator,
+            schema,
+            known,
+            cache,
+        } = Compiled::new(path, &canonical, schema, patterns.as_ref())?;
+        let confined = patterns
+            .map(|patterns| {
+                let uri = file_uri(&canonical);
+                let (cost, registry) = check_cost(&schema, &uri, root, &known, &patterns.fresh())
+                    .map_err(|reason| SchemaError::Costly {
+                    path: path.to_owned(),
+                    reason,
+                })?;
+                let metered = MeteredSchema::new(schema, uri, registry, cache);
+                Ok::<_, SchemaError>(Box::new(Confined { cost, metered }))
+            })
+            .transpose()?;
+        Ok(Self {
+            validator,
+            confined,
+        })
+    }
+}
+
+/// [`cost::check`] of a confined schema in the directory `root`. The files it reads are compiled
+/// by the metered validator, and can have changed since they were charged, so they are charged to
+/// `patterns` again.
+fn check_cost(
+    schema: &Json,
+    uri: &str,
+    root: PathBuf,
+    known: &[(String, Resource)],
+    patterns: &PatternBudget,
+) -> Result<(cost::CostModels, Registry<'static>), String> {
+    patterns.charge(schema)?;
+    let files = Sandbox {
+        root,
+        patterns: Some(patterns.clone()),
+        ids: None,
+        read: None,
+    };
+    let checked = cost::check(schema, uri, files, known);
+    if let Some(reason) = patterns.refusal() {
+        return Err(reason);
+    }
+    checked.map_err(|refusal| echo_display(&refusal, 4 * MESSAGE_LIMIT))
+}
+
+/// A schema compiled from its files.
+struct Compiled {
+    validator: Validator,
+    /// The root schema, its keys sorted if copies of one id differ in their order.
+    schema: Json,
+    /// The files registered ahead of the build, none if it read them as it went.
+    known: Vec<(String, Resource)>,
+    /// The compiled patterns of the validator.
+    cache: PatternCache,
+}
+
+impl Compiled {
+    /// Compiles `schema`, the content of the file `canonical` that was named `path`. `patterns`
+    /// is the budget of a confined schema.
+    fn new(
+        path: &Path,
+        canonical: &Path,
+        mut schema: Json,
+        patterns: Option<&PatternBudget>,
+    ) -> Result<Self, SchemaError> {
+        let root = canonical.parent().map_or_default(Path::to_owned);
+        let uri = file_uri(canonical);
+        let confined = patterns.is_some();
         let costly = |reason: String| SchemaError::Costly {
             path: path.to_owned(),
             reason,
         };
-        let patterns = within.is_some().then_some(budget);
-        if let Some(budget) = &patterns {
+        if let Some(budget) = patterns {
             budget.charge(&schema).map_err(&costly)?;
         }
         let ids = ids::DeclaredIds::new(&schema);
         if let Ok(served) = referencing::uri::from_str(&uri) {
-            ids.declare(&served, &canonical);
+            ids.declare(&served, canonical);
         }
-        let options = jsonschema::options()
-            .with_base_uri(uri.clone())
-            .with_retriever(Sandbox {
-                root: root.clone(),
-                patterns: patterns.clone(),
-                ids: Some(ids.clone()),
-                read: None,
-            });
-        // Backtracking is bounded per match only, which strings times patterns multiplies
-        let options = if within.is_some() {
-            options.with_pattern_options(
-                PatternOptions::regex()
-                    .size_limit(patterns::ENGINE_BYTES)
-                    .dfa_size_limit(patterns::CACHE_BYTES),
-            )
-        } else {
-            options.with_pattern_options(
-                PatternOptions::fancy_regex().backtrack_limit(REGEX_BACKTRACK_LIMIT),
-            )
+        let files = Sandbox {
+            root: root.clone(),
+            patterns: patterns.cloned(),
+            ids: Some(ids.clone()),
+            read: None,
         };
-        let built = options.build(&schema);
+        let cache = PatternCache::new();
+        let built = compile(&schema, &uri, files, &cache, None);
         // Which files a failed build has read depends on the order of retrieval
         let all_read = if built.is_err() {
             // A refusal for cost ends the reading
-            if let Some(reason) = patterns.as_ref().and_then(PatternBudget::refusal) {
+            if let Some(reason) = patterns.and_then(PatternBudget::refusal) {
                 return Err(costly(reason));
             }
             read_rest(&ids, &uri, &schema, &root)
@@ -318,15 +398,43 @@ impl Schema {
             true
         };
         // Before the compile error, which can depend on the file that was kept
-        if all_read && let Some(clash) = ids.clash() {
-            return Err(SchemaError::Compile {
-                path: path.to_owned(),
-                message: clash.to_string(),
-            });
-        }
+        let reordered = match all_read.then(|| ids.compare(canonical, &schema)) {
+            Some(ids::Declarations::Clash(clash)) => {
+                return Err(SchemaError::Compile {
+                    path: path.to_owned(),
+                    message: clash.to_string(),
+                });
+            }
+            Some(ids::Declarations::Reordered) => true,
+            Some(ids::Declarations::Alike) | None => false,
+        };
+        // An id embedded in a referenced file resolves only once that file is registered, and
+        // whichever of two reordered copies is kept, it prints alike once the keys are sorted
+        let mut known = Vec::new();
+        let unretrievable = built.as_ref().is_err_and(is_unretrievable);
+        let built = if all_read && (reordered || unretrievable) {
+            let patterns = patterns.map(PatternBudget::fresh);
+            let files = Sandbox {
+                root,
+                patterns: patterns.clone(),
+                ids: None,
+                read: None,
+            };
+            if reordered {
+                schema.sort_all_objects();
+            }
+            known = read_known(&ids, &uri, &schema, &files, reordered);
+            let built = build_known(&schema, &uri, files, &cache, &known);
+            if let Some(reason) = patterns.as_ref().and_then(PatternBudget::refusal) {
+                return Err(costly(reason));
+            }
+            built
+        } else {
+            built
+        };
         let validator = built.map_err(|error| {
             let mut message = compile_message(&schema, &error);
-            if within.is_some() && message.contains("regex") {
+            if confined && message.contains("regex") {
                 message.push_str(
                     " (a discovered config's schema may not use look-around or backreferences; \
                      pass --config or --schema)",
@@ -337,24 +445,106 @@ impl Schema {
                 message,
             }
         })?;
-        let cost = within
-            .is_some()
-            .then(|| {
-                cost::check(
-                    &schema,
-                    &uri,
-                    Sandbox {
-                        root,
-                        patterns: None,
-                        ids: None,
-                        read: None,
-                    },
-                )
-            })
-            .transpose()
-            .map_err(|refusal| costly(echo_display(&refusal, 4 * MESSAGE_LIMIT)))?;
-        Ok(Self { validator, cost })
+        Ok(Self {
+            validator,
+            schema,
+            known,
+            cache,
+        })
     }
+}
+
+/// Compiles `schema`, the document at `uri`, reading what is not in `registry` through `files`.
+/// A confined schema is one whose files are charged for their patterns.
+fn compile(
+    schema: &Json,
+    uri: &str,
+    files: Sandbox,
+    cache: &PatternCache,
+    registry: Option<&Registry<'_>>,
+) -> Result<Validator, ValidationError<'static>> {
+    let confined = files.patterns.is_some();
+    let mut options = jsonschema::options()
+        .with_base_uri(uri.to_owned())
+        .with_retriever(files)
+        .with_pattern_cache(cache.clone());
+    if let Some(registry) = registry {
+        options = options.with_registry(registry);
+    }
+    // Backtracking is bounded per match only, which strings times patterns multiplies
+    let options = if confined {
+        options.with_pattern_options(confined_patterns())
+    } else {
+        options.with_pattern_options(
+            PatternOptions::fancy_regex().backtrack_limit(REGEX_BACKTRACK_LIMIT),
+        )
+    };
+    options.build(schema)
+}
+
+/// How the patterns of a confined schema are matched.
+fn confined_patterns() -> PatternOptions<jsonschema::Regex> {
+    PatternOptions::regex()
+        .size_limit(patterns::ENGINE_BYTES)
+        .dfa_size_limit(patterns::CACHE_BYTES)
+}
+
+/// Each file that `ids` was told of, but for the root schema at `uri`, read through `files`,
+/// with the keys of its objects sorted if `sorted`. The root and every file read are charged to
+/// the pattern budget of `files`, which keeps a refusal; a file that cannot be read is left out,
+/// and the build reports it.
+fn read_known(
+    ids: &ids::DeclaredIds,
+    uri: &str,
+    schema: &Json,
+    files: &Sandbox,
+    sorted: bool,
+) -> Vec<(String, Resource)> {
+    if let Some(budget) = &files.patterns
+        && budget.charge(schema).is_err()
+    {
+        return Vec::new();
+    }
+    let draft = Draft::default().detect(schema);
+    let root = referencing::uri::from_str(uri).ok();
+    ids.served()
+        .into_iter()
+        .filter(|(served, _)| Some(served) != root.as_ref())
+        .filter_map(|(served, _)| {
+            let mut file = files.retrieve(&served).ok()?;
+            if sorted {
+                file.sort_all_objects();
+            }
+            let resource = draft.detect(&file).create_resource(file);
+            Some((served.as_str().to_owned(), resource))
+        })
+        .collect()
+}
+
+/// [`compile`] with the files of `known` and the schema registered ahead of the build.
+fn build_known(
+    schema: &Json,
+    uri: &str,
+    files: Sandbox,
+    cache: &PatternCache,
+    known: &[(String, Resource)],
+) -> Result<Validator, ValidationError<'static>> {
+    let draft = Draft::default().detect(schema);
+    let mut registry = Registry::new()
+        .draft(draft)
+        .retriever(Arc::new(files.clone()) as Arc<dyn Retrieve>)
+        .add(uri, draft.create_resource(schema.clone()))?;
+    for (served, resource) in known {
+        registry = registry.add(served, resource.clone())?;
+    }
+    compile(schema, uri, files, cache, Some(&registry.prepare()?))
+}
+
+fn is_unretrievable(error: &ValidationError<'_>) -> bool {
+    matches!(
+        error.kind(),
+        ValidationErrorKind::Referencing(referencing::Error::Unretrievable { .. })
+    )
 }
 
 /// Reads the files that a failed build did not get to, so that which ids are declared does not
@@ -448,6 +638,7 @@ fn percent_decode(path: &str) -> Option<String> {
 }
 
 /// Serves `$ref` targets from inside `root`, the canonical directory of the schema.
+#[derive(Clone)]
 struct Sandbox {
     root: PathBuf,
     /// Charged with the patterns of each file served, for a confined schema.
@@ -564,18 +755,24 @@ fn check_documents(
     let documents: Vec<Value> =
         Parser::parse_normalized(input, &StreamBudget::new(limits), lint_load_options())
             .unwrap_or_default();
-    if let Some(cost) = &schema.cost
-        && let Some(reason) = over_budget(&schema.validator, cost, &documents)
-    {
-        let source = context.source_context();
-        let span = source.span_at(source.line_start(OneBased::FIRST), 1);
-        sink.push(Finding::new(
-            format!(
-                "schema validation refused: {reason} (discovered config); pass --config or --schema"
-            ),
-            span,
-        ));
-        return;
+    if let Some(confined) = &schema.confined {
+        let metered = Some(&confined.metered);
+        match over_budget(&schema.validator, &confined.cost, metered, &documents) {
+            Verdict::Validate => {}
+            Verdict::Valid => return,
+            Verdict::Refused(reason) => {
+                let source = context.source_context();
+                let span = source.span_at(source.line_start(OneBased::FIRST), 1);
+                sink.push(Finding::new(
+                    format!(
+                        "schema validation refused: {reason} (discovered config); \
+                         pass --config or --schema"
+                    ),
+                    span,
+                ));
+                return;
+            }
+        }
     }
     let validator = &schema.validator;
     let mut nodes = Nodes::default();
@@ -646,12 +843,26 @@ impl Messages {
     }
 }
 
-/// Why a confined schema does not report on `documents`, if their cost is over a budget.
+/// What the budgets of a confined schema allow for a file.
+#[derive(Debug, PartialEq, Eq)]
+enum Verdict {
+    /// Within the budgets, so the file is validated.
+    Validate,
+    /// Past the static bound of applications, but `metered` found every document valid.
+    Valid,
+    /// Why the schema does not report on the file.
+    Refused(String),
+}
+
+/// Whether the cost of `documents` is within the budgets. A file past the static bound of
+/// applications alone is validated by `metered`, which counts what is read, unless validating it
+/// could nest more than [`MAX_METERED_NESTING`] schemas.
 fn over_budget(
     validator: &Validator,
     cost: &cost::CostModels,
+    metered: Option<&MeteredSchema>,
     documents: &[Value],
-) -> Option<String> {
+) -> Verdict {
     let usage = usage(&cost.validity, documents);
     // The file is named only when it is over a budget without what the schema adds
     let named = |alone: bool, file: String| {
@@ -662,41 +873,79 @@ fn over_budget(
         }
     };
     let merged = cost.merges.comparisons / cost::NAMES_PER_UNIT;
+    let merged_bytes = cost.merges.bytes / NAME_BYTES_PER_UNIT;
+    let scans_too_much = usage.scanned_bytes.saturating_add(merged_bytes) > MAX_FILE_SCAN_BYTES;
+    let too_many_applications = || {
+        format!(
+            "the file needs more than {}",
+            schema_applications(MAX_FILE_APPLICATIONS)
+        )
+    };
+    // Each bound examined is an application, and the walk was cut short, so nothing else of it
+    // says what a meter may take on
+    if usage.too_many_bounds {
+        return Verdict::Refused(too_many_applications());
+    }
     if usage.file_applications.saturating_add(merged) > MAX_FILE_APPLICATIONS {
-        return Some(named(
+        // The meter bounds the applications only, so the scans and the stack need their own bounds
+        if let Some(metered) = metered
+            && !scans_too_much
+            && usage.nesting <= MAX_METERED_NESTING
+        {
+            let units =
+                MAX_FILE_APPLICATIONS.saturating_sub(merged) / usage.value_applications.max(1);
+            match metered.run(documents, units) {
+                Run::Valid => return Verdict::Valid,
+                Run::Invalid => return not_listed(&schema_applications(MAX_REPORTED_APPLICATIONS)),
+                Run::Unknown => {}
+            }
+        }
+        return Verdict::Refused(named(
             usage.file_applications > MAX_FILE_APPLICATIONS,
-            format!("the file needs more than {MAX_FILE_APPLICATIONS} schema applications"),
+            too_many_applications(),
         ));
     }
-    let merged = cost.merges.bytes / NAME_BYTES_PER_UNIT;
-    if usage.scanned_bytes.saturating_add(merged) > MAX_FILE_SCAN_BYTES {
-        return Some(named(
+    if scans_too_much {
+        return Verdict::Refused(named(
             usage.scanned_bytes > MAX_FILE_SCAN_BYTES,
             format!("the file needs more than {MAX_FILE_SCAN_BYTES} {SCANNED}"),
         ));
     }
     let listing = if usage.listed_applications > MAX_REPORTED_APPLICATIONS {
-        format!("{MAX_REPORTED_APPLICATIONS} schema applications")
+        schema_applications(MAX_REPORTED_APPLICATIONS)
     } else if let Some(listing) = over_listing_budget(&cost.listing, documents) {
         listing
     } else if usage.document_bytes > MAX_LISTED_BYTES {
         format!("{MAX_LISTED_BYTES} bytes of errors")
     } else {
-        return None;
+        return Verdict::Validate;
     };
     // A document without a JSON form is one diagnostic, whatever the schema
     let invalid = documents
         .iter()
         .any(|value| value_to_json(value).is_ok_and(|json| !validator.is_valid(&json)));
-    invalid.then(|| {
-        format!("the file does not match the schema, and listing why needs more than {listing}")
-    })
+    if invalid {
+        not_listed(&listing)
+    } else {
+        Verdict::Validate
+    }
+}
+
+fn schema_applications(count: usize) -> String {
+    format!("{count} schema applications")
+}
+
+/// The refusal of a file that does not match, whose errors would take more than `bound` to list.
+fn not_listed(bound: &str) -> Verdict {
+    Verdict::Refused(format!(
+        "the file does not match the schema, and listing why needs more than {bound}"
+    ))
 }
 
 /// The bound that listing the errors of `documents` once could pass, if they do not match.
 fn over_listing_budget(listing: &cost::CostModel, documents: &[Value]) -> Option<String> {
     let usage = usage(listing, documents);
-    if usage.file_applications > MAX_LISTING_APPLICATIONS {
+    if usage.too_many_bounds || usage.file_applications > MAX_LISTING_APPLICATIONS {
         Some(format!("{MAX_LISTING_APPLICATIONS} schema applications"))
     } else if usage.scanned_bytes > MAX_LISTING_SCAN_BYTES {
         Some(format!("{MAX_LISTING_SCAN_BYTES} {SCANNED}"))
@@ -714,10 +963,19 @@ struct Usage {
     file_applications: usize,
     /// Applications without the rescans of `unevaluated*`, which keep no errors.
     listed_applications: usize,
+    /// The most applications one value needs with no walk from outside it, a key being a value
+    /// of its own.
+    value_applications: usize,
+    /// The most schemas on one path of a document, from its root to a value or its key, which
+    /// validating it holds on the stack at once.
+    nesting: usize,
     document_bytes: usize,
     /// Bytes of strings and keys the schemas scan, which is time of its own: a scan costs by
     /// length, not by application.
     scanned_bytes: usize,
+    /// The walk stopped, having examined more length bounds than [`MAX_FILE_APPLICATIONS`]; the
+    /// other counts cover only what it reached.
+    too_many_bounds: bool,
 }
 
 /// One value still to be charged.
@@ -733,6 +991,8 @@ struct Pending<'v, 'm> {
     key_scans: usize,
     /// Schemas on the stack of the marking visits of the enclosing values.
     stack: usize,
+    /// The schemas of its ancestors, which are on the stack while it is validated.
+    nesting: usize,
     /// Summed cost of the ancestors.
     above: usize,
     /// Length of its path, and of the key it is under as an error copies it.
@@ -822,6 +1082,19 @@ fn scan_bytes(pending: &Pending<'_, '_>) -> usize {
     value.saturating_add(pending.key_scans)
 }
 
+/// The length bounds examined to charge the text of one value, and the keys of what it holds.
+fn bounds_examined(model: &cost::CostModel, pending: &Pending<'_, '_>) -> usize {
+    let keys = match pending.value {
+        Value::Mapping(entries) => entries.len(),
+        Value::Set(members) => members.len(),
+        Value::String(_) => return pending.state.length_bounds(),
+        _ => return 0,
+    };
+    pending.state.keys().map_or(0, |names| {
+        keys.saturating_mul(model.state(names.state).length_bounds())
+    })
+}
+
 /// Queues what `parent` holds, each value with the state and the walks that apply to it.
 fn queue_children<'v, 'm>(
     pending: &mut Vec<Pending<'v, 'm>>,
@@ -830,6 +1103,7 @@ fn queue_children<'v, 'm>(
     through: usize,
 ) {
     let (state, walks, path) = (parent.state, parent.walks, parent.path);
+    let nesting = parent.nesting.saturating_add(state.depth());
     let keys = state
         .keys()
         .map(|keys| (model.state(keys.state), keys.walks(walks)));
@@ -864,6 +1138,7 @@ fn queue_children<'v, 'm>(
                 .saturating_add(compared)
                 .saturating_add(visits.saturating_mul(1 + name.len() / NAME_BYTES_PER_UNIT)),
             stack,
+            nesting,
             above: through,
             path: path + 2 * name.len() + 1,
             key: json_len(name),
@@ -880,6 +1155,7 @@ fn queue_children<'v, 'm>(
                     key_state: None,
                     key_scans: visits,
                     stack,
+                    nesting,
                     above: through,
                     path: path + 21,
                     key: 0,
@@ -898,10 +1174,13 @@ fn queue_children<'v, 'm>(
 
 /// The usage of `documents`, each value charged with the cost of its state: its applications, and
 /// the bytes its errors and those of its ancestors, which copy it, could hold. Stops once the
-/// file is over [`MAX_FILE_APPLICATIONS`] or [`MAX_FILE_SCAN_BYTES`].
+/// file is over [`MAX_FILE_SCAN_BYTES`]; past [`MAX_FILE_APPLICATIONS`] it goes on, as such a
+/// file can still be validated through a meter, until the length bounds examined pass that too:
+/// a bound that does not count a string takes time and charges nothing.
 fn usage(model: &cost::CostModel, documents: &[Value]) -> Usage {
     let mut usage = Usage::default();
     let mut pending = Vec::new();
+    let mut bounds = 0_usize;
     for document in documents {
         let (mut applications, mut listed) = (0_usize, 0_usize);
         let (mut bytes, mut scanned) = (0_usize, 0_usize);
@@ -912,6 +1191,7 @@ fn usage(model: &cost::CostModel, documents: &[Value]) -> Usage {
             key_state: None,
             key_scans: 0,
             stack: 0,
+            nesting: 0,
             above: 0,
             path: 0,
             key: 0,
@@ -920,6 +1200,20 @@ fn usage(model: &cost::CostModel, documents: &[Value]) -> Usage {
             let kind = kind_of(next.value);
             let stack = next.stack.saturating_add(next.state.depth());
             let visits = next.state.visits(kind, next.walks);
+            let own = next
+                .state
+                .visits(kind, 0)
+                .saturating_mul(1 + stack / STACK_PER_APPLICATION)
+                .saturating_add(next.state.applications(kind, 0));
+            let name = next
+                .key_state
+                .map_or(0, |(names, _)| names.applications(cost::Kind::Scalar, 0));
+            usage.value_applications = usage.value_applications.max(own).max(name);
+            let key_depth = next.key_state.map_or(0, |(names, _)| names.depth());
+            usage.nesting = usage.nesting.max(
+                next.nesting
+                    .saturating_add(next.state.depth().max(key_depth)),
+            );
             applications = applications
                 .saturating_add(next.state.applications(kind, next.walks))
                 .saturating_add(visits.saturating_mul(1 + stack / STACK_PER_APPLICATION));
@@ -929,12 +1223,9 @@ fn usage(model: &cost::CostModel, documents: &[Value]) -> Usage {
                     applications.saturating_add(names.applications(cost::Kind::Scalar, walks));
                 listed = listed.saturating_add(names.cost());
             }
-            if usage.file_applications.saturating_add(applications) > MAX_FILE_APPLICATIONS {
-                usage.file_applications = usage.file_applications.saturating_add(applications);
-                return usage;
-            }
             scanned = scanned.saturating_add(scan_bytes(&next));
             if usage.scanned_bytes.saturating_add(scanned) > MAX_FILE_SCAN_BYTES {
+                usage.file_applications = usage.file_applications.saturating_add(applications);
                 usage.scanned_bytes = usage.scanned_bytes.saturating_add(scanned);
                 return usage;
             }
@@ -959,6 +1250,11 @@ fn usage(model: &cost::CostModel, documents: &[Value]) -> Usage {
                     (ERROR_BYTES + NODE_BYTES + next.key + next.path + names.longest())
                         .saturating_mul(names.cost()),
                 );
+            }
+            bounds = bounds.saturating_add(bounds_examined(model, &next));
+            if bounds > MAX_FILE_APPLICATIONS {
+                usage.too_many_bounds = true;
+                return usage;
             }
             queue_children(&mut pending, model, &next, through);
         }
@@ -1181,7 +1477,21 @@ mod tests {
             ids: None,
             read: None,
         };
-        cost::check(schema, "file:///s.json", sandbox).unwrap()
+        cost::check(schema, "file:///s.json", sandbox, &[])
+            .unwrap()
+            .0
+    }
+
+    /// The refusal of the static bounds alone, without the meter.
+    fn static_refusal(
+        validator: &Validator,
+        cost: &cost::CostModels,
+        documents: &[Value],
+    ) -> Option<String> {
+        match over_budget(validator, cost, None, documents) {
+            Verdict::Refused(reason) => Some(reason),
+            Verdict::Validate | Verdict::Valid => None,
+        }
     }
 
     /// Line and column of every schema diagnostic of `yaml`.
@@ -1209,7 +1519,7 @@ mod tests {
         let over = |values: usize, item: Value| {
             let half = |len| Value::Sequence(vec![item.clone(); len]);
             let documents = [half(values / 2), half(values - values / 2)];
-            over_budget(&validator, &model, &documents)
+            static_refusal(&validator, &model, &documents)
         };
         // Only objects need the names, so strings match and empty mappings do not
         let valid = || Value::String(String::new());
@@ -1276,9 +1586,9 @@ mod tests {
         let invalid = Value::Mapping(fast_yaml_core::Mapping::new());
         let document = Value::Sequence(vec![invalid; MAX_REPORTED_APPLICATIONS / 1000 * 3 / 4]);
         let one = std::slice::from_ref(&document);
-        assert_eq!(over_budget(&validator, &model, one), None);
+        assert_eq!(static_refusal(&validator, &model, one), None);
         let two = [document.clone(), document];
-        let reason = over_budget(&validator, &model, &two).unwrap();
+        let reason = static_refusal(&validator, &model, &two).unwrap();
         assert!(reason.contains("2000000 schema applications"), "{reason}");
     }
 
@@ -1292,7 +1602,7 @@ mod tests {
         let validator = jsonschema::validator_for(&schema).unwrap();
         let documents = [Value::Sequence(vec![Value::Int(1); 18_800])];
         // About 970 MB of errors in few enough applications
-        let reason = over_budget(&validator, &cost_models(&schema), &documents).unwrap();
+        let reason = static_refusal(&validator, &cost_models(&schema), &documents).unwrap();
         assert!(reason.contains("1073741824 bytes of errors"), "{reason}");
     }
 
@@ -1457,8 +1767,8 @@ mod tests {
             writeln!(spec, "  /r{path}:\n    get:\n      responses: {response}").unwrap();
         }
         let documents = Parser::parse_all(&spec).unwrap();
-        let model = schema.cost.as_ref().unwrap();
-        assert_eq!(over_budget(&schema.validator, model, &documents), None);
+        let model = &schema.confined.as_ref().unwrap().cost;
+        assert_eq!(static_refusal(&schema.validator, model, &documents), None);
     }
 
     #[test]
@@ -1595,8 +1905,11 @@ mod tests {
         let model = cost_models(&schema);
         let document = |len: usize| [Value::String("a".repeat(len))];
         // Nine patterns over 56 MiB, then over 57 MiB; the limit is 512 MiB
-        assert_eq!(over_budget(&validator, &model, &document(56 << 20)), None);
-        let reason = over_budget(&validator, &model, &document(57 << 20)).unwrap();
+        assert_eq!(
+            static_refusal(&validator, &model, &document(56 << 20)),
+            None
+        );
+        let reason = static_refusal(&validator, &model, &document(57 << 20)).unwrap();
         assert_eq!(
             reason,
             format!(
@@ -1734,8 +2047,8 @@ mod tests {
             [Value::Mapping(entries)]
         };
         // Nine patterns over 56 MiB of key, then over 57 MiB
-        assert_eq!(over_budget(&validator, &model, &key(56 << 20)), None);
-        let reason = over_budget(&validator, &model, &key(57 << 20)).unwrap();
+        assert_eq!(static_refusal(&validator, &model, &key(56 << 20)), None);
+        let reason = static_refusal(&validator, &model, &key(57 << 20)).unwrap();
         assert!(reason.contains("bytes scanned by pattern"), "{reason}");
     }
 
@@ -1749,9 +2062,9 @@ mod tests {
         let model = cost_models(&schema);
         // 40 MiB x 9 patterns is within the budget, but above half of it
         let valid = [Value::String("a".repeat(40 << 20))];
-        assert_eq!(over_budget(&validator, &model, &valid), None);
+        assert_eq!(static_refusal(&validator, &model, &valid), None);
         let invalid = [Value::String("A".repeat(40 << 20))];
-        let reason = over_budget(&validator, &model, &invalid).unwrap();
+        let reason = static_refusal(&validator, &model, &invalid).unwrap();
         assert!(reason.contains("listing why needs more than"), "{reason}");
     }
 
@@ -1817,7 +2130,7 @@ mod tests {
 
     fn refusal_of(schema: &Json, document: &Value) -> Option<String> {
         let validator = jsonschema::validator_for(schema).unwrap();
-        over_budget(
+        static_refusal(
             &validator,
             &cost_models(schema),
             std::slice::from_ref(document),
@@ -1900,7 +2213,7 @@ mod tests {
         };
         let started = std::time::Instant::now();
         assert_eq!(
-            cost::check(&schema, "file:///s.json", sandbox).unwrap_err(),
+            cost::check(&schema, "file:///s.json", sandbox, &[]).unwrap_err(),
             cost::Refusal::TooComplex
         );
         assert!(started.elapsed() < std::time::Duration::from_secs(5));
@@ -1968,7 +2281,7 @@ mod tests {
     }
 
     /// Built, not parsed: a tree this large on one line is over the parser's scan-ahead limit.
-    fn value_of(json: Json) -> Value {
+    pub(super) fn value_of(json: Json) -> Value {
         match json {
             Json::Object(members) => Value::Mapping(
                 members
@@ -2017,7 +2330,8 @@ mod tests {
     }
 
     /// A tagged union that closes recursion with `anyOf`/`oneOf` is charged as a marking walk,
-    /// which grows with each level (a known refusal, spec 014).
+    /// which grows with each level, past the static bound. What the validator reads grows far
+    /// more slowly, so the meter accepts a level more, up to the scan budget.
     #[test]
     fn recursion_composed_with_one_of_is_charged_as_a_marking_walk() {
         let schema = recursive_types(
@@ -2025,7 +2339,149 @@ mod tests {
             |_, base| serde_json::json!({"oneOf": [base, {"type": "null"}]}),
         );
         assert_eq!(refusal_of(&schema, &tree(1, 6, 2, false)), None);
-        assert!(refusal_of(&schema, &tree(1, 10, 2, false)).is_some());
+        assert!(refusal_of(&schema, &tree(1, 9, 2, false)).is_some());
+
+        let dir = TempDir::new().unwrap();
+        let loaded = confined(dir.path(), &schema.to_string()).unwrap();
+        let compiled = loaded.confined.as_ref().unwrap();
+        let metered = Some(&compiled.metered);
+        let verdict = |depth| {
+            let documents = [tree(1, depth, 2, false)];
+            over_budget(&loaded.validator, &compiled.cost, metered, &documents)
+        };
+        assert_eq!(verdict(9), Verdict::Valid);
+        assert!(matches!(verdict(10), Verdict::Refused(reason) if reason.contains("applications")));
+
+        // A value without a JSON form is refused, and is no mismatch
+        let documents = [tree(1, 9, 2, false), yaml(".nan")];
+        let without_form = over_budget(&loaded.validator, &compiled.cost, metered, &documents);
+        assert!(
+            matches!(&without_form, Verdict::Refused(reason)
+                if reason.starts_with("the file needs more than 50000000")),
+            "{without_form:?}"
+        );
+
+        // The metered validator reads no file, so it compiles what the cost check read
+        fs::write(dir.path().join("t.json"), schema.to_string()).unwrap();
+        let split = confined(dir.path(), r#"{"$ref": "t.json"}"#).unwrap();
+        fs::remove_file(dir.path().join("t.json")).unwrap();
+        let compiled = split.confined.as_ref().unwrap();
+        let documents = [tree(1, 9, 2, false)];
+        assert_eq!(compiled.metered.run(&documents, usize::MAX), Run::Valid);
+    }
+
+    #[test]
+    fn a_file_past_the_static_bound_is_not_metered_past_the_nesting_limit() {
+        let mut definitions = serde_json::Map::new();
+        for i in 0..MAX_METERED_NESTING {
+            let next = serde_json::json!({"$ref": format!("#/$defs/m{}", i + 1)});
+            definitions.insert(format!("m{i}"), next);
+        }
+        definitions.insert(
+            format!("m{MAX_METERED_NESTING}"),
+            serde_json::json!({"allOf": vec![true; 9_000]}),
+        );
+        let schema = serde_json::json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "items": {"$ref": "#/$defs/m0"},
+            "$defs": definitions
+        });
+        let dir = TempDir::new().unwrap();
+        let loaded = confined(dir.path(), &schema.to_string()).unwrap();
+        let compiled = loaded.confined.as_ref().unwrap();
+        let documents = [value_of(Json::Array(vec![Json::Null; 6_000]))];
+
+        let found = usage(&compiled.cost.validity, &documents);
+        assert!(found.file_applications > MAX_FILE_APPLICATIONS);
+        assert!(found.nesting > MAX_METERED_NESTING);
+        assert!(found.nesting < MAX_METERED_NESTING + 8, "{}", found.nesting);
+
+        let metered = Some(&compiled.metered);
+        let verdict = over_budget(&loaded.validator, &compiled.cost, metered, &documents);
+        assert!(matches!(verdict, Verdict::Refused(reason) if reason.contains("applications")));
+        assert!(!compiled.metered.is_built());
+    }
+
+    fn on_stack<T: Send>(bytes: usize, run: impl FnOnce() -> T + Send) -> T {
+        std::thread::scope(|scope| {
+            std::thread::Builder::new()
+                .stack_size(bytes)
+                .spawn_scoped(scope, run)
+                .unwrap()
+                .join()
+                .unwrap()
+        })
+    }
+
+    /// The meter builds its validator when a file needs it, on whatever thread lints the file,
+    /// and building recurses as deep as the schema nests, reached by the file or not.
+    #[test]
+    fn a_file_metered_on_a_worker_stack_builds_a_deeply_nested_schema() {
+        let mut definitions = serde_json::Map::new();
+        for i in 0..300 {
+            let next = serde_json::json!({"$ref": format!("#/$defs/m{}", i + 1)});
+            definitions.insert(
+                format!("m{i}"),
+                serde_json::json!({"unevaluatedProperties": {}, "if": next}),
+            );
+        }
+        definitions.insert("m300".into(), serde_json::json!({}));
+        let schema = serde_json::json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {"deep": {"$ref": "#/$defs/m0"}},
+            "$defs": definitions
+        });
+        let dir = TempDir::new().unwrap();
+        // The thread of the CLI, which loads the schema
+        let loaded = on_stack(8 << 20, || {
+            confined(dir.path(), &schema.to_string()).unwrap()
+        });
+        let compiled = loaded.confined.as_ref().unwrap();
+        let documents = [value_of(serde_json::json!({}))];
+        let run = on_stack(2 << 20, || compiled.metered.run(&documents, usize::MAX));
+        assert_eq!(run, Run::Valid);
+    }
+
+    /// A lone length bound that does not count a string scans nothing of it, so only the number of
+    /// bounds examined says what walking the file costs past the static bound.
+    #[test]
+    fn a_walk_examining_too_many_length_bounds_stops_and_refuses() {
+        let bounds: Vec<Json> = (0..9_000)
+            .map(|i| serde_json::json!({"minLength": i + 2}))
+            .collect();
+        let strings = serde_json::json!({
+            "items": {"items": {"$ref": "#/$defs/bounds"}},
+            "$defs": {"bounds": {"allOf": bounds}}
+        });
+        let keys = serde_json::json!({
+            "items": {"propertyNames": {"allOf": bounds}}
+        });
+        let aliased = |node: String| format!("- &a {node}\n{}", "- *a\n".repeat(199));
+        let items = format!("[{}]", vec!["a"; 100].join(","));
+        let names: Vec<String> = (0..100).map(|i| format!("k{i}: 1")).collect();
+        let names = format!("{{{}}}", names.join(","));
+        for (schema, node, refuse) in [(strings, items, true), (keys, names, false)] {
+            let dir = TempDir::new().unwrap();
+            let loaded = confined(dir.path(), &schema.to_string()).unwrap();
+            let compiled = loaded.confined.as_ref().unwrap();
+            let documents = [yaml(&aliased(node))];
+            let walked = usage(&compiled.cost.validity, &documents);
+            assert!(walked.too_many_bounds);
+            assert!(
+                walked.file_applications <= 2 * MAX_FILE_APPLICATIONS,
+                "the walk went on for {} applications",
+                walked.file_applications
+            );
+            // Once is enough for the verdict: each walk takes seconds in a debug build
+            if refuse {
+                let metered = Some(&compiled.metered);
+                let verdict = over_budget(&loaded.validator, &compiled.cost, metered, &documents);
+                assert!(
+                    matches!(&verdict, Verdict::Refused(reason) if reason.contains("applications")),
+                    "{verdict:?}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -2067,7 +2523,8 @@ mod tests {
         // Best of three, per charged byte
         let per_byte = |schema: &Json| {
             let schema = confined(dir.path(), &schema.to_string()).unwrap();
-            let charged = usage(&schema.cost.as_ref().unwrap().validity, &documents).scanned_bytes;
+            let charged =
+                usage(&schema.confined.as_ref().unwrap().cost.validity, &documents).scanned_bytes;
             let taken = (0..3)
                 .map(|_| {
                     let started = std::time::Instant::now();
@@ -2292,21 +2749,21 @@ mod tests {
     }
 
     /// A xorshift generator, so that the cases are the same on every run.
-    struct Rng(u64);
+    pub(super) struct Rng(u64);
 
     impl Rng {
-        fn new(seed: u64) -> Self {
+        pub(super) fn new(seed: u64) -> Self {
             Self(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1)
         }
 
-        fn below(&mut self, bound: u64) -> u64 {
+        pub(super) fn below(&mut self, bound: u64) -> u64 {
             self.0 ^= self.0 << 13;
             self.0 ^= self.0 >> 7;
             self.0 ^= self.0 << 17;
             (self.0 >> 11) % bound
         }
 
-        fn one_in(&mut self, odds: u64) -> bool {
+        pub(super) fn one_in(&mut self, odds: u64) -> bool {
             self.below(odds) == 0
         }
     }
@@ -2314,7 +2771,7 @@ mod tests {
     /// A schema of the applicators the cost model follows, every object counted. A `$ref` only
     /// targets `$defs` from `from` on, so that no cycle applies in place; `properties` lift the
     /// limit, which makes the recursions.
-    fn random_schema(rng: &mut Rng, depth: u64, defs: u64, from: u64) -> Json {
+    pub(super) fn random_schema(rng: &mut Rng, depth: u64, defs: u64, from: u64) -> Json {
         let mut schema = serde_json::json!({"x-count": true});
         if rng.one_in(3) {
             schema["type"] = "object".into();
@@ -2380,7 +2837,7 @@ mod tests {
         schema
     }
 
-    fn random_instance(rng: &mut Rng, depth: u64) -> Json {
+    pub(super) fn random_instance(rng: &mut Rng, depth: u64) -> Json {
         if depth == 0 || rng.one_in(5) {
             return 1.into();
         }
@@ -2400,11 +2857,11 @@ mod tests {
     }
 
     /// Counts the applications of the schema objects that hold it.
-    struct Count(Arc<AtomicUsize>);
+    pub(super) struct Count(pub(super) Arc<AtomicUsize>);
 
     impl<'i> jsonschema::Keyword<'i> for Count {
         fn validate(&self, instance: &'i Json) -> Result<(), ValidationError<'i>> {
-            self.is_valid(instance);
+            <Self as jsonschema::Keyword>::is_valid(self, instance);
             Ok(())
         }
 
@@ -2449,7 +2906,7 @@ mod tests {
                 ids: None,
                 read: None,
             };
-            let Ok(models) = cost::check(&schema, "file:///s.json", sandbox) else {
+            let Ok((models, _)) = cost::check(&schema, "file:///s.json", sandbox, &[]) else {
                 continue;
             };
             let (validator, applications) = counting_validator(&schema);
@@ -2770,7 +3227,7 @@ mod tests {
             read: None,
         };
         assert_eq!(
-            cost::check(&schema, "file:///s.json", sandbox).unwrap_err(),
+            cost::check(&schema, "file:///s.json", sandbox, &[]).unwrap_err(),
             cost::Refusal::TooLarge
         );
     }
@@ -3101,21 +3558,73 @@ mod tests {
     }
 
     #[test]
-    fn an_id_that_one_file_alone_declares_twice_is_accepted() {
+    fn an_id_that_one_file_alone_declares_twice_is_refused() {
         let declaring = serde_json::json!({"$defs": {
             "s": {"$id": "urn:example:twice", "type": "string"},
             "i": {"$id": "urn:example:twice", "type": "integer"},
         }});
         let dir = TempDir::new().unwrap();
-        let loaded = load_files(
+        let message = load_files(
             dir.path(),
             &[
                 ("s.json", all_of_refs(&["a.json", "b.json"])),
                 ("a.json", declaring),
                 ("b.json", serde_json::json!({})),
             ],
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            message.contains("id 'urn:example:twice' is declared twice in"),
+            "{message}"
         );
-        loaded.unwrap();
+    }
+
+    /// A `$ref` to a file with a pointer makes `referencing` index the target under the URI of
+    /// the file, whatever ids the pointer passes, and `#` there resolves against that.
+    #[test]
+    fn ids_of_targets_named_by_a_file_and_a_pointer_resolve_against_the_file() {
+        let holding = |base: &str, kind: &str| {
+            serde_json::json!({
+                "properties": {"v": {"$ref": "#/components/holder/b"}},
+                "components": {"holder": {"$id": base, "b": {
+                    "$id": "b",
+                    "$defs": {"x": {"type": kind}},
+                    "$ref": "#/$defs/x"
+                }}}
+            })
+        };
+        let dir = TempDir::new().unwrap();
+        let files = [
+            (
+                "s.json",
+                all_of_refs(&["a.json#/components/holder/b", "c.json#/components/holder/b"]),
+            ),
+            ("a.json", holding("https://a.test/", "string")),
+            ("c.json", holding("https://c.test/", "integer")),
+        ];
+        for _ in 0..30 {
+            let message = load_files(dir.path(), &files).unwrap_err().to_string();
+            assert!(message.contains("/b' is declared by both"), "{message}");
+        }
+    }
+
+    #[test]
+    fn the_root_and_a_file_resolve_ids_embedded_in_each_other() {
+        let dir = TempDir::new().unwrap();
+        let root = serde_json::json!({
+            "$defs": {"r": {"$id": "urn:example:root", "type": "integer"}},
+            "allOf": [{"$ref": "a.json"}],
+            "properties": {"v": {"$ref": "urn:example:file"}}
+        });
+        let file = serde_json::json!({
+            "$defs": {"f": {"$id": "urn:example:file", "type": "string"}},
+            "properties": {"w": {"$ref": "urn:example:root"}}
+        });
+        let schema = load_files(dir.path(), &[("s.json", root), ("a.json", file)]).unwrap();
+        let linter = Linter::with_config(LintConfig::new().with_schema(Arc::new(schema)));
+        assert_eq!(linter.lint("v: x\nw: 1\n").unwrap(), []);
+        assert_eq!(linter.lint("v: 1\nw: x\n").unwrap().len(), 2);
     }
 
     #[test]

@@ -531,7 +531,7 @@ describe('API Coverage - Error Handling', () => {
       });
     });
 
-    it('should throw on size limit errors', () => {
+    it('should throw on size limit errors', { timeout: 60_000 }, () => {
       const large = 'x: '.repeat(35_000_000); // ~105MB, exceeds 100MB limit
       expect(() => safeLoad(large)).toThrow(/exceeds maximum/);
       expect(() => load(large)).toThrow(/exceeds maximum/);

@@ -126,11 +126,12 @@ fn chain(outer: usize, closed: usize, plain: usize) -> Value {
     json!({"$schema": DRAFT, "items": items, "$defs": defs})
 }
 
-/// Guard: passes before the change.
+/// Depth 22 is accepted through the read meter, at about 2 000 reads (#895); at depth 23 the scans
+/// are over their budget.
 #[test]
-fn test_lint_refuses_tagged_union_chain_of_depth_22() {
+fn test_lint_refuses_tagged_union_chain_of_depth_23() {
     for all_of in [false, true] {
-        assert_refused(&lint(&union(all_of), &tree(22, 1)), APPLICATIONS);
+        assert_refused(&lint(&union(all_of), &tree(23, 1)), APPLICATIONS);
     }
 }
 

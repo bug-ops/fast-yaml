@@ -146,7 +146,7 @@ mise run lint:clippy      # a single task
 | `release:nodejs` | release build of the Node.js addon | NodeJS Build |
 | `coverage:rust`, `coverage:python`, `coverage:nodejs` | coverage runs | Code Coverage, Python Coverage, NodeJS Coverage |
 | `msrv` | `cargo hack check --rust-version --workspace --all-targets --all-features --locked` | Check MSRV |
-| `test:release-scripts` | self-tests of `scripts/release-version.sh`, `scripts/check-python-dist.sh`, `scripts/smoke-wheels.sh` and `scripts/publish-npm.sh` | Release Scripts |
+| `test:release-scripts` | self-tests of `scripts/release-version.sh`, `scripts/check-python-dist.sh`, `scripts/smoke-wheels.sh` and `scripts/publish-npm.sh`, and the version and uv pin gate on the current tree | Release Scripts |
 | `deny` | `cargo deny check`, plus an advisory check of the fuzz workspace | Security Audit |
 | `semver` | `cargo semver-checks` of `fast-yaml-core` (non-blocking) | Security Audit |
 | `secrets` | gitleaks over the whole git history | Secret Scan |
@@ -188,8 +188,9 @@ Environment names must not contain dots (`py3.12` would write into `.config/mise
    ```
 
 3. Verify with `mise install --locked`; confirm `git diff` touches only the intended lock entries.
-4. If CI needs the tool in a job, add it to that job's `install_args` in `.github/workflows/ci.yml`. Jobs set `MISE_TASK_RUN_AUTO_INSTALL=false`, so a tool missing from `install_args` fails the job instead of being installed silently.
-5. `jdx/mise-action` steps pin `version: 2026.10.25` (the mise release the lockfiles were generated with). Dependabot does not bump it: when regenerating lockfiles with a newer mise, change all occurrences in `.github/workflows/ci.yml` together and keep them equal to that mise version.
+4. When the uv version in `.config/mise/mise.lock` changes, set the same version in `UV_VERSION` of `.github/workflows/release.yml` and in `version:` of the `setup-uv` step of `.github/workflows/yaml-test-suite-xfail-bootstrap.yml`. `mise run test:release-scripts` fails until all three match.
+5. If CI needs the tool in a job, add it to that job's `install_args` in `.github/workflows/ci.yml`. Jobs set `MISE_TASK_RUN_AUTO_INSTALL=false`, so a tool missing from `install_args` fails the job instead of being installed silently.
+6. `jdx/mise-action` steps pin `version: 2026.10.25` (the mise release the lockfiles were generated with). Dependabot does not bump it: when regenerating lockfiles with a newer mise, change all occurrences in `.github/workflows/ci.yml` together and keep them equal to that mise version.
 
 To see what is stale, run `mise outdated`. A tool bump changes `.config/mise/mise.lock` (and the `.config/mise/mise.<env>.lock` files if a leg is affected); `.config/mise/**` is in the CI path filter, so such a PR runs the full pipeline.
 

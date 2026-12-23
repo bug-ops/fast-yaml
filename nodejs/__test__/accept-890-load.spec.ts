@@ -51,3 +51,31 @@ describe('mappings that turn from string keys to mixed keys (#890)', () => {
     expect(() => safeLoadAll(source)).toThrow('the same');
   });
 });
+
+describe('strings on both sides of the inline length (#902)', () => {
+  // The loader holds a string of up to 22 bytes inline and a longer one behind a pointer.
+  const texts = [
+    '',
+    'a'.repeat(22),
+    'b'.repeat(23),
+    'é'.repeat(11),
+    'é'.repeat(12),
+    'c'.repeat(300),
+  ];
+
+  it.each(texts)('keeps %j as a value, a key, an alias and a merged entry', (text) => {
+    const quoted = JSON.stringify(text);
+    const loaded = safeLoad(
+      `base: &b {${quoted}: &v ${quoted}}\nalias: *v\nmerged: {<<: *b}\nset: !!set {${quoted}}\n`
+    ) as { base: Node; alias: string; merged: Node; set: Node };
+    expect(loaded.base).toEqual({ [text]: text });
+    expect(loaded.alias).toBe(text);
+    expect(loaded.merged).toEqual({ [text]: text });
+    expect(Object.keys(loaded.set)).toEqual([text]);
+  });
+
+  it.each(texts)('refuses %j beside a number of the same property name', (text) => {
+    const quoted = JSON.stringify(`${text}1`);
+    expect(() => safeLoad(`${quoted}: a\n'1': b\n1: c\n`)).toThrow('the same');
+  });
+});

@@ -57,9 +57,10 @@ description = "Lint-level allowances match the reviewed list, and the gate rejec
 run = ["scripts/check-unsafe-allow.sh", "scripts/check-unsafe-allow.sh --self-test"]
 
 [tasks."test:release-scripts"]
-description = "The release version, distribution, wheel smoke and npm publish scripts reject known violations (CI: Release Scripts)"
+description = "The release version, distribution, wheel smoke and npm publish scripts reject known violations, and the version gate passes on the tree (CI: Release Scripts)"
 run = [
   "bash scripts/release-version.sh --self-test",
+  "bash scripts/release-version.sh refs/heads/main",
   "bash scripts/check-python-dist.sh --self-test",
   "sh scripts/smoke-wheels.sh --self-test",
   "bash scripts/publish-npm.sh --self-test",
@@ -146,7 +147,12 @@ run = "cargo build --bin fy"
 description = "Install Python dependencies and build the extension with maturin"
 depends = ["build:fy"]
 env = { RUSTFLAGS = "-D warnings" }
-run = ["cd python && uv sync --locked", "cd python && uv run maturin develop"]
+run = [
+  "cd python && uv sync --locked",
+  # A stale _core.abi3.so shadows the new abi3t build; Python, not a glob, because Windows runs this too
+  '''cd python && uv run python -c "import pathlib; [p.unlink() for p in pathlib.Path('fast_yaml').glob('_core*') if p.suffix in ('.so', '.pyd')]"''',
+  "cd python && uv run maturin develop",
+]
 
 [tasks."build:nodejs"]
 description = "Install Node.js dependencies and build the test addon"

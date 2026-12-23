@@ -6,21 +6,22 @@
 use crate::Schema;
 use crate::graph_loader::{Wanted, load_yaml};
 use crate::limits::parse_limits;
-use crate::text::read_argument;
+use crate::text::{decode_argument, read_argument};
 use fast_yaml_core::limits::MaxInputBytes;
 use napi::{Env, bindgen_prelude::*};
 use napi_derive::napi;
 
 /// Options for YAML parsing (js-yaml compatible).
 #[napi(object)]
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default)]
 pub struct LoadOptions {
     /// YAML schema to use for parsing (default: `SafeSchema`).
     /// Currently all schemas behave as `SafeSchema` (safe by default).
     pub schema: Option<Schema>,
 
-    /// Filename or source name for error messages (default: `<input>`).
-    pub filename: Option<String>,
+    /// Name of the input. Errors about the document (syntax, keys, limits) are thrown as
+    /// `<filename>: <message>`; unset or empty leaves the message as it is.
+    pub filename: Option<Utf16String>,
 
     /// Allow duplicate keys in mappings (default: true).
     /// Note: fast-yaml always allows duplicates; this is for API compatibility.
@@ -52,6 +53,27 @@ impl LoadOptions {
             self.max_scan_ahead,
             self.max_documents,
         )
+    }
+
+    fn source_name(&self) -> napi::Result<SourceName> {
+        self.filename
+            .as_ref()
+            .map(|units| decode_argument(units, "filename"))
+            .transpose()
+            .map(SourceName)
+    }
+}
+
+/// The `filename` option, which names the input in errors about the document.
+#[derive(Debug)]
+struct SourceName(Option<String>);
+
+impl SourceName {
+    fn locate(&self, message: String) -> String {
+        match &self.0 {
+            Some(name) if !name.is_empty() => format!("{name}: {message}"),
+            _ => message,
+        }
     }
 }
 
@@ -87,12 +109,15 @@ fn throw_and_undefined<'env>(env: &'env Env, msg: &str) -> napi::Result<Unknown<
 /// - The YAML is invalid
 /// - A `!!set` member has a non-null value, a `<<` key is repeated in one mapping, or two keys differ in
 ///   YAML but share a JavaScript property name (`1` and `"1"`); the message carries the position
-/// - Input exceeds size limit (100MB)
-/// - The input holds a lone surrogate (`InvalidArg`; the message gives its UTF-16 position)
+/// - Input exceeds size limit (100 MiB)
+/// - The input or `options.filename` holds a lone surrogate (`InvalidArg`; the message gives its
+///   UTF-16 position)
+///
+/// Messages about the document start with `<filename>: ` when `options.filename` is set.
 ///
 /// # Security
 ///
-/// Maximum input size is limited to 100MB to prevent denial-of-service attacks.
+/// Maximum input size is limited to 100 MiB to prevent denial-of-service attacks.
 ///
 /// # Example
 ///
@@ -109,13 +134,15 @@ pub fn safe_load<'env>(
     options: Option<LoadOptions>,
 ) -> napi::Result<Unknown<'env>> {
     let yaml_str = read_argument(yaml_str, "yamlStr")?;
-    let limits = match options.unwrap_or_default().parse_limits() {
+    let options = options.unwrap_or_default();
+    let source = options.source_name()?;
+    let limits = match options.parse_limits() {
         Ok(l) => l,
         Err(e) => return throw_and_undefined(env, &e.reason),
     };
     // Validate input size to prevent DoS attacks
     if let Err(e) = MaxInputBytes::DEFAULT.check(yaml_str.len()) {
-        return throw_and_undefined(env, &e.to_string());
+        return throw_and_undefined(env, &source.locate(e.to_string()));
     }
 
     match load_yaml(env, &yaml_str, limits, Wanted::First) {
@@ -124,7 +151,7 @@ pub fn safe_load<'env>(
             .into_iter()
             .next()
             .map_or_else(|| Null.into_unknown(env), Ok),
-        Err(e) => throw_and_undefined(env, &e.message()),
+        Err(e) => throw_and_undefined(env, &source.locate(e.message())),
     }
 }
 
@@ -145,13 +172,16 @@ pub fn safe_load<'env>(
 ///
 /// Throws an error if:
 /// - The YAML is invalid
-/// - Input exceeds size limit (100MB)
-/// - The input holds a lone surrogate (`InvalidArg`; the message gives its UTF-16 position)
+/// - Input exceeds size limit (100 MiB)
+/// - The input or `options.filename` holds a lone surrogate (`InvalidArg`; the message gives its
+///   UTF-16 position)
 /// - `maxDepth`, `maxAliasBytes`, `maxScanAhead` or `maxDocuments` is not an integer within its range
+///
+/// Messages about the document start with `<filename>: ` when `options.filename` is set.
 ///
 /// # Security
 ///
-/// Maximum input size is limited to 100MB to prevent denial-of-service attacks.
+/// Maximum input size is limited to 100 MiB to prevent denial-of-service attacks.
 ///
 /// # Example
 ///
@@ -168,7 +198,9 @@ pub fn safe_load_all<'env>(
     options: Option<LoadOptions>,
 ) -> napi::Result<Vec<Unknown<'env>>> {
     let yaml_str = read_argument(yaml_str, "yamlStr")?;
-    let limits = match options.unwrap_or_default().parse_limits() {
+    let options = options.unwrap_or_default();
+    let source = options.source_name()?;
+    let limits = match options.parse_limits() {
         Ok(l) => l,
         Err(e) => {
             env.throw_error(&e.reason, None)?;
@@ -177,12 +209,12 @@ pub fn safe_load_all<'env>(
     };
     // Validate input size to prevent DoS attacks
     if let Err(e) = MaxInputBytes::DEFAULT.check(yaml_str.len()) {
-        env.throw_error(&e.to_string(), None)?;
+        env.throw_error(&source.locate(e.to_string()), None)?;
         return Ok(Vec::new());
     }
 
     load_yaml(env, &yaml_str, limits, Wanted::All).or_else(|e| {
-        env.throw_error(&e.message(), None)?;
+        env.throw_error(&source.locate(e.message()), None)?;
         Ok(Vec::new())
     })
 }
@@ -205,8 +237,10 @@ pub fn safe_load_all<'env>(
 ///
 /// Throws an error if:
 /// - The YAML is invalid
-/// - Input exceeds size limit (100MB)
-/// - The input holds a lone surrogate (`InvalidArg`)
+/// - Input exceeds size limit (100 MiB)
+/// - The input or `options.filename` holds a lone surrogate (`InvalidArg`)
+///
+/// Messages about the document start with `<filename>: ` when `options.filename` is set.
 ///
 /// # Example
 ///
@@ -244,8 +278,10 @@ pub fn load<'env>(
 ///
 /// Throws an error if:
 /// - The YAML is invalid
-/// - Input exceeds size limit (100MB)
-/// - The input holds a lone surrogate (`InvalidArg`)
+/// - Input exceeds size limit (100 MiB)
+/// - The input or `options.filename` holds a lone surrogate (`InvalidArg`)
+///
+/// Messages about the document start with `<filename>: ` when `options.filename` is set.
 ///
 /// # Example
 ///
@@ -307,12 +343,15 @@ mod tests {
     fn test_load_options_with_values() {
         let opts = LoadOptions {
             schema: Some(Schema::SafeSchema),
-            filename: Some("test.yaml".to_string()),
+            filename: Some(Utf16String::from("test.yaml".to_string())),
             allow_duplicate_keys: Some(true),
             ..Default::default()
         };
         assert_eq!(opts.schema, Some(Schema::SafeSchema));
-        assert_eq!(opts.filename, Some("test.yaml".to_string()));
+        assert_eq!(
+            opts.source_name().unwrap().locate("x".into()),
+            "test.yaml: x"
+        );
         assert_eq!(opts.allow_duplicate_keys, Some(true));
     }
 }

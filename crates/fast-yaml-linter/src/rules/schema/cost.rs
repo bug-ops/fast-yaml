@@ -34,7 +34,7 @@ use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
-use jsonschema::{Draft, Registry, Retrieve};
+use jsonschema::{Draft, Registry, Resource, Retrieve};
 use referencing::Resolver;
 use serde_json::{Map, Value as Json};
 
@@ -283,6 +283,13 @@ impl State {
     /// The longest `pattern` or property name of an applied subschema.
     pub(super) const fn longest(&self) -> usize {
         self.longest
+    }
+
+    /// The length bounds that [`Self::string_scans`] examines for each text. Each is of a schema
+    /// that applies to the text, so a whole walk examines no more of them than it counts
+    /// applications.
+    pub(super) fn length_bounds(&self) -> usize {
+        self.scalar.lengths.len()
     }
 
     /// Units read to validate `text`, its walks included.
@@ -1343,19 +1350,24 @@ impl<'r> Walk<'r> {
 }
 
 /// Refuses `schema`, the document at `uri`, if validating one value against it can cost too much,
-/// and reports the cost of each state otherwise.
+/// and reports the cost of each state otherwise, with the files it walked. The files of `known`
+/// are registered ahead, as for the validator; the others are read through `retriever`.
 pub(super) fn check(
     schema: &Json,
     uri: &str,
     retriever: impl Retrieve + 'static,
-) -> Result<CostModels, Refusal> {
+    known: &[(String, Resource)],
+) -> Result<(CostModels, Registry<'static>), Refusal> {
     let draft = Draft::default().detect(schema);
-    let registry = Registry::new()
+    let mut builder = Registry::new()
         .draft(draft)
         .retriever(std::sync::Arc::new(retriever) as std::sync::Arc<dyn Retrieve>)
         .add(uri, draft.create_resource(schema.clone()))
-        .and_then(jsonschema::RegistryBuilder::prepare)
         .map_err(unresolved)?;
+    for (served, resource) in known {
+        builder = builder.add(served, resource.clone()).map_err(unresolved)?;
+    }
+    let registry = builder.prepare().map_err(unresolved)?;
     let base = referencing::uri::from_str(uri).map_err(unresolved)?;
     let (schema, resolver, draft) = registry
         .resolver(base)
@@ -1367,9 +1379,10 @@ pub(super) fn check(
         resolver,
         draft,
     };
-    Ok(CostModels {
+    let models = CostModels {
         validity: Walk::new(Pass::Validity).model(root.clone())?,
         listing: Walk::new(Pass::Listing).model(root.clone())?,
         merges: merges::of(root)?,
-    })
+    };
+    Ok((models, registry))
 }

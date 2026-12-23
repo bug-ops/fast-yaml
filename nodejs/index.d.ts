@@ -565,8 +565,10 @@ export interface LintConfig {
  *
  * Throws an error if:
  * - The YAML is invalid
- * - Input exceeds size limit (100MB)
- * - The input holds a lone surrogate (`InvalidArg`)
+ * - Input exceeds size limit (100 MiB)
+ * - The input or `options.filename` holds a lone surrogate (`InvalidArg`)
+ *
+ * Messages about the document start with `<filename>: ` when `options.filename` is set.
  *
  * # Example
  *
@@ -598,8 +600,10 @@ export declare function load(yamlStr: string, options?: LoadOptions | undefined 
  *
  * Throws an error if:
  * - The YAML is invalid
- * - Input exceeds size limit (100MB)
- * - The input holds a lone surrogate (`InvalidArg`)
+ * - Input exceeds size limit (100 MiB)
+ * - The input or `options.filename` holds a lone surrogate (`InvalidArg`)
+ *
+ * Messages about the document start with `<filename>: ` when `options.filename` is set.
  *
  * # Example
  *
@@ -619,7 +623,10 @@ export interface LoadOptions {
    * Currently all schemas behave as `SafeSchema` (safe by default).
    */
   schema?: Schema
-  /** Filename or source name for error messages (default: `<input>`). */
+  /**
+   * Name of the input. Errors about the document (syntax, keys, limits) are thrown as
+   * `<filename>: <message>`; unset or empty leaves the message as it is.
+   */
   filename?: string
   /**
    * Allow duplicate keys in mappings (default: true).
@@ -868,11 +875,11 @@ export declare function safeDump(data: unknown, options?: DumpOptions | undefine
  * - Any object cannot be serialized
  * - A string or key holds a lone surrogate (the message gives its UTF-16 position in that string)
  * - An object is tagged `Set` or `Map` without being one, a `Proxy` of one included
- * - Total output size exceeds 100MB limit
+ * - Total output size exceeds 100 MiB limit
  *
  * # Security
  *
- * Maximum output size is limited to 100MB to prevent memory exhaustion.
+ * Maximum output size is limited to 100 MiB to prevent memory exhaustion.
  *
  * # Example
  *
@@ -908,12 +915,15 @@ export declare function safeDumpAll(documents: Array<unknown>, options?: DumpOpt
  * - The YAML is invalid
  * - A `!!set` member has a non-null value, a `<<` key is repeated in one mapping, or two keys differ in
  *   YAML but share a JavaScript property name (`1` and `"1"`); the message carries the position
- * - Input exceeds size limit (100MB)
- * - The input holds a lone surrogate (`InvalidArg`; the message gives its UTF-16 position)
+ * - Input exceeds size limit (100 MiB)
+ * - The input or `options.filename` holds a lone surrogate (`InvalidArg`; the message gives its
+ *   UTF-16 position)
+ *
+ * Messages about the document start with `<filename>: ` when `options.filename` is set.
  *
  * # Security
  *
- * Maximum input size is limited to 100MB to prevent denial-of-service attacks.
+ * Maximum input size is limited to 100 MiB to prevent denial-of-service attacks.
  *
  * # Example
  *
@@ -944,13 +954,16 @@ export declare function safeLoad(yamlStr: string, options?: LoadOptions | undefi
  *
  * Throws an error if:
  * - The YAML is invalid
- * - Input exceeds size limit (100MB)
- * - The input holds a lone surrogate (`InvalidArg`; the message gives its UTF-16 position)
+ * - Input exceeds size limit (100 MiB)
+ * - The input or `options.filename` holds a lone surrogate (`InvalidArg`; the message gives its
+ *   UTF-16 position)
  * - `maxDepth`, `maxAliasBytes`, `maxScanAhead` or `maxDocuments` is not an integer within its range
+ *
+ * Messages about the document start with `<filename>: ` when `options.filename` is set.
  *
  * # Security
  *
- * Maximum input size is limited to 100MB to prevent denial-of-service attacks.
+ * Maximum input size is limited to 100 MiB to prevent denial-of-service attacks.
  *
  * # Example
  *

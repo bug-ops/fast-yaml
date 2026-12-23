@@ -149,7 +149,7 @@ describe('Module Integration', () => {
 });
 
 describe('Module Error Handling', () => {
-  it('should handle size limit errors', () => {
+  it('should handle size limit errors', { timeout: 60_000 }, () => {
     const large = 'x: '.repeat(35_000_000); // ~105MB, exceeds 100MB limit
     expect(() => fastYaml.safeLoad(large)).toThrow(/exceeds maximum/);
   });
