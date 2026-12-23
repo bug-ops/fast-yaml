@@ -285,6 +285,13 @@ impl State {
         self.longest
     }
 
+    /// The length bounds that [`Self::string_scans`] examines for each text. Each is of a schema
+    /// that applies to the text, so a whole walk examines no more of them than it counts
+    /// applications.
+    pub(super) fn length_bounds(&self) -> usize {
+        self.scalar.lengths.len()
+    }
+
     /// Units read to validate `text`, its walks included.
     pub(super) fn string_scans(&self, text: &str, walks: usize) -> usize {
         let len = text.len();

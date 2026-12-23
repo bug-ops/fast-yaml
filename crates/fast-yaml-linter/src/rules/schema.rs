@@ -44,8 +44,8 @@ use crate::{DiagnosticSink, Finding, LintConfig, LintContext, OneBased, Severity
 /// Largest schema file read, the root one and each referenced one.
 const MAX_SCHEMA_BYTES: u64 = 4 << 20;
 /// The most schemas one path of a document may nest for it to be validated through the meter,
-/// which bounds work and not the stack. jsonschema takes a few KiB of stack for each, so that
-/// this fits the 2 MiB of a worker thread.
+/// which bounds work and not the stack, of which jsonschema takes a few KiB for each schema in a
+/// debug build. A tagged union nests about 4 for each level of a document.
 const MAX_METERED_NESTING: usize = 256;
 /// Most subschema applications one file may need against a confined schema.
 const MAX_FILE_APPLICATIONS: usize = 50_000_000;
@@ -874,6 +874,17 @@ fn over_budget(
     let merged = cost.merges.comparisons / cost::NAMES_PER_UNIT;
     let merged_bytes = cost.merges.bytes / NAME_BYTES_PER_UNIT;
     let scans_too_much = usage.scanned_bytes.saturating_add(merged_bytes) > MAX_FILE_SCAN_BYTES;
+    let too_many_applications = || {
+        format!(
+            "the file needs more than {}",
+            schema_applications(MAX_FILE_APPLICATIONS)
+        )
+    };
+    // Each bound examined is an application, and the walk was cut short, so nothing else of it
+    // says what a meter may take on
+    if usage.too_many_bounds {
+        return Verdict::Refused(too_many_applications());
+    }
     if usage.file_applications.saturating_add(merged) > MAX_FILE_APPLICATIONS {
         // The meter bounds the applications only, so the scans and the stack need their own bounds
         if let Some(metered) = metered
@@ -885,15 +896,12 @@ fn over_budget(
             match metered.run(documents, units) {
                 Run::Valid => return Verdict::Valid,
                 Run::Invalid => return not_listed(&schema_applications(MAX_REPORTED_APPLICATIONS)),
-                Run::Exhausted => {}
+                Run::Unknown => {}
             }
         }
         return Verdict::Refused(named(
             usage.file_applications > MAX_FILE_APPLICATIONS,
-            format!(
-                "the file needs more than {}",
-                schema_applications(MAX_FILE_APPLICATIONS)
-            ),
+            too_many_applications(),
         ));
     }
     if scans_too_much {
@@ -936,7 +944,7 @@ fn not_listed(bound: &str) -> Verdict {
 /// The bound that listing the errors of `documents` once could pass, if they do not match.
 fn over_listing_budget(listing: &cost::CostModel, documents: &[Value]) -> Option<String> {
     let usage = usage(listing, documents);
-    if usage.file_applications > MAX_LISTING_APPLICATIONS {
+    if usage.too_many_bounds || usage.file_applications > MAX_LISTING_APPLICATIONS {
         Some(format!("{MAX_LISTING_APPLICATIONS} schema applications"))
     } else if usage.scanned_bytes > MAX_LISTING_SCAN_BYTES {
         Some(format!("{MAX_LISTING_SCAN_BYTES} {SCANNED}"))
@@ -964,6 +972,9 @@ struct Usage {
     /// Bytes of strings and keys the schemas scan, which is time of its own: a scan costs by
     /// length, not by application.
     scanned_bytes: usize,
+    /// The walk stopped, having examined more length bounds than [`MAX_FILE_APPLICATIONS`]; the
+    /// other counts cover only what it reached.
+    too_many_bounds: bool,
 }
 
 /// One value still to be charged.
@@ -1070,6 +1081,19 @@ fn scan_bytes(pending: &Pending<'_, '_>) -> usize {
     value.saturating_add(pending.key_scans)
 }
 
+/// The length bounds examined to charge the text of one value, and the keys of what it holds.
+fn bounds_examined(model: &cost::CostModel, pending: &Pending<'_, '_>) -> usize {
+    let keys = match pending.value {
+        Value::Mapping(entries) => entries.len(),
+        Value::Set(members) => members.len(),
+        Value::String(_) => return pending.state.length_bounds(),
+        _ => return 0,
+    };
+    pending.state.keys().map_or(0, |names| {
+        keys.saturating_mul(model.state(names.state).length_bounds())
+    })
+}
+
 /// Queues what `parent` holds, each value with the state and the walks that apply to it.
 fn queue_children<'v, 'm>(
     pending: &mut Vec<Pending<'v, 'm>>,
@@ -1150,10 +1174,12 @@ fn queue_children<'v, 'm>(
 /// The usage of `documents`, each value charged with the cost of its state: its applications, and
 /// the bytes its errors and those of its ancestors, which copy it, could hold. Stops once the
 /// file is over [`MAX_FILE_SCAN_BYTES`]; past [`MAX_FILE_APPLICATIONS`] it goes on, as such a
-/// file can still be validated through a meter.
+/// file can still be validated through a meter, until the length bounds examined pass that too:
+/// a bound that does not count a string takes time and charges nothing.
 fn usage(model: &cost::CostModel, documents: &[Value]) -> Usage {
     let mut usage = Usage::default();
     let mut pending = Vec::new();
+    let mut bounds = 0_usize;
     for document in documents {
         let (mut applications, mut listed) = (0_usize, 0_usize);
         let (mut bytes, mut scanned) = (0_usize, 0_usize);
@@ -1223,6 +1249,11 @@ fn usage(model: &cost::CostModel, documents: &[Value]) -> Usage {
                     (ERROR_BYTES + NODE_BYTES + next.key + next.path + names.longest())
                         .saturating_mul(names.cost()),
                 );
+            }
+            bounds = bounds.saturating_add(bounds_examined(model, &next));
+            if bounds > MAX_FILE_APPLICATIONS {
+                usage.too_many_bounds = true;
+                return usage;
             }
             queue_children(&mut pending, model, &next, through);
         }
@@ -2320,6 +2351,15 @@ mod tests {
         assert_eq!(verdict(9), Verdict::Valid);
         assert!(matches!(verdict(10), Verdict::Refused(reason) if reason.contains("applications")));
 
+        // A value without a JSON form is refused, and is no mismatch
+        let documents = [tree(1, 9, 2, false), yaml(".nan")];
+        let without_form = over_budget(&loaded.validator, &compiled.cost, metered, &documents);
+        assert!(
+            matches!(&without_form, Verdict::Refused(reason)
+                if reason.starts_with("the file needs more than 50000000")),
+            "{without_form:?}"
+        );
+
         // The metered validator reads no file, so it compiles what the cost check read
         fs::write(dir.path().join("t.json"), schema.to_string()).unwrap();
         let split = confined(dir.path(), r#"{"$ref": "t.json"}"#).unwrap();
@@ -2396,6 +2436,48 @@ mod tests {
         let documents = [value_of(serde_json::json!({}))];
         let run = on_stack(2 << 20, || compiled.metered.run(&documents, usize::MAX));
         assert_eq!(run, Run::Valid);
+    }
+
+    /// A lone length bound that does not count a string scans nothing of it, so only the number of
+    /// bounds examined says what walking the file costs past the static bound.
+    #[test]
+    fn a_walk_examining_too_many_length_bounds_stops_and_refuses() {
+        let bounds: Vec<Json> = (0..9_000)
+            .map(|i| serde_json::json!({"minLength": i + 2}))
+            .collect();
+        let strings = serde_json::json!({
+            "items": {"items": {"$ref": "#/$defs/bounds"}},
+            "$defs": {"bounds": {"allOf": bounds}}
+        });
+        let keys = serde_json::json!({
+            "items": {"propertyNames": {"allOf": bounds}}
+        });
+        let aliased = |node: String| format!("- &a {node}\n{}", "- *a\n".repeat(199));
+        let items = format!("[{}]", vec!["a"; 100].join(","));
+        let names: Vec<String> = (0..100).map(|i| format!("k{i}: 1")).collect();
+        let names = format!("{{{}}}", names.join(","));
+        for (schema, node, refuse) in [(strings, items, true), (keys, names, false)] {
+            let dir = TempDir::new().unwrap();
+            let loaded = confined(dir.path(), &schema.to_string()).unwrap();
+            let compiled = loaded.confined.as_ref().unwrap();
+            let documents = [yaml(&aliased(node))];
+            let walked = usage(&compiled.cost.validity, &documents);
+            assert!(walked.too_many_bounds);
+            assert!(
+                walked.file_applications <= 2 * MAX_FILE_APPLICATIONS,
+                "the walk went on for {} applications",
+                walked.file_applications
+            );
+            // Once is enough for the verdict: each walk takes seconds in a debug build
+            if refuse {
+                let metered = Some(&compiled.metered);
+                let verdict = over_budget(&loaded.validator, &compiled.cost, metered, &documents);
+                assert!(
+                    matches!(&verdict, Verdict::Refused(reason) if reason.contains("applications")),
+                    "{verdict:?}"
+                );
+            }
+        }
     }
 
     #[test]

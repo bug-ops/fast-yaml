@@ -34,24 +34,29 @@ def read(path):
     with open(path, encoding="utf-8") as workflow:
         return workflow.read()
 
+# Every spelling of the key counts, so an unquoted or repeated pin cannot pass unseen
+def values(key, text):
+    return re.findall(rf"^[^#\n]*?(?<![\w-]){key}[\"\x27]?[ \t]*:[ \t]*(.*?)[ \t]*$", text, re.M)
+
 with open(LOCK, "rb") as lock:
     locked = [tool["version"] for tool in tomllib.load(lock)["tools"]["uv"]]
 if len(locked) != 1:
     sys.exit(f"::error::{LOCK} must lock exactly one uv, found {locked}")
 
 pins = {
-    f"UV_VERSION of {RELEASE}": re.findall(r"^ +UV_VERSION: \"([^\"\n]*)\"$", read(RELEASE), re.M),
+    f"UV_VERSION of {RELEASE}": values("UV_VERSION", read(RELEASE)),
     f"version of the setup-uv step of {BOOTSTRAP}": [
         version
         for step in re.split(r"^(?= *- )", read(BOOTSTRAP), flags=re.M)
-        if "uses: astral-sh/setup-uv@" in step
-        for version in re.findall(r"^ +version: \"([^\"\n]*)\"$", step, re.M)
+        if "astral-sh/setup-uv@" in step
+        for version in values("version", step)
     ],
 }
+quoted = f"\"{locked[0]}\""
 errors = [
-    f"::error::{name} must pin the uv of {LOCK} {locked} exactly once, found {found}"
+    f"::error::{name} must pin the uv of {LOCK} as {quoted} exactly once, found {found}"
     for name, found in pins.items()
-    if found != locked
+    if found != [quoted]
 ]
 sys.exit("\n".join(errors) or 0)
 '
@@ -99,10 +104,16 @@ fixture() {
 
 # expect pass|fail NAME REF PYTHON CARGO NPM [LOCK_UV RELEASE_UV BOOTSTRAP_UV]
 expect() {
-  local want=$1 name=$2 ref=$3 dir got=pass
+  local want=$1 name=$2 ref=$3 dir
   shift 3
   dir=$(mktemp -d)
   fixture "$dir" "$@"
+  verdict "$want" "$name" "$ref" "$dir"
+}
+
+# verdict pass|fail NAME REF DIR: runs the gate on DIR, then removes it
+verdict() {
+  local want=$1 name=$2 ref=$3 dir=$4 got=pass
   (cd "$dir" && check "$ref" >/dev/null 2>&1) || got=fail
   rm -rf "$dir"
   if [[ "$got" != "$want" ]]; then
@@ -126,6 +137,11 @@ self_test() {
   expect fail "release workflow on another uv" refs/heads/main 1.2.3 1.2.3 1.2.3 0.1.0 0.2.0 || rc=1
   expect fail "bootstrap workflow on another uv" refs/heads/main 1.2.3 1.2.3 1.2.3 0.1.0 0.1.0 0.2.0 || rc=1
 
+  dir=$(mktemp -d)
+  fixture "$dir" 1.2.3 1.2.3 1.2.3
+  printf '      - uses: astral-sh/setup-uv@0\n        with:\n          version: 0.1.0\n' \
+    >>"$dir/.github/workflows/yaml-test-suite-xfail-bootstrap.yml"
+  verdict fail "second, unquoted bootstrap pin" refs/heads/main "$dir" || rc=1
   dir=$(mktemp -d)
   fixture "$dir" 1.2.3 1.2.3 1.2.3
   output=$(cd "$dir" && check refs/tags/v1.2.3)

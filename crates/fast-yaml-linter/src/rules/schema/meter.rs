@@ -315,10 +315,11 @@ impl<'a> Iterator for MeteredItems<'a> {
 pub(super) enum Run {
     /// Every document matches, within the units.
     Valid,
-    /// A document does not match, or has no JSON form.
+    /// A document does not match.
     Invalid,
-    /// The units ran out, so nothing is known.
-    Exhausted,
+    /// Nothing is known: the units ran out, a document has no JSON form to validate, or the run
+    /// could not be set up.
+    Unknown,
 }
 
 /// Refuses every retrieval: what a confined schema is made of was read when it was loaded.
@@ -342,6 +343,9 @@ pub(super) struct MeteredSchema {
     /// Shared with the plain validator, so that no pattern is compiled twice.
     patterns: PatternCache,
     validator: OnceLock<Option<Validator<Metered>>>,
+    /// [`Self::build`], called through a pointer that only [`Self::new`] takes, so that the
+    /// compiler is left out of a binary that never loads a schema, such as the Node.js addon.
+    build: fn(&Self) -> Option<Validator<Metered>>,
 }
 
 impl MeteredSchema {
@@ -357,23 +361,24 @@ impl MeteredSchema {
             registry,
             patterns,
             validator: OnceLock::new(),
+            build: Self::build,
         }
     }
 
     /// `None` if the schema does not compile again, which the plain validator did.
+    fn build(&self) -> Option<Validator<Metered>> {
+        jsonschema::options_for::<Metered>()
+            .with_base_uri(self.uri.clone())
+            .with_registry(&self.registry)
+            .with_retriever(NoRetrieval)
+            .with_pattern_options(confined_patterns())
+            .with_pattern_cache(self.patterns.clone())
+            .build(&self.root)
+            .ok()
+    }
+
     fn validator(&self) -> Option<&Validator<Metered>> {
-        self.validator
-            .get_or_init(|| {
-                jsonschema::options_for::<Metered>()
-                    .with_base_uri(self.uri.clone())
-                    .with_registry(&self.registry)
-                    .with_retriever(NoRetrieval)
-                    .with_pattern_options(confined_patterns())
-                    .with_pattern_cache(self.patterns.clone())
-                    .build(&self.root)
-                    .ok()
-            })
-            .as_ref()
+        self.validator.get_or_init(|| (self.build)(self)).as_ref()
     }
 
     /// Validates `documents` with `units` reads for all of them together, stopping at the first
@@ -384,7 +389,7 @@ impl MeteredSchema {
                 .stack_size(STACK_BYTES)
                 .spawn_scoped(scope, || self.run_on_this_stack(documents, units));
             // Without its stack, nothing is known about the file
-            runner.map_or(Run::Exhausted, |runner| {
+            runner.map_or(Run::Unknown, |runner| {
                 runner
                     .join()
                     .unwrap_or_else(|payload| panic::resume_unwind(payload))
@@ -397,13 +402,13 @@ impl MeteredSchema {
         for document in documents {
             // The root, which no read reaches
             if !meter.take() {
-                return Run::Exhausted;
+                return Run::Unknown;
             }
             let Ok(json) = value_to_json(document) else {
-                return Run::Invalid;
+                return Run::Unknown;
             };
             let Some(validator) = self.validator() else {
-                return Run::Exhausted;
+                return Run::Unknown;
             };
             let valid = validator.is_valid(MeteredNode {
                 value: &json,
@@ -411,7 +416,7 @@ impl MeteredSchema {
             });
             // Before the answer: a validator that could not read on can answer either way
             if meter.is_exhausted() {
-                return Run::Exhausted;
+                return Run::Unknown;
             }
             if !valid {
                 return Run::Invalid;
