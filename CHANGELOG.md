@@ -82,7 +82,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Performance**
   - Lower memory use and load overhead for large documents and parallel loads; faster `safeLoadAll` on many small mappings (#859) (#892) (#903)
   - `fy lint --fix/--diff` runs batches in parallel with `--jobs`, and github, parsable and SARIF reports are written file by file (#859)
-- **Dependencies**: `saphyr-parser` 0.4 (block scalar spans start at `|`/`>`, more tab placements accepted), plus `jsonschema`, `napi`, `windows-sys`, npm and Python tooling and lockfile updates (#744) (#763) (#845) (#864)
+- **Dependencies**: `saphyr-parser` 0.4 (block scalar spans start at `|`/`>`, more tab placements accepted), plus `jsonschema`, `napi`, `windows-sys`, npm and Python tooling and lockfile updates (#744) (#763) (#845) (#864) (#945)
 - **Code quality**: `unwrap`, `expect` and `panic` are denied outside tests, `#[allow]` is replaced by `#[expect]`, and both bindings share one dump walker (#735) (#829) (#837)
 - **CI and tooling**: publish-free release dry run, Node.js 26, README and typing checks, locked installs and updated tool pins (#829) (#837) (#914) (#937) (#938)
 
