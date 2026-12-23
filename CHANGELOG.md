@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Breaking Changes
+
+- Linter: a schema that declares two different schemas under one `$id` within one file is now refused (#943)
+
+### Changed
+
+- Node.js and Python parallel parsing record events in half the memory; `parseParallelAsync` peaks at 1.5-1.8x of `safeLoadAll` instead of 2-2.4x (#897)
+- Node.js loaders no longer allocate for strings of up to 22 bytes (#902)
+
+### Fixed
+
+- Linter: a discovered schema accepts valid files past the static application bound when what validation reads stays within it, such as deeper tagged unions (#895)
+- Linter: a `$ref` to an `$id` embedded in a referenced schema file resolves (#942)
+- Linter: relative ids under two bases are no longer refused, and copies of one id that differ in key order print with sorted keys (#943)
+- Node.js: `LoadOptions.filename` prefixes load errors; a filename holding a lone surrogate throws `InvalidArg` (#940)
+- Benchmark scripts require Node.js 22+, and the Node.js typings state the size limits as 100 MiB (#947)
+- Node.js input size limit tests no longer depend on the default 5 s timeout (#939)
+- `mise run build:python` removes stale `_core` extensions that shadowed the freshly built one (#946)
+- The release version gate rejects uv pins in workflows that differ from `.config/mise/mise.lock` (#941)
+
 ## [0.9.0] - 2026-12-23
 
 ### Breaking Changes
