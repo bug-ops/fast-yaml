@@ -38,8 +38,8 @@ fn the_locked_validator_is_the_one_the_cost_model_was_verified_on() {
         assert_eq!(
             locked_versions(&lock, package),
             [verified],
-            "{package} changed: check the rules of `cost.rs`, `scans.rs` and `patterns.rs` \
-             against its source, run `tests/schema_scan_cost.rs` and \
+            "{package} changed: check the rules of `cost.rs`, `scans.rs` and `patterns.rs`, and \
+             how `meter.rs` says a value is reached, against its source, run `tests/schema_scan_cost.rs` and \
              `tests/schema_error_memory.rs`, then update `VERIFIED` and the versions the \
              comments name"
         );

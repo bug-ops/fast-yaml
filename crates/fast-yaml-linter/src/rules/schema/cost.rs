@@ -1343,14 +1343,14 @@ impl<'r> Walk<'r> {
 }
 
 /// Refuses `schema`, the document at `uri`, if validating one value against it can cost too much,
-/// and reports the cost of each state otherwise. The files of `known` are registered ahead, as
-/// for the validator; the others are read through `retriever`.
+/// and reports the cost of each state otherwise, with the files it walked. The files of `known`
+/// are registered ahead, as for the validator; the others are read through `retriever`.
 pub(super) fn check(
     schema: &Json,
     uri: &str,
     retriever: impl Retrieve + 'static,
     known: &[(String, Resource)],
-) -> Result<CostModels, Refusal> {
+) -> Result<(CostModels, Registry<'static>), Refusal> {
     let draft = Draft::default().detect(schema);
     let mut builder = Registry::new()
         .draft(draft)
@@ -1372,9 +1372,10 @@ pub(super) fn check(
         resolver,
         draft,
     };
-    Ok(CostModels {
+    let models = CostModels {
         validity: Walk::new(Pass::Validity).model(root.clone())?,
         listing: Walk::new(Pass::Listing).model(root.clone())?,
         merges: merges::of(root)?,
-    })
+    };
+    Ok((models, registry))
 }
