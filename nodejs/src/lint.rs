@@ -3,13 +3,9 @@
 //! Exposes the YAML linter API to Node.js with comprehensive diagnostics,
 //! rich error reporting, and configurable linting rules.
 
-#![expect(
-    clippy::needless_pass_by_value,
-    reason = "napi hands arguments over by value, and it copies item attributes onto its glue, where a per-function expectation stays unfulfilled"
-)]
-
 use crate::limits::{max_input_bytes, parse_limits};
 use crate::options::{U32_MAX, checked_uint};
+use crate::text::{decode_argument, read_argument};
 use fast_yaml_linter::{
     ContextLine as RustContextLine, Diagnostic as RustDiagnostic,
     DiagnosticContext as RustDiagnosticContext, LintConfig as RustLintConfig,
@@ -19,6 +15,7 @@ use fast_yaml_linter::{
     formatter::Findings,
     rules::MarkerPresence,
 };
+use napi::bindgen_prelude::{Unknown, Utf16String};
 use napi_derive::napi;
 use std::{num::NonZeroUsize, path::Path};
 
@@ -218,7 +215,7 @@ pub struct LintConfig {
     /// Allow duplicate keys (non-compliant).
     pub allow_duplicate_keys: Option<bool>,
     /// Disabled rule codes.
-    pub disabled_rules: Option<Vec<String>>,
+    pub disabled_rules: Option<Vec<Utf16String>>,
     /// Per-rule configuration patch, applied first: the fields above win over it.
     ///
     /// Each key is a rule code; the value is a severity string (case-insensitive),
@@ -295,8 +292,9 @@ fn to_rust_lint_config(config: &LintConfig) -> napi::Result<RustLintConfig> {
     if config.allow_duplicate_keys == Some(true) {
         rust = rust.with_disabled_rule(RuleName::DuplicateKey);
     }
-    for code in config.disabled_rules.iter().flatten() {
-        rust = rust.with_disabled_rule(RuleName::from_config_key(code).map_err(config_error)?);
+    for (index, code) in config.disabled_rules.iter().flatten().enumerate() {
+        let code = decode_argument(code, format_args!("disabledRules[{index}]"))?;
+        rust = rust.with_disabled_rule(RuleName::from_config_key(&code).map_err(config_error)?);
     }
     Ok(rust)
 }
@@ -312,12 +310,16 @@ fn canonical_path(linter: &RustLinter, path: Option<&str>) -> napi::Result<Optio
 
 fn lint_diagnostics(
     linter: &RustLinter,
-    source: &str,
-    path: Option<&str>,
+    source: Unknown,
+    path: Option<Utf16String>,
 ) -> napi::Result<Vec<Diagnostic>> {
-    let path = canonical_path(linter, path)?;
+    let source = read_argument(source, "source")?;
+    let path = path
+        .map(|path| decode_argument(&path, "path"))
+        .transpose()?;
+    let path = canonical_path(linter, path.as_deref())?;
     let lint = || {
-        let input = linter.source(source)?;
+        let input = linter.source(&source)?;
         let diagnostics = match &path {
             Some(path) => linter.lint_source_file(&input, path)?,
             None => linter.lint_source(&input)?,
@@ -375,10 +377,15 @@ impl Linter {
     /// # Errors
     ///
     /// Returns an error if the YAML cannot be parsed, the source exceeds `maxInputBytes`
-    /// (default 100 MiB), or the directory of `path` does not exist.
+    /// (default 100 MiB), the directory of `path` does not exist, or `source` or `path` holds a
+    /// lone surrogate (`InvalidArg`).
     #[napi(catch_unwind)]
-    pub fn lint(&self, source: String, path: Option<String>) -> napi::Result<Vec<Diagnostic>> {
-        lint_diagnostics(&self.inner, &source, path.as_deref())
+    pub fn lint(
+        &self,
+        #[napi(ts_arg_type = "string")] source: Unknown,
+        path: Option<Utf16String>,
+    ) -> napi::Result<Vec<Diagnostic>> {
+        lint_diagnostics(&self.inner, source, path)
     }
 }
 
@@ -389,7 +396,8 @@ impl Linter {
 /// # Errors
 ///
 /// Returns an error if the YAML cannot be parsed, the source exceeds `maxInputBytes`
-/// (default 100 MiB), or the directory of `path` does not exist.
+/// (default 100 MiB), the directory of `path` does not exist, or a string of `source`, `path` or
+/// `config` holds a lone surrogate (`InvalidArg`).
 ///
 /// # Example
 ///
@@ -399,13 +407,13 @@ impl Linter {
 /// ```
 #[napi(catch_unwind)]
 pub fn lint(
-    source: String,
+    #[napi(ts_arg_type = "string")] source: Unknown,
     config: Option<LintConfig>,
-    path: Option<String>,
+    path: Option<Utf16String>,
 ) -> napi::Result<Vec<Diagnostic>> {
     let linter = match config {
         Some(cfg) => RustLinter::with_config(to_rust_lint_config(&cfg)?),
         None => RustLinter::default(),
     };
-    lint_diagnostics(&linter, &source, path.as_deref())
+    lint_diagnostics(&linter, source, path)
 }

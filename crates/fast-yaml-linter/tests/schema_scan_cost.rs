@@ -5,6 +5,7 @@
 //! undercounted: the model would let a file through that takes far longer than the budget implies.
 #![cfg(feature = "schema")]
 
+use std::cell::Cell;
 use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::Arc;
@@ -24,6 +25,47 @@ const SLOWER_THAN_STRINGS: f64 = 5.0;
 /// What a loaded machine adds to a time per byte, which hides a rate that small: only a family
 /// charged orders of magnitude too little is caught.
 const NOISE_NS_PER_BYTE: f64 = 100.0;
+
+/// Measurements of a family before it is taken to be charged too little.
+const ATTEMPTS: usize = 3;
+
+/// The families measured so far against the strings.
+struct Families<S> {
+    /// Measures nanoseconds per byte of a string against a `pattern`.
+    strings: S,
+    on_strings: f64,
+    too_slow: Vec<String>,
+}
+
+impl<S: Fn() -> f64> Families<S> {
+    fn new(strings: S) -> Self {
+        let on_strings = strings();
+        Self {
+            strings,
+            on_strings,
+            too_slow: Vec::new(),
+        }
+    }
+
+    /// Records `family` if it is too slow every time of [`ATTEMPTS`]. A loaded machine can make
+    /// one measurement slow, so that family alone is measured again, against new strings.
+    fn check(&mut self, family: &str, taken: impl Fn() -> f64) {
+        let mut on_strings = self.on_strings;
+        for attempt in 1.. {
+            let taken = taken();
+            if taken <= (on_strings * SLOWER_THAN_STRINGS).max(NOISE_NS_PER_BYTE) {
+                return;
+            }
+            if attempt == ATTEMPTS {
+                self.too_slow.push(format!(
+                    "{family}: {taken} ns/unit, strings {on_strings} ns/byte"
+                ));
+                return;
+            }
+            on_strings = (self.strings)();
+        }
+    }
+}
 
 /// The best of three times `yaml` takes to lint with `schema`.
 fn lint_time(dir: &Path, schema: &Value, yaml: &str) -> Duration {
@@ -150,34 +192,23 @@ fn asserting_meta_schema(dir: &Path) -> String {
     format!("file:///{}", path.trim_start_matches('/'))
 }
 
-/// The formats that are charged nothing, since they refuse a long string at once: the time of
-/// each per byte of a 1 MiB string.
-fn uncharged_format_rates(dir: &Path) -> Vec<(&'static str, f64)> {
+/// A format that is charged nothing, since it refuses a long string at once: its time per byte of
+/// a 1 MiB string of `unit`.
+fn uncharged_format_rate(dir: &Path, name: &str, unit: &str) -> f64 {
     let meta = asserting_meta_schema(dir);
-    [
-        ("date", "1-"),
-        ("hostname", "a."),
-        ("ipv4", "1."),
-        ("ipv6", "1:"),
-        ("uuid", "a-"),
-    ]
-    .into_iter()
-    .map(|(name, unit)| {
-        let schema = dir.join("s.json");
-        let asserted = json!({"$schema": meta, "items": {"format": name}});
-        std::fs::write(&schema, asserted.to_string()).unwrap();
-        let loaded = SchemaFile::new(&schema).confined_to(dir).load().unwrap();
-        let linter = Linter::with_config(LintConfig::new().with_schema(Arc::new(loaded)));
-        let found = linter.lint("- '!'\n").unwrap();
-        assert!(
-            found.iter().any(|d| d.code.as_str() == "schema"),
-            "{name} is not checked"
-        );
-        let text = unit.repeat(1 << 19);
-        let refused = json!({"not": {"format": name}});
-        (name, keyword_rate(dir, &meta, &refused, &text, 1))
-    })
-    .collect()
+    let schema = dir.join("s.json");
+    let asserted = json!({"$schema": meta, "items": {"format": name}});
+    std::fs::write(&schema, asserted.to_string()).unwrap();
+    let loaded = SchemaFile::new(&schema).confined_to(dir).load().unwrap();
+    let linter = Linter::with_config(LintConfig::new().with_schema(Arc::new(loaded)));
+    let found = linter.lint("- '!'\n").unwrap();
+    assert!(
+        found.iter().any(|d| d.code.as_str() == "schema"),
+        "{name} is not checked"
+    );
+    let text = unit.repeat(1 << 19);
+    let refused = json!({"not": {"format": name}});
+    keyword_rate(dir, &meta, &refused, &text, 1)
 }
 
 /// `format: regex` remembers the last strings it parsed, so each is parsed once however often it
@@ -316,50 +347,49 @@ fn unique_number_rate(dir: &Path) -> f64 {
 
 /// The families added after the string patterns: a word boundary with a large NFA, every keyword
 /// that reads a string, `uniqueItems`, and `const` and `enum` of long values.
-fn measure_keywords(dir: &Path, text: usize, on_strings: f64) -> Result<(), String> {
-    let allowed = (on_strings * SLOWER_THAN_STRINGS).max(NOISE_NS_PER_BYTE);
-    let check = |family: &str, taken: f64| {
-        if taken > allowed {
-            return Err(format!(
-                "{family}: {taken} ns/unit, strings {on_strings} ns/byte"
-            ));
-        }
-        Ok(())
-    };
+fn measure_keywords(dir: &Path, text: usize, families: &mut Families<impl Fn() -> f64>) {
     // A large NFA is charged one unit per state, for a search that keeps few of them active
     let letters = "é".repeat(text / 16);
     let states = 300;
-    let on_states = rate(
-        dir,
-        |count| {
-            let patterns: Vec<Value> = (0..count)
-                .map(|i| json!({"pattern": format!(r"^[\p{{L}}]+\b|Q{i}")}))
-                .collect();
-            json!({"items": {"allOf": patterns}})
-        },
-        &format!("- {letters}\n- {letters}\n"),
-        2 * letters.len() * states,
-    );
-    check("large word boundary", on_states)?;
+    families.check("large word boundary", || {
+        rate(
+            dir,
+            |count| {
+                let patterns: Vec<Value> = (0..count)
+                    .map(|i| json!({"pattern": format!(r"^[\p{{L}}]+\b|Q{i}")}))
+                    .collect();
+                json!({"items": {"allOf": patterns}})
+            },
+            &format!("- {letters}\n- {letters}\n"),
+            2 * letters.len() * states,
+        )
+    });
     for (keyword, value, weight) in keywords(text) {
         let name = keyword.to_string().chars().take(80).collect::<String>();
-        check(&name, keyword_rate(dir, DRAFT_07, &keyword, &value, weight))?;
+        families.check(&name, || {
+            keyword_rate(dir, DRAFT_07, &keyword, &value, weight)
+        });
     }
     // A pair of length bounds counts every string, whatever the bounds are
     let long = "a".repeat(1 << 20);
     let pair = json!({"minLength": 1, "maxLength": long.len()});
-    check(
-        "minLength with maxLength",
-        keyword_rate(dir, DRAFT_07, &pair, &long, 1),
-    )?;
-    for (name, taken) in uncharged_format_rates(dir) {
-        check(name, taken)?;
+    families.check("minLength with maxLength", || {
+        keyword_rate(dir, DRAFT_07, &pair, &long, 1)
+    });
+    for (name, unit) in [
+        ("date", "1-"),
+        ("hostname", "a."),
+        ("ipv4", "1."),
+        ("ipv6", "1:"),
+        ("uuid", "a-"),
+    ] {
+        families.check(name, || uncharged_format_rate(dir, name, unit));
     }
-    check("format regex", regex_rate(dir, text))?;
-    check("uniqueItems", unique_rate(dir))?;
-    check("uniqueItems of integers", unique_number_rate(dir))?;
+    families.check("format regex", || regex_rate(dir, text));
+    families.check("uniqueItems", || unique_rate(dir));
+    families.check("uniqueItems of integers", || unique_number_rate(dir));
     for pattern in regex_name_patterns() {
-        check("format regex names", regex_name_rate(dir, &pattern))?;
+        families.check("format regex names", || regex_name_rate(dir, &pattern));
     }
     for (keyword, weight) in [
         (json!({"multipleOf": 3}), 16),
@@ -368,12 +398,13 @@ fn measure_keywords(dir: &Path, text: usize, on_strings: f64) -> Result<(), Stri
         (json!({"not": {"const": 1}}), 1),
     ] {
         let name = keyword.to_string();
-        check(&name, number_rate(dir, &keyword, 100_000, weight))?;
+        families.check(&name, || number_rate(dir, &keyword, 100_000, weight));
     }
-    let divided = number_rate(dir, &json!({"multipleOf": 3}), 1 << 20, 16);
-    check("multipleOf of 1 MiB digits", divided)?;
-    check("container const", container_const_rate(dir, 1 << 20))?;
-    check("mixed enum", mixed_enum_rate(dir, 1 << 17))
+    families.check("multipleOf of 1 MiB digits", || {
+        number_rate(dir, &json!({"multipleOf": 3}), 1 << 20, 16)
+    });
+    families.check("container const", || container_const_rate(dir, 1 << 20));
+    families.check("mixed enum", || mixed_enum_rate(dir, 1 << 17));
 }
 
 /// Member names looked up among `properties` names that agree in length and both ends, so that
@@ -402,39 +433,45 @@ fn name_lookup_rate(dir: &Path) -> f64 {
     )
 }
 
-/// Measures every family once, and says which is charged too little.
-fn measure() -> Result<(), String> {
+#[test]
+fn every_scan_costs_about_what_it_is_charged() {
     let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
     let text = 1 << 20;
     let strings = format!("- {}\n- {}\n", "a".repeat(text), "b".repeat(text));
-    let on_strings = rate(
-        dir.path(),
-        |count| json!({"items": all_of("^[a-z]*$", count)}),
-        &strings,
-        2 * text,
-    );
-    let allowed = (on_strings * SLOWER_THAN_STRINGS).max(NOISE_NS_PER_BYTE);
+    let mut families = Families::new(|| {
+        rate(
+            dir,
+            |count| json!({"items": all_of("^[a-z]*$", count)}),
+            &strings,
+            2 * text,
+        )
+    });
 
     let keyed = keyed_document();
     let keys = KEYS * KEY_LEN;
     // A key is also tested again by `additionalProperties`, to see whether a pattern covered it
-    let matched = rate(
-        dir.path(),
-        |count| {
-            let patterns: serde_json::Map<String, Value> = (0..count)
-                .map(|i| (format!("^y{i}[a-z]*$"), json!({})))
-                .collect();
-            json!({"patternProperties": patterns, "additionalProperties": {}})
-        },
-        &keyed,
-        2 * keys,
-    );
-    let names = rate(
-        dir.path(),
-        |count| json!({"propertyNames": all_of("^x[0-9]*$", count)}),
-        &keyed,
-        keys,
-    );
+    families.check("patternProperties", || {
+        rate(
+            dir,
+            |count| {
+                let patterns: serde_json::Map<String, Value> = (0..count)
+                    .map(|i| (format!("^y{i}[a-z]*$"), json!({})))
+                    .collect();
+                json!({"patternProperties": patterns, "additionalProperties": {}})
+            },
+            &keyed,
+            2 * keys,
+        )
+    });
+    families.check("propertyNames", || {
+        rate(
+            dir,
+            |count| json!({"propertyNames": all_of("^x[0-9]*$", count)}),
+            &keyed,
+            keys,
+        )
+    });
     // Letters that make a search try both branches of a pattern with a large DFA, the largest the
     // loader accepts
     let letters: String = (0..text)
@@ -442,71 +479,63 @@ fn measure() -> Result<(), String> {
         .collect();
     // The only match is at the end, so that the whole text is searched
     let branching = format!("- {letters}abbbbbbbbbc\n- {letters}abbbbbbbbbc\n");
-    let on_dfa = rate(
-        dir.path(),
-        |count| {
-            let patterns: Vec<Value> = (0..count)
-                .map(|i| json!({"pattern": format!("[ab]*a[ab]{{9}}(?:c|q{i})")}))
-                .collect();
-            json!({"items": {"allOf": patterns}})
-        },
-        &branching,
-        2 * text,
-    );
+    families.check("large DFA", || {
+        rate(
+            dir,
+            |count| {
+                let patterns: Vec<Value> = (0..count)
+                    .map(|i| json!({"pattern": format!("[ab]*a[ab]{{9}}(?:c|q{i})")}))
+                    .collect();
+                json!({"items": {"allOf": patterns}})
+            },
+            &branching,
+            2 * text,
+        )
+    });
     // A Unicode word boundary makes the DFA quit on a byte outside ASCII, and the search then runs
     // on the NFA: charged 64 times a byte (`NFA_SEARCH_WEIGHT`). The only match is at the end.
     let short = text / 16;
     let spaced = "a b ".repeat(short / 4);
     let boundary = format!("- \u{e9}{spaced}a 0\n- \u{e9}{spaced}a 0\n");
-    let on_boundary = rate(
-        dir.path(),
-        |count| {
-            let patterns: Vec<Value> = (0..count)
-                .map(|i| json!({"pattern": format!(r"\b(?:a |b ){{1,8}}0|Q{i}")}))
-                .collect();
-            json!({"items": {"allOf": patterns}})
-        },
-        &boundary,
-        2 * short * 64,
-    );
-    measure_keywords(dir.path(), text / 16, on_strings)?;
-    let looked_up = name_lookup_rate(dir.path());
-    if looked_up > allowed {
-        return Err(format!(
-            "member name lookups: {looked_up} ns/unit, strings {on_strings} ns/byte"
-        ));
-    }
-    if on_boundary > allowed {
-        return Err(format!(
-            "word boundary: {on_boundary} ns/byte, strings {on_strings}"
-        ));
-    }
-    if on_dfa > allowed {
-        return Err(format!("large DFA: {on_dfa} ns/byte, strings {on_strings}"));
-    }
-    if matched > allowed {
-        return Err(format!(
-            "patternProperties: {matched} ns/byte, strings {on_strings}"
-        ));
-    }
-    if names > allowed {
-        return Err(format!(
-            "propertyNames: {names} ns/byte, strings {on_strings}"
-        ));
-    }
-    Ok(())
+    families.check("word boundary", || {
+        rate(
+            dir,
+            |count| {
+                let patterns: Vec<Value> = (0..count)
+                    .map(|i| json!({"pattern": format!(r"\b(?:a |b ){{1,8}}0|Q{i}")}))
+                    .collect();
+                json!({"items": {"allOf": patterns}})
+            },
+            &boundary,
+            2 * short * 64,
+        )
+    });
+    measure_keywords(dir, text / 16, &mut families);
+    families.check("member name lookups", || name_lookup_rate(dir));
+    assert!(families.too_slow.is_empty(), "{:#?}", families.too_slow);
 }
 
-/// A loaded machine can make one measurement slow: only a family that is too slow every time of
-/// three fails.
 #[test]
-fn every_scan_costs_about_what_it_is_charged() {
-    let mut last = Ok(());
-    for _ in 0..3 {
-        last = measure();
-        if last.is_ok() {
-            return;
-        }
-    }
-    panic!("{}", last.unwrap_err());
+fn only_the_family_that_was_too_slow_is_measured_again() {
+    let measured = [0; 3].map(Cell::new);
+    // Slow for the first `slow` measurements of `family`
+    let taken = |family: usize, slow: usize| {
+        let count = &measured[family];
+        count.set(count.get() + 1);
+        if count.get() <= slow { f64::MAX } else { 0.0 }
+    };
+    let strings = Cell::new(0);
+    let mut families = Families::new(|| {
+        strings.set(strings.get() + 1);
+        1.0
+    });
+    families.check("fast", || taken(0, 0));
+    families.check("slow once", || taken(1, 1));
+    families.check("slow", || taken(2, usize::MAX));
+
+    assert_eq!(measured.map(Cell::into_inner), [1, 2, ATTEMPTS]);
+    // Once, then before each further measurement
+    assert_eq!(strings.get(), 1 + 1 + (ATTEMPTS - 1));
+    assert_eq!(families.too_slow.len(), 1);
+    assert!(families.too_slow[0].starts_with("slow: "));
 }

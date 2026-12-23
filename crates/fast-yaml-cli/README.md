@@ -252,7 +252,7 @@ rules:
     path: schema.json
 ```
 
-Every document of a stream is validated. A `$ref` may only name files in the directory of the schema; nothing is fetched over the network. A schema named by a config file that `fy` **discovers** on its own is restricted further, because a checked-out project controls it:
+Every document of a stream is validated. A `$ref` may only name files in the directory of the schema; nothing is fetched over the network. A schema whose files declare one `$id` for different schemas or drafts does not load; identical copies under one draft do. A schema named by a config file that `fy` **discovers** on its own is restricted further, because a checked-out project controls it:
 
 - it must be inside the directory of that config file, after symlinks are followed;
 - `pattern`s run on a linear-time engine, so look-around and backreferences are refused;

@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Breaking Changes
 
+- Node.js: string inputs holding a lone surrogate throw `InvalidArg` instead of being read with U+FFFD (#920) (#944)
+- Linter: a schema whose files declare one `$id` for different schemas or drafts no longer loads (#923) (#944)
+- Rust core: `EmitterConfig` gained the public fields `comments` and `style`, so exhaustive struct literals no longer compile (#934) (#944)
 - The minimum supported Rust version is now 1.100.0 (#916) (#937)
 - Node.js: `safeDump`/`safeDumpAll` throw on a lone surrogate instead of writing U+FFFD (#896) (#938)
 - Linter: a discovered schema that is too costly to prepare, list errors for or look up member names in is now refused (#893) (#894) (#938)
@@ -124,6 +127,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Linter: schema validation no longer varies between runs when two schema files declare one `$id` differently (#923) (#944)
+- Release: publishing waits for the `fy` binaries and an sdist install, uses only the checked Python files, survives a repeated npm publish, verifies the released version and pins uv (#928) (#929) (#930) (#931) (#935) (#936) (#944)
+- CI/docs: re-runnable self-tested wheel smoke script, refreshed Node 26 lockfile and corrected mise task table (#932) (#926) (#933) (#944)
+- Tests: validator versions and error memory are checked for the schema budget, and load-sensitive tests are more robust (#921) (#922) (#924) (#925) (#944)
 - Release: no registry is published until tests and every wheel and npm package check pass (#910) (#937)
 - Release: the PyPI verification checks the released `fastyaml-rs` version and fails when it is absent (#909) (#937)
 - Release: changes to the root manifests and lockfile start the dry run (#911) (#937)

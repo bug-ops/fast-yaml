@@ -113,7 +113,7 @@ RUSTFLAGS="-D warnings" RUSTDOCFLAGS="--deny rustdoc::broken_intra_doc_links" ca
 
 [mise](https://mise.jdx.dev) pins the non-Rust dev tools and exposes the CI checks as named tasks. CI installs its tools with mise and runs the format, lint, test, coverage, audit and build jobs through `mise run <task>`, so a task reproduces the matching CI job locally. The MSRV check runs through the `msrv` task on a rustup toolchain; the release build check and the SARIF tool install stay outside mise. mise is optional for contributors: plain `cargo`, `pnpm` and `uv` commands keep working, and the commands above remain the reference.
 
-Pinned in `.config/mise/config.toml` and `.config/mise/mise.lock`: Node.js, pnpm, Python, uv, cargo-nextest, cargo-deny, cargo-hack, cargo-llvm-cov and cargo-semver-checks. Rust stays on rustup (see [What stays outside mise](#what-stays-outside-mise)).
+Pinned in `.config/mise/config.toml` and `.config/mise/mise.lock`: Node.js, pnpm, Python, uv, cargo-nextest, cargo-deny, cargo-hack, cargo-llvm-cov, cargo-semver-checks and gitleaks. Rust stays on rustup (see [What stays outside mise](#what-stays-outside-mise)).
 
 ```bash
 mise install --locked     # install exactly the versions and checksums in .config/mise/mise.lock
@@ -132,23 +132,27 @@ mise run lint:clippy      # a single task
 | `lint:clippy-windows` | clippy over Windows-only code of the non-FFI crates | Test Rust (windows-latest) |
 | `lint:clippy-wasm` | clippy over the non-unix, non-windows branches of `fast-yaml-parallel` on `wasm32-wasip1` | Lint (rust) |
 | `lint:clippy-hack` | clippy over the feature powerset of the non-FFI crates | Clippy Feature Powerset |
-| `lint:python` | `uv sync`, mypy (non-blocking), `ruff check` | Python Quality Checks |
+| `lint:python` | `uv sync`, strict mypy (a second run checks `tests` with relaxed annotation rules), `ruff check` | Python Quality Checks |
+| `audit:python` | `uv audit` of `python/uv.lock` | Python Quality Checks |
 | `lint:nodejs` | `pnpm install`, biome lint, `tsc` | NodeJS Quality Checks |
 | `audit:nodejs` | `pnpm audit --audit-level=high` | NodeJS Quality Checks |
 | `doc` | `cargo doc --workspace --no-deps` with warnings denied | Lint (rust) |
 | `test:rust` | build, nextest and doctests, excluding the FFI crates | Test Rust |
 | `test:core-no-arena` | clippy, nextest and doctests of `fast-yaml-core` alone | Test Core (no arena) |
+| `test:yaml-suite` | parallel tape loading parity over the suite at `YAML_TEST_SUITE_PATH` | Test Rust (ubuntu-latest, stable) |
 | `build:fy`, `build:python`, `build:nodejs` | build the `fy` binary, the maturin extension, the napi test addon | - |
 | `test:python`, `test:nodejs` | binding tests (depend on the build tasks) | Test Python, Test NodeJS |
+| `check:node-package` | pack the npm tarball, then type-check and run its README examples as a consumer | Test NodeJS (Node 24 on Linux) |
 | `release:nodejs` | release build of the Node.js addon | NodeJS Build |
 | `coverage:rust`, `coverage:python`, `coverage:nodejs` | coverage runs | Code Coverage, Python Coverage, NodeJS Coverage |
 | `msrv` | `cargo hack check --rust-version --workspace --all-targets --all-features --locked` | Check MSRV |
-| `test:release-scripts` | self-tests of `scripts/release-version.sh` and `scripts/check-python-dist.sh` | Release Scripts |
-| `deny` | `cargo deny check` | Security Audit |
+| `test:release-scripts` | self-tests of `scripts/release-version.sh`, `scripts/check-python-dist.sh`, `scripts/smoke-wheels.sh` and `scripts/publish-npm.sh` | Release Scripts |
+| `deny` | `cargo deny check`, plus an advisory check of the fuzz workspace | Security Audit |
 | `semver` | `cargo semver-checks` of `fast-yaml-core` (non-blocking) | Security Audit |
+| `secrets` | gitleaks over the whole git history | Secret Scan |
 | `ci` | `fmt:check`, `lint`, `test:release-scripts`, `doc`, `test:rust`, `test:python`, `test:nodejs`, `check:node-package`, `deny`, `audit:python`, `secrets`, sequentially | - |
 
-`mise run ci` is the local pre-PR gate. It covers the format, lint, test and security jobs but not coverage, `lint:clippy-hack`, `lint:clippy-windows`, `lint:clippy-wasm`, `test:core-no-arena`, `audit:nodejs`, `semver`, `release:nodejs`, the `msrv` task or the SARIF upload; run those tasks individually when your change touches them. It runs tasks sequentially because parallel tasks race on the cargo lock and on concurrent `pnpm install` runs. Set `YAML_TEST_SUITE_PATH` to a `yaml-test-suite` checkout (tag `data-2022-01-17`) before `mise run test:python` to run the full suite as CI does.
+`mise run ci` is the local pre-PR gate. It covers the format, lint, test and security jobs but not coverage, `lint:clippy-hack`, `lint:clippy-windows`, `lint:clippy-wasm`, `test:core-no-arena`, `test:yaml-suite`, `audit:nodejs`, `semver`, `release:nodejs`, the `msrv` task or the SARIF upload; run those tasks individually when your change touches them. It runs tasks sequentially because parallel tasks race on the cargo lock and on concurrent `pnpm install` runs. Set `YAML_TEST_SUITE_PATH` to a `yaml-test-suite` checkout (tag `data-2022-01-17`) before `mise run test:python` to run the full suite as CI does.
 
 ##### Version legs
 
@@ -209,7 +213,6 @@ Add a `[tasks."name"]` table to `.config/mise/config.toml` with a `description` 
 
 ##### Troubleshooting
 
-- `nodejs/pnpm-lock.yaml` shows as modified after a task: the Node.js tasks run `pnpm install --no-frozen-lockfile`, as CI does, and the lockfile drifts. Revert it with `git checkout nodejs/pnpm-lock.yaml` unless you changed dependencies.
 - A task hangs on "Blocking waiting for file lock": another cargo process holds the build directory. Do not run cargo-based tasks in parallel; `mise run ci` is sequential for this reason.
 - `mise install --locked` fails with a missing lock entry: regenerate the lockfile for all platforms as above.
 - mise refuses to run in a checkout: run `mise trust` after reviewing `.config/mise/config.toml`.
@@ -393,7 +396,7 @@ uv run pytest tests/ -v --cov=fast_yaml --cov-report=html
 
 ```bash
 # Type checking
-uv run mypy fast_yaml/
+uv run mypy
 
 # Linting
 uv run ruff check .

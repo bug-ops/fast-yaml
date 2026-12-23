@@ -3,14 +3,10 @@
 //! This module provides safe YAML parsing functions that convert YAML strings
 //! to JavaScript objects.
 
-#![expect(
-    clippy::needless_pass_by_value,
-    reason = "napi hands arguments over by value, and it copies item attributes onto its glue, where a per-function expectation stays unfulfilled"
-)]
-
 use crate::Schema;
 use crate::graph_loader::{Wanted, load_yaml};
 use crate::limits::parse_limits;
+use crate::text::read_argument;
 use fast_yaml_core::limits::MaxInputBytes;
 use napi::{Env, bindgen_prelude::*};
 use napi_derive::napi;
@@ -92,6 +88,7 @@ fn throw_and_undefined<'env>(env: &'env Env, msg: &str) -> napi::Result<Unknown<
 /// - A `!!set` member has a non-null value, a `<<` key is repeated in one mapping, or two keys differ in
 ///   YAML but share a JavaScript property name (`1` and `"1"`); the message carries the position
 /// - Input exceeds size limit (100MB)
+/// - The input holds a lone surrogate (`InvalidArg`; the message gives its UTF-16 position)
 ///
 /// # Security
 ///
@@ -105,13 +102,13 @@ fn throw_and_undefined<'env>(env: &'env Env, msg: &str) -> napi::Result<Unknown<
 /// const data = safeLoad(['name: test', 'value: 123'].join(String.fromCharCode(10)));
 /// console.log(data); // { name: 'test', value: 123 }
 /// ```
-// NAPI-RS requires String by value for proper FFI handling
 #[napi(catch_unwind)]
-pub fn safe_load(
-    env: &Env,
-    yaml_str: String,
+pub fn safe_load<'env>(
+    env: &'env Env,
+    #[napi(ts_arg_type = "string")] yaml_str: Unknown<'env>,
     options: Option<LoadOptions>,
-) -> napi::Result<Unknown<'_>> {
+) -> napi::Result<Unknown<'env>> {
+    let yaml_str = read_argument(yaml_str, "yamlStr")?;
     let limits = match options.unwrap_or_default().parse_limits() {
         Ok(l) => l,
         Err(e) => return throw_and_undefined(env, &e.reason),
@@ -149,6 +146,7 @@ pub fn safe_load(
 /// Throws an error if:
 /// - The YAML is invalid
 /// - Input exceeds size limit (100MB)
+/// - The input holds a lone surrogate (`InvalidArg`; the message gives its UTF-16 position)
 /// - `maxDepth`, `maxAliasBytes`, `maxScanAhead` or `maxDocuments` is not an integer within its range
 ///
 /// # Security
@@ -163,13 +161,13 @@ pub fn safe_load(
 /// const docs = safeLoadAll(['---', 'foo: 1', '---', 'bar: 2'].join(String.fromCharCode(10)));
 /// console.log(docs); // [{ foo: 1 }, { bar: 2 }]
 /// ```
-// NAPI-RS requires String by value for proper FFI handling
 #[napi(catch_unwind)]
-pub fn safe_load_all(
-    env: &Env,
-    yaml_str: String,
+pub fn safe_load_all<'env>(
+    env: &'env Env,
+    #[napi(ts_arg_type = "string")] yaml_str: Unknown<'env>,
     options: Option<LoadOptions>,
-) -> napi::Result<Vec<Unknown<'_>>> {
+) -> napi::Result<Vec<Unknown<'env>>> {
+    let yaml_str = read_argument(yaml_str, "yamlStr")?;
     let limits = match options.unwrap_or_default().parse_limits() {
         Ok(l) => l,
         Err(e) => {
@@ -208,6 +206,7 @@ pub fn safe_load_all(
 /// Throws an error if:
 /// - The YAML is invalid
 /// - Input exceeds size limit (100MB)
+/// - The input holds a lone surrogate (`InvalidArg`)
 ///
 /// # Example
 ///
@@ -217,13 +216,12 @@ pub fn safe_load_all(
 /// const data = load('name: test', { schema: 'SafeSchema' });
 /// console.log(data); // { name: 'test' }
 /// ```
-// NAPI-RS requires String by value for proper FFI handling
 #[napi(catch_unwind)]
-pub fn load(
-    env: &Env,
-    yaml_str: String,
+pub fn load<'env>(
+    env: &'env Env,
+    #[napi(ts_arg_type = "string")] yaml_str: Unknown<'env>,
     options: Option<LoadOptions>,
-) -> napi::Result<Unknown<'_>> {
+) -> napi::Result<Unknown<'env>> {
     // Schema is ignored (safe by default); limits are honoured
     safe_load(env, yaml_str, options)
 }
@@ -247,6 +245,7 @@ pub fn load(
 /// Throws an error if:
 /// - The YAML is invalid
 /// - Input exceeds size limit (100MB)
+/// - The input holds a lone surrogate (`InvalidArg`)
 ///
 /// # Example
 ///
@@ -256,13 +255,12 @@ pub fn load(
 /// const docs = loadAll(['---', 'foo: 1', '---', 'bar: 2'].join(String.fromCharCode(10)), { schema: 'SafeSchema' });
 /// console.log(docs); // [{ foo: 1 }, { bar: 2 }]
 /// ```
-// NAPI-RS requires String by value for proper FFI handling
 #[napi(catch_unwind)]
-pub fn load_all(
-    env: &Env,
-    yaml_str: String,
+pub fn load_all<'env>(
+    env: &'env Env,
+    #[napi(ts_arg_type = "string")] yaml_str: Unknown<'env>,
     options: Option<LoadOptions>,
-) -> napi::Result<Vec<Unknown<'_>>> {
+) -> napi::Result<Vec<Unknown<'env>>> {
     // Schema is ignored (safe by default); limits are honoured
     safe_load_all(env, yaml_str, options)
 }

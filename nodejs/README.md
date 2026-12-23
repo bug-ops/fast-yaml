@@ -379,6 +379,21 @@ try {
 // Error: cannot serialize to YAML: a string holds a lone surrogate U+D800 at position 2
 ```
 
+String inputs are checked the same way: YAML text, lint source, file path and rule config, batch paths and `baseDir`, and the `Mark` name. A lone surrogate fails with code `InvalidArg` and the message `<name> holds a lone surrogate U+XXXX at position N`, where `<name>` identifies the input and `N` is the UTF-16 index inside that string:
+
+```typescript
+import { safeLoad } from 'fastyaml-rs';
+
+try {
+  safeLoad('a: \ud800');
+} catch (error) {
+  console.log((error as { code?: string }).code, String(error));
+}
+// InvalidArg Error: yamlStr holds a lone surrogate U+D800 at position 3
+```
+
+`parseParallelAsync` rejects its promise. Batch functions reject the whole call before they touch any file.
+
 A `Date` is written as its ISO 8601 string, which loads back as a string, not a `Date`. An invalid `Date` throws:
 
 ```typescript

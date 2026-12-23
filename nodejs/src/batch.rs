@@ -8,11 +8,13 @@
 use std::path::PathBuf;
 
 use crate::limits::{Removal, max_input_bytes, parse_limits, reject_removed_option, workers};
+use crate::text::decode_argument;
 use fast_yaml_core::emitter::EmitterConfig;
 use fast_yaml_parallel::{
     BaseDir, BatchResult as RustBatchResult, CommentPolicy, Config as RustConfig, Error, ErrorKind,
     FileProcessor, HardLinkPolicy, InPlaceTarget, SymlinkPolicy,
 };
+use napi::bindgen_prelude::Utf16String;
 use napi_derive::napi;
 
 use crate::options::emitter_indent;
@@ -224,6 +226,18 @@ pub enum FormatResult {
     },
 }
 
+/// Reads the `paths` argument, refusing all of them if one holds a lone surrogate: its
+/// replacement would name another file.
+fn path_bufs(paths: &[Utf16String]) -> napi::Result<Vec<PathBuf>> {
+    paths
+        .iter()
+        .enumerate()
+        .map(|(index, path)| {
+            decode_argument(path, format_args!("paths[{index}]")).map(PathBuf::from)
+        })
+        .collect()
+}
+
 /// Process files and return batch result.
 ///
 /// Parses and validates YAML files in parallel.
@@ -237,6 +251,10 @@ pub enum FormatResult {
 ///
 /// `BatchResult` with processing statistics
 ///
+/// # Errors
+///
+/// Throws if an option is invalid or a path holds a lone surrogate (`InvalidArg`).
+///
 /// # Example
 ///
 /// ```javascript
@@ -245,10 +263,13 @@ pub enum FormatResult {
 /// console.log(`Processed ${result.total} files, ${result.failed} failed`);
 /// ```
 #[napi(catch_unwind)]
-pub fn process_files(paths: Vec<String>, config: Option<BatchConfig>) -> napi::Result<BatchResult> {
+pub fn process_files(
+    paths: Vec<Utf16String>,
+    config: Option<BatchConfig>,
+) -> napi::Result<BatchResult> {
+    let path_bufs = path_bufs(&paths)?;
     let config = config.unwrap_or_default();
     let rust_config = config.to_rust_config()?;
-    let path_bufs: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
 
     let processor = FileProcessor::with_config(rust_config);
     let result = processor.parse_files(&path_bufs);
@@ -269,6 +290,10 @@ pub fn process_files(paths: Vec<String>, config: Option<BatchConfig>) -> napi::R
 ///
 /// Array of `FormatResult` objects
 ///
+/// # Errors
+///
+/// Throws if an option is invalid or a path holds a lone surrogate (`InvalidArg`).
+///
 /// # Example
 ///
 /// ```javascript
@@ -280,15 +305,15 @@ pub fn process_files(paths: Vec<String>, config: Option<BatchConfig>) -> napi::R
 /// ```
 #[napi(catch_unwind)]
 pub fn format_files(
-    paths: Vec<String>,
+    paths: Vec<Utf16String>,
     config: Option<BatchConfig>,
     options: Option<FormatFilesOptions>,
 ) -> napi::Result<Vec<FormatResult>> {
+    let path_bufs = path_bufs(&paths)?;
     let comments = comment_policy(options.unwrap_or_default().comments.as_deref())?;
     let config = config.unwrap_or_default();
     let rust_config = config.to_rust_config()?;
     let emitter_config = config.to_emitter_config()?;
-    let path_bufs: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
 
     let processor = FileProcessor::with_config(rust_config);
     let results = processor.format_files(&path_bufs, &emitter_config, comments);
@@ -322,7 +347,7 @@ pub struct FormatFilesOptions {
 
 /// What `formatFilesInPlace` may overwrite. Every omitted field refuses.
 #[napi(object)]
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default)]
 pub struct InPlaceOptions {
     /// `'refuse'` (default) fails a file that has several hard links, `'write'` writes through
     /// them; hard links are detected on Unix only.
@@ -335,7 +360,7 @@ pub struct InPlaceOptions {
     /// directory below it fails; a followed symlink must resolve inside it. Throws unless it is
     /// an existing directory. The checks are stat-based, so a concurrent directory swap is not
     /// stopped.
-    pub base_dir: Option<String>,
+    pub base_dir: Option<Utf16String>,
     /// `'keep'` (default) writes comments back and fails a file with a comment that has no
     /// place in the output, `'strip'` drops them.
     #[napi(ts_type = "'keep' | 'strip'")]
@@ -353,10 +378,13 @@ impl InPlaceOptions {
 
     fn base_dir(&self) -> napi::Result<Option<BaseDir>> {
         self.base_dir
-            .as_deref()
-            .map(BaseDir::new)
+            .as_ref()
+            .map(|units| {
+                let dir = decode_argument(units, "baseDir")?;
+                BaseDir::new(&dir)
+                    .map_err(|e| napi::Error::new(napi::Status::InvalidArg, e.to_string()))
+            })
             .transpose()
-            .map_err(|e| napi::Error::new(napi::Status::InvalidArg, e.to_string()))
     }
 
     fn symlinks(&self) -> SymlinkPolicy {
@@ -399,6 +427,11 @@ fn invalid_choice(option: &str, expected: &str, got: &str) -> napi::Error {
 ///
 /// `BatchResult` with changed/unchanged counts; refused files are listed in its errors
 ///
+/// # Errors
+///
+/// Throws, before any file is touched, if an option is invalid or a path or `baseDir` holds a
+/// lone surrogate (`InvalidArg`).
+///
 /// # Example
 ///
 /// ```javascript
@@ -408,10 +441,11 @@ fn invalid_choice(option: &str, expected: &str, got: &str) -> napi::Error {
 /// ```
 #[napi(catch_unwind)]
 pub fn format_files_in_place(
-    paths: Vec<String>,
+    paths: Vec<Utf16String>,
     config: Option<BatchConfig>,
     options: Option<InPlaceOptions>,
 ) -> napi::Result<BatchResult> {
+    let path_bufs = path_bufs(&paths)?;
     let config = config.unwrap_or_default();
     let rust_config = config.to_rust_config()?;
     let emitter_config = config.to_emitter_config()?;
@@ -419,11 +453,10 @@ pub fn format_files_in_place(
     let (hard_links, symlinks) = (options.hard_links()?, options.symlinks());
     let comments = comment_policy(options.comments.as_deref())?;
     let base_dir = options.base_dir()?;
-    let targets: Vec<InPlaceTarget> = paths
-        .iter()
+    let targets: Vec<InPlaceTarget> = path_bufs
+        .into_iter()
         .map(|path| {
-            let target =
-                InPlaceTarget::new(PathBuf::from(path), hard_links).with_symlinks(symlinks);
+            let target = InPlaceTarget::new(path, hard_links).with_symlinks(symlinks);
             match &base_dir {
                 Some(base) => target.with_base_dir(base.clone()),
                 None => target,

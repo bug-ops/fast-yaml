@@ -9,6 +9,8 @@ use fast_yaml_core::{
 };
 use napi::{Result as NapiResult, bindgen_prelude::*};
 
+use crate::text::read_text;
+
 /// Converts a JavaScript value into a document ready to emit, charging `budget`.
 ///
 /// # Type Mapping
@@ -164,7 +166,7 @@ impl<'a> JsHost<'a> {
         let mut children = Vec::with_capacity(len as usize * 2);
         for i in 0..len {
             let key: Unknown = names.get_element(i).map_err(Failure::Host)?;
-            let name = read_text(key).map_err(Failure::Host)?;
+            let name = dump_text(key).map_err(Failure::Host)?;
             budget.charge(name.len())?;
             // By `key`, not `name`: a C string ends at NUL.
             let value: Unknown = object.get_property(key).map_err(Failure::Host)?;
@@ -289,7 +291,7 @@ fn scalar(value: Unknown, js_type: ValueType, budget: &mut DumpBudget) -> Walk<V
             bigint_to_scalar(&digits).map_err(Failure::Host)?
         }
         ValueType::String => {
-            let text = read_text(value).map_err(Failure::Host)?;
+            let text = dump_text(value).map_err(Failure::Host)?;
             budget.charge(text.len())?;
             Value::String(text)
         }
@@ -301,51 +303,11 @@ fn scalar(value: Unknown, js_type: ValueType, budget: &mut DumpBudget) -> Walk<V
     })
 }
 
-/// Reads a JavaScript string, refusing a lone surrogate: it has no UTF-8 form, and Node-API would
-/// silently replace it with U+FFFD.
-fn read_text(value: Unknown) -> NapiResult<String> {
-    let text = String::from_unknown(value)?;
-    // Only a replacement can hide a lone surrogate, so other strings are read once.
-    if text.contains(char::REPLACEMENT_CHARACTER)
-        && let Some(lone) = LoneSurrogate::find(&Utf16String::from_unknown(value)?)
-    {
-        return Err(lone.rejection());
-    }
-    Ok(text)
-}
-
-/// An unpaired UTF-16 surrogate and where it stands in its string.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct LoneSurrogate {
-    code: u16,
-    /// Index in UTF-16 code units, as JavaScript counts.
-    position: usize,
-}
-
-impl LoneSurrogate {
-    /// The first unpaired surrogate of `units`.
-    fn find(units: &[u16]) -> Option<Self> {
-        let mut position = 0;
-        for unit in char::decode_utf16(units.iter().copied()) {
-            match unit {
-                Ok(decoded) => position += decoded.len_utf16(),
-                Err(error) => {
-                    return Some(Self {
-                        code: error.unpaired_surrogate(),
-                        position,
-                    });
-                }
-            }
-        }
-        None
-    }
-
-    fn rejection(self) -> napi::Error {
-        napi::Error::from_reason(format!(
-            "cannot serialize to YAML: a string holds a lone surrogate U+{:04X} at position {}",
-            self.code, self.position
-        ))
-    }
+/// Reads a string to dump, refusing a lone surrogate.
+fn dump_text(value: Unknown) -> NapiResult<String> {
+    read_text(value)?.map_err(|lone| {
+        napi::Error::from_reason(format!("cannot serialize to YAML: a string holds {lone}"))
+    })
 }
 
 /// Which keyed built-in a `Symbol.toStringTag` names.
@@ -996,15 +958,6 @@ mod tests {
         assert_matches!(Brand::try_from("Boxed"), Ok(Brand::Boxed));
         assert_matches!(Brand::try_from("Date"), Ok(Brand::Date));
         assert!(Brand::try_from("Unknown").is_err());
-    }
-
-    #[test]
-    fn lone_surrogate_is_found_by_utf16_position() {
-        let find = |units: &[u16]| LoneSurrogate::find(units).map(|l| (l.code, l.position));
-        assert_eq!(find(&[0xD800]), Some((0xD800, 0)));
-        assert_eq!(find(&[0x61, 0xDC00]), Some((0xDC00, 1)));
-        assert_eq!(find(&[0xD83D, 0xDE00, 0xDBFF, 0x61]), Some((0xDBFF, 2)));
-        assert_eq!(find(&[0xD83D, 0xDE00, 0xFFFD]), None);
     }
 
     #[test]

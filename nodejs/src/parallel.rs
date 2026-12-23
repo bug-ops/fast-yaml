@@ -2,14 +2,10 @@
 //!
 //! Provides multi-threaded parsing for large multi-document YAML files.
 
-#![expect(
-    clippy::needless_pass_by_value,
-    reason = "napi hands arguments over by value, and it copies item attributes onto its glue, where a per-function expectation stays unfulfilled"
-)]
-
 use crate::graph_loader::{LoadError, Wanted, load_tapes, load_yaml};
 use crate::limits::{Removal, max_input_bytes, parse_limits, reject_removed_option, workers};
 use crate::options::{U32_MAX, checked_opt_uint};
+use crate::text::{LoneSurrogate, read_argument, read_text};
 use fast_yaml_core::events::{EventTape, TapeReader};
 use fast_yaml_core::{LimitKind, ParseError};
 use fast_yaml_parallel::{
@@ -154,7 +150,8 @@ unsafe fn to_static(v: Unknown<'_>) -> Unknown<'static> {
 ///
 /// # Errors
 ///
-/// Throws if parsing fails or limits exceeded
+/// Throws if parsing fails, limits are exceeded, or the input holds a lone surrogate (`InvalidArg`;
+/// the message gives its UTF-16 position)
 ///
 /// # Performance
 ///
@@ -172,11 +169,13 @@ unsafe fn to_static(v: Unknown<'_>) -> Unknown<'static> {
 /// console.log(docs.length); // 3
 /// ```
 #[napi(catch_unwind)]
-pub fn parse_parallel(
-    env: &Env,
-    yaml_str: String,
+pub fn parse_parallel<'env>(
+    env: &'env Env,
+    #[napi(ts_arg_type = "string")] yaml_str: Unknown<'env>,
     config: Option<ParallelConfig>,
-) -> napi::Result<Vec<Unknown<'_>>> {
+) -> napi::Result<Vec<Unknown<'env>>> {
+    let yaml_str = read_argument(yaml_str, "yamlStr")?;
+
     // Convert config
     let rust_config = match config.unwrap_or_default().to_rust_config() {
         Ok(c) => c,
@@ -220,7 +219,8 @@ pub fn parse_parallel(
 
 /// Task for async parallel parsing.
 pub struct ParseParallelTask {
-    yaml_str: String,
+    /// A lone surrogate is kept so the promise rejects instead of the call throwing.
+    yaml_str: Result<String, LoneSurrogate>,
     config: ParallelConfig,
 }
 
@@ -230,10 +230,14 @@ impl Task for ParseParallelTask {
 
     fn compute(&mut self) -> napi::Result<Self::Output> {
         contain_panic(|| {
+            let yaml_str = self
+                .yaml_str
+                .as_deref()
+                .map_err(|lone| lone.in_argument("yamlStr"))?;
             // Validate config in compute phase to properly return errors to user
             let rust_config = self.config.to_rust_config()?;
 
-            parse_parallel_tapes(&self.yaml_str, &rust_config).map_err(parallel_error)
+            parse_parallel_tapes(yaml_str, &rust_config).map_err(parallel_error)
         })
     }
 
@@ -296,6 +300,11 @@ pub fn contain_panic<T>(f: impl FnOnce() -> napi::Result<T>) -> napi::Result<T> 
 ///
 /// Promise resolving to array of parsed YAML documents
 ///
+/// # Errors
+///
+/// The promise rejects where `parseParallel` would throw, a lone surrogate included. A `yamlStr`
+/// that is not a string throws at the call.
+///
 /// # Example
 ///
 /// ```javascript
@@ -307,13 +316,13 @@ pub fn contain_panic<T>(f: impl FnOnce() -> napi::Result<T>) -> napi::Result<T> 
 /// ```
 #[napi(catch_unwind, ts_return_type = "Promise<Array<unknown>>")]
 pub fn parse_parallel_async(
-    yaml_str: String,
+    #[napi(ts_arg_type = "string")] yaml_str: Unknown,
     config: Option<ParallelConfig>,
-) -> AsyncTask<ParseParallelTask> {
-    AsyncTask::new(ParseParallelTask {
-        yaml_str,
+) -> napi::Result<AsyncTask<ParseParallelTask>> {
+    Ok(AsyncTask::new(ParseParallelTask {
+        yaml_str: read_text(yaml_str)?,
         config: config.unwrap_or_default(),
-    })
+    }))
 }
 
 #[cfg(test)]

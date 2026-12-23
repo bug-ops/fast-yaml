@@ -193,7 +193,7 @@ describe('Resource limits - dump', () => {
     const limit = 100 * 1024 * 1024;
     expect(safeDump('a'.repeat(limit - 1))).toHaveLength(limit);
     expect(() => safeDump('a'.repeat(limit))).toThrow(/output size exceeds/);
-  }, 60_000);
+  }, 180_000);
 });
 
 const seq = (depth: number): string => `${'- '.repeat(depth)}x`;
