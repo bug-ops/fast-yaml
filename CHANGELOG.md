@@ -7,186 +7,112 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-23
+
 ### Breaking Changes
 
-- Node.js: string inputs holding a lone surrogate throw `InvalidArg` instead of being read with U+FFFD (#920) (#944)
-- Linter: a schema whose files declare one `$id` for different schemas or drafts no longer loads (#923) (#944)
-- Rust core: `EmitterConfig` gained the public fields `comments` and `style`, so exhaustive struct literals no longer compile (#934) (#944)
-- The minimum supported Rust version is now 1.100.0 (#916) (#937)
-- Node.js: `safeDump`/`safeDumpAll` throw on a lone surrogate instead of writing U+FFFD (#896) (#938)
-- Linter: a discovered schema that is too costly to prepare, list errors for or look up member names in is now refused (#893) (#894) (#938)
-- CLI: batch `lint --fix` with an unreadable file exits 2 instead of 1 (#900) (#938)
-- CLI: file errors name the path once, so missing, unreadable and directory inputs no longer start with `Failed to read file:` (#887) (#903)
-- Linter: the discovered-schema budget counts conditions checked beside `anyOf`/`oneOf` and the members and long names `unevaluated*` walks read, so some schemas and wide files near the limit are newly refused, and some invalid files get the short refusal instead of their errors (#888) (#903)
-- Linter: discovered schemas can be refused for the cost of `format`, content, length, `const`, `enum`, `uniqueItems` and `unevaluated*`; some recursive `anyOf`/`oneOf` unions under `unevaluatedProperties` accepted before are refused (#879) (#878) (#892)
-- Linter: very long property names and numeric literals of a discovered schema are charged by their length (#879) (#892)
-- Linter: `patternProperties` on every mapping, `dependentRequired`/`dependencies` entries and JSON-escaped copied text are now charged to the discovered-schema limits, so some previously accepted files are refused (#879) (#892)
-- Node.js: `safeDump` writes own enumerable string keys only (#875) (#892)
-- Node.js: `safeDump` throws for a non-plain object with no own enumerable key instead of writing `{}` (#856) (#892)
-- Rust: `fast_yaml_parallel::Error`, `ParseError`, `EmitError`, `LintError` and `ConfigFileError` are exhaustive, and refused symlinks and hard links are separate `Error` variants (#868) (#892)
-- Rust: `fast_yaml_cli` functions return `CliError` instead of `anyhow::Error`; `error::format_error` and `RaiseHint::of` take `&CliError` (#868) (#892)
-- Rust core: `HostBuilder` uses a token per container kind, `check_pair` is split, `ContainerKind` is removed and `TapeReader` is generic (#869) (#892)
-- Rust parallel: `plan_parallel_load` and `ParallelPlan` are replaced by `load_parallel` (#876) (#854) (#892)
-- CLI: explicit file arguments and `--stdin-files` of batch `lint` are reported in path order instead of argument order (#874) (#882)
-- Linter: schema patterns of a discovered schema beyond the pattern budgets are refused (#872) (#873) (#882) (#892)
-- Core/Python/Node.js/CLI: blank, BOM-only, comment-only and `...`-only streams load as zero documents; `fy convert` rejects them, `fy parse --stats` prints nothing, and the schema rule and custom `DocumentRule`s skip them (#844) (#859)
-- Rust core: `EventSource::null_when_empty` and `EventTape::implicit_null` are removed, `EventTape::is_empty` is added (#844) (#859)
-- Node.js: `safeDump` writes `Date` as an ISO 8601 string and throws for an invalid `Date`, `WeakRef` and async iterables (#843) (#859)
-- CLI/Linter: SARIF lists `results` before `tool`, and batch report formats print failure lines in path order (#853) (#859)
-- Node.js: `parseParallel` of a whitespace-only stream returns `[]` instead of `[null]` (#830) (#845)
-- Python/Node.js: `parse_parallel`/`parseParallel` errors no longer start with `failed to parse YAML: ` (#830) (#845)
-- Python/Node.js: dumping one one-shot iterator twice raises instead of writing an empty sequence, with a new `DumpError::ConsumedIterator` variant in core (#834) (#845)
-- Node.js: `safeLoad*` and `parseParallel*` share one object between an anchor and its aliases; the alias copy limit is replaced by the size limits (#830) (#845)
-- Python: `parse_parallel` shares aliased objects like `safe_load_all` (#830) (#845)
-- Python/Node.js: recursive aliases load as cyclic structures, so `JSON.stringify` of a result can throw (#830) (#845)
-- Node.js: npm refuses to install the package on unsupported platforms (#800) (#845)
-- Node.js: `Diagnostic.code` is typed as a union of rule codes (#827) (#845)
-- CLI/Linter: a preset name in `extends` wins over a file of the same name (#770) (#845)
-- Linter: schema validation from a discovered config is refused above 50,000,000 applications per file (#832) (#845)
-- Node.js: `safeDump` throws for `WeakMap`, `WeakSet` and `Promise` values (#824) (#845)
-- Node.js: `safeDump` writes any iterable (`arguments`, `URLSearchParams`, objects with `Symbol.iterator`) as a sequence and drops their own properties (#834) (#845)
-- Linter: an invalid file needing over 2,000,000 applications of a discovered schema gets one refusal instead of its errors (#832) (#845)
-- Linter: an invalid file whose errors under a discovered schema would retain over 1 GiB gets one refusal instead (#832) (#845)
-- CLI/Parallel/Bindings: formatting keeps comments and collapses blank-line runs to one by default; the `reject` comment policy is removed (#764) (#768) (#837)
-- CLI: `fy format` reads the `format:` section of `.fast-yaml.yaml`, so a broken discovered config fails it (#768) (#837)
-- Linter/Bindings: at most 10000 diagnostics are reported by default, and input over the lint budget is rejected (#804) (#805) (#837)
-- Linter: `SourceRule` and `DocumentRule` implement `check_into` with a `DiagnosticSink`, `MaxDiagnostics::truncate` is removed and `Suggestion` gains `applicability` (#804) (#765) (#837)
-- Python: the minimum version is now 3.12; Python 3.10 and 3.11 are no longer supported (#789) (#904) (#837) (#914)
-- Python: loaders return `YamlValue` instead of `Any`, and lint rule configuration is typed; `YamlValue`, `YamlScalar` and the rule configuration value types are `type` aliases, so read `.__value__` to introspect them (`RuleName` and `SeverityName` are unaffected) (#785) (#786) (#905) (#837) (#914)
-- Python/Node.js: cyclic data is dumped with anchors and aliases instead of raising, and depth messages changed (#374) (#792) (#831) (#837)
-- Python: `safe_dump` raises `ValueError` for set members that are equal as YAML values (#822) (#837)
-- Linter: `Linter::new`, `with_all_rules` and `with_all_rules_and_config` are removed, `Linter::default()` loads the built-in rules and `Linter::empty` is added (#782) (#829)
-- Linter: `TextFormatter::with_context` takes `Excerpts`, and the field `show_context` is renamed to `excerpts` (#794) (#829)
-- CLI (library): `error::format_error` takes `ColorMode` instead of `bool` (#794) (#829)
-- CLI: a symlinked directory argument or glob base is refused (#803) (#829)
-- CLI: `fy convert yaml` accepts at most 4 Mi JSON values and keys and rejects nesting that would emit more than 256 MiB of indentation, keeping peak memory under 1 GB (#807) (#829)
-- CLI/Parallel/Bindings: in-place and `-o` writes refuse read-only files (#772) (#829)
-- Python/Node.js: `format_files_in_place` / `formatFilesInPlace` refuse hard links, symlinks and commented files by default (#812) (#829)
-- Node.js: enums are declared as regular `enum` (#778) (#829)
-- Node.js: removed options are typed `never` (#781) (#829)
-- Node.js: `safeDump` throws for binary data, `RegExp` and `Error` values (#798) (#829)
-- Python: `safe_dump` raises `TypeError` for bytes-like values (#810) and `ValueError` for colliding mapping keys (#811) (#829)
-- Parallel: `AtomicWriteError::ReadOnlyNotRestored` is removed and `ReadOnly` added (#772) (#829)
-- Python: diagnostic formatters and `format_diagnostics` no longer take `source` (#787), and `use_colors` is keyword-only (#794) (#829)
+- **Platforms**
+  - The minimum supported Rust version is 1.100.0 (#937)
+  - Python 3.12 is the minimum; 3.10 and 3.11 are no longer supported (#837) (#914)
+  - npm refuses to install the package on unsupported platforms (#845)
+- **All surfaces: loading and formatting**
+  - Formatting keeps comments and collapses blank-line runs to one; the `reject` comment policy is removed (#837)
+  - Blank, BOM-only, comment-only and `...`-only streams load as zero documents; `fy convert` rejects them and `fy parse --stats` adds no statistics (#859)
+  - Recursive aliases load as cyclic structures and cyclic data is dumped with anchors instead of raising; depth messages changed (#837) (#845)
+  - In-place and `-o` writes refuse read-only files (#829)
+  - At most 10000 diagnostics are reported by default, and input over the lint budget is rejected (#837)
+- **Linter and schema validation**
+  - Schema validation from a discovered config has cost, pattern, memory and error limits; some previously accepted files are refused, and some invalid files get one refusal instead of their errors (#845) (#859) (#882) (#892) (#903) (#938)
+  - A schema whose files declare one `$id` for different schemas or drafts no longer loads (#944)
+  - A preset name in `extends` wins over a file of the same name (#845)
+- **CLI**
+  - `fy format` reads the `format:` section of `.fast-yaml.yaml`, so a broken discovered config fails it (#837)
+  - A symlinked directory argument or glob base is refused (#829)
+  - `fy convert yaml` limits input to 4 Mi JSON values and keys and 256 MiB of emitted indentation (#829)
+  - Batch `lint` reports files and failures in path order; SARIF lists `results` before `tool` (#859) (#882)
+  - Batch `lint --fix` with an unreadable file exits 2 instead of 1 (#938)
+  - File errors name the path once and no longer all start with `Failed to read file:` (#903)
+- **Python**
+  - `safe_dump` raises `TypeError` for bytes-like values, and `ValueError` for colliding mapping keys or set members equal as YAML values (#829) (#837)
+  - Loaders return `YamlValue` instead of `Any` and rule configuration is typed; `type` aliases are introspected through `.__value__` (#837) (#914)
+  - `parse_parallel` shares aliased objects like `safe_load_all`, and its errors drop the `failed to parse YAML: ` prefix (#845)
+  - Dumping one one-shot iterator twice raises (#845)
+  - `format_files_in_place` refuses hard links, symlinks and commented files by default (#829)
+  - Diagnostic formatters no longer take `source`, and `use_colors` is keyword-only (#829)
+- **Node.js**
+  - `safeDump` throws for `WeakMap`, `WeakSet`, `WeakRef`, `Promise`, async iterables, binary data, `RegExp`, `Error`, invalid `Date`, lone surrogates and non-plain objects with no own enumerable key (#829) (#845) (#859) (#892) (#938)
+  - `safeDump` writes own enumerable string keys only, any iterable as a sequence and `Date` as an ISO 8601 string (#845) (#859) (#892)
+  - String inputs holding a lone surrogate throw `InvalidArg` (#944)
+  - `safeLoad*` and `parseParallel*` share one object between an anchor and its aliases; size limits replace the alias copy limit (#845)
+  - `parseParallel` of a whitespace-only stream returns `[]`, and its errors drop the `failed to parse YAML: ` prefix (#845)
+  - `formatFilesInPlace` refuses hard links, symlinks and commented files by default (#829)
+  - Typings: `Diagnostic.code` is a union of rule codes, enums are regular `enum` and removed options are `never` (#829) (#845)
+- **Rust: core**
+  - `EmitterConfig` gained the public fields `comments` and `style` (#944)
+  - `HostBuilder` uses a token per container kind, `check_pair` is split, `ContainerKind` is removed and `TapeReader` is generic (#892)
+  - `EventSource::null_when_empty` and `EventTape::implicit_null` are removed (#859)
+- **Rust: linter**
+  - `Linter::new`, `with_all_rules` and `with_all_rules_and_config` are removed; use `Linter::default()` or `Linter::empty` (#829)
+  - `SourceRule` and `DocumentRule` implement `check_into`, `MaxDiagnostics::truncate` is removed and `Suggestion` gains `applicability` (#837)
+  - `TextFormatter::with_context` takes `Excerpts`, and `show_context` is renamed to `excerpts` (#829)
+- **Rust: parallel and CLI libraries**
+  - `Error`, `ParseError`, `EmitError`, `LintError` and `ConfigFileError` are exhaustive, with separate variants for refused symlinks and hard links (#892)
+  - `plan_parallel_load` and `ParallelPlan` are replaced by `load_parallel` (#892)
+  - `AtomicWriteError::ReadOnlyNotRestored` is removed and `ReadOnly` added (#829)
+  - `fast_yaml_cli` returns `CliError` instead of `anyhow::Error`, and `error::format_error` takes `ColorMode` (#829) (#892)
 
 ### Added
 
-- Python: 3.15 support, with `abi3.abi3t` wheels for free-threaded builds, including the first on Windows (#904) (#914)
-- Rust core: `events::TapeRecorder` records one chunk of a stream slice by slice (#889) (#903)
-- Rust core: `EventTape::append` and `Default` for `EventTape` (#876) (#892)
-- Python: public `fast_yaml.batch` module (#841) (#859)
-- Linter: `ReportFormat::writer` and `ReportWriter` for file-by-file reports (#853) (#859)
-- CLI: `fy lint --markdown` and `fy format --markdown` handle YAML front matter and fenced blocks in Markdown (#769) (#845)
-- Linter: `kubernetes`, `github-actions`, `compose` and `gitlab-ci` presets (#770) (#845)
-- Linter: `LintSource::starting_at_line` for YAML embedded in a larger file (#769) (#845)
-- Parallel: `Error::Markdown` variant (#769) (#845)
-- Core: `host_load`, `EventTape`, `TapeReader`, `parse_parallel_tapes`, `plan_parallel_load`/`ParallelPlan` and `KeyGuard` for loading host objects with shared and recursive aliases (#830) (#845)
-- Python: `fast_yaml.parallel.dump_parallel` and `fast_yaml.lint.JsonFormatter` are exported (#833) (#845)
-- CLI: `fy lint --fix` and `--diff` for mechanical rules (#765) (#837)
-- CLI: `fy lint --schema` and the `schema` rule validate documents against local JSON Schemas (#766) (#837)
-- CLI: `fy lsp` language server (#767) (#837)
-- CLI: `fy lint --max-lint-nodes` (#805) (#837)
-- Python/Node.js: `max_diagnostics` / `maxDiagnostics` lint option (#804) (#837)
-- Core/CLI: quote style, blank-line retention, `# fy: format-ignore` and a `format:` config section (#768) (#837)
-- Python/Node.js: `base_dir` / `baseDir` confines in-place formatting to a directory (#826) (#837)
-- Python: free-threaded CPython 3.14t wheels and CI leg (#771) (#837)
-- Linter: `Linter::empty` for a linter with no rules (#782) (#829)
-- Parallel: `SymlinkPolicy`, `SymlinkRefused` and `InPlaceTarget::with_symlinks` (#812) (#829)
-- CLI: library modules `color` (#794) and `convert` with `JsonToYamlError` (#818) (#829)
+- **CLI**
+  - `fy lint --fix`, `--diff`, `--schema` (local JSON Schemas) and `--max-lint-nodes` (#837)
+  - `fy lsp` language server (#837)
+  - `--markdown` for `lint` and `format`, covering front matter and fenced blocks (#845)
+- **Linter**
+  - `kubernetes`, `github-actions`, `compose` and `gitlab-ci` presets (#845)
+  - `ReportWriter`, `LintSource::starting_at_line` and `Linter::empty` (#829) (#845) (#859)
+- **Formatting**: quote style, blank-line retention, `# fy: format-ignore` and a `format:` config section (#837)
+- **Python**
+  - 3.15 support and free-threaded wheels for 3.14t and later, including Windows (#837) (#914)
+  - `fast_yaml.batch`, `dump_parallel` and `JsonFormatter` are public (#845) (#859)
+- **Python/Node.js**: `max_diagnostics` / `maxDiagnostics` and `base_dir` / `baseDir` options (#837)
+- **Rust**: host loading (`host_load`, `EventTape`, `TapeReader`, `TapeRecorder`, `KeyGuard`), `SymlinkPolicy`, and the CLI `color` and `convert` modules (#829) (#845) (#892) (#903)
 
 ### Changed
 
-- Release: wheels are built by one platform matrix, smoke-tested on every platform, and checked by tested scripts (#919) (#913) (#937)
-- Tooling: mise lockfile pins uv 0.14.0 and cargo-nextest 0.9.154 (#867) (#938)
-- Internal: use `bool::ok_or` and `assert_matches!` available within the MSRV (#871) (#938)
-- Core/Python/Node.js: event tapes use less memory for large single documents and `parseParallelAsync` (#889) (#903)
-- Node.js: `safeLoadAll` loads many small mappings faster and with lower peak memory (#890) (#903)
-- CLI: the batch lint output formats share one failure and verdict driver, and `FileFix::Failed` holds the typed error (#870) (#882)
-- CI: Dependabot bumps `jsonschema*` and `referencing` in one PR, and the `schema_cost` fuzz target runs in the fuzz workflow (#866) (#877) (#882)
-- CLI: `fy lint --fix/--diff` processes batches in parallel with `--jobs` (#852) (#859)
-- CLI/Linter: github, parsable and SARIF batch reports are written file by file (#853) (#859)
-- Linter: discovered-schema budgets use per-value costs, per-document memory accounting and about 512 B per error; some pathological documents are now refused (#839) (#859)
-- Python/Node.js: lower parallel-load footprint and load overhead (#840) (#859)
-- Node.js: tooling configs match the pinned Biome and Vite versions (#801) (#845)
-- CI: test Node.js 26 (#789) (#837)
-- CI: pull requests touching the release workflow or Python manifests run a publish-free release dry run (#904) (#914)
-- Node.js: type-check against ES2023 (#908) (#914)
-- Core/Bindings: both bindings share one dump walker (#792) (#837)
-- Workspace: `#[allow]` is replaced by `#[expect]` and `clippy::allow_attributes` is enforced (#783) (#829)
-- Python: `safe_dump*` / `dump*` stubs return `str` without a stream; strict mypy and extended ruff rules block CI (#788) (#829)
-- CI: mise tool pins are updated (#773) (#829)
-- CI: Node.js installs use the committed pnpm lockfile (#791), and root tool configuration changes run the Rust jobs (#790) (#829)
-- CI: README examples and types are checked against the packed npm package (#820) (#829)
-- Node.js: update development dependencies and migrate benchmarks to Vitest 5
-- Workspace: update Rust dependencies, including NAPI, Windows bindings, and JSON Schema validation
-
-- Core/Linter/Parallel: `unwrap`, `expect` and `panic` are denied outside tests, and local builds deny lint warnings through `.cargo/config.toml` (#734) (#735)
-- Linter: the `ignore_source` dedup tests count `canonicalize` calls instead of asserting wall-clock bounds (#728) (#735)
-- Core: re-indent guarded `assert_matches!` calls in tests (#729) (#735)
-- Core/Linter: `saphyr-parser` 0.4: a block scalar event now starts at its `|` or `>` indicator, and a tab after `?` in a flow mapping or before a value after `:` (`a:\t1`) is accepted (#744)
+- **Performance**
+  - Lower memory use and load overhead for large documents and parallel loads; faster `safeLoadAll` on many small mappings (#859) (#892) (#903)
+  - `fy lint --fix/--diff` runs batches in parallel with `--jobs`, and github, parsable and SARIF reports are written file by file (#859)
+- **Dependencies**: `saphyr-parser` 0.4 (block scalar spans start at `|`/`>`, more tab placements accepted), plus `jsonschema`, `napi`, `windows-sys`, npm and Python tooling and lockfile updates (#744) (#763) (#845) (#864) (#945)
+- **Code quality**: `unwrap`, `expect` and `panic` are denied outside tests, `#[allow]` is replaced by `#[expect]`, and both bindings share one dump walker (#735) (#829) (#837)
+- **CI and tooling**: publish-free release dry run, Node.js 26, README and typing checks, locked installs and updated tool pins (#829) (#837) (#914) (#937) (#938)
 
 ### Fixed
 
-- Linter: schema validation no longer varies between runs when two schema files declare one `$id` differently (#923) (#944)
-- Release: publishing waits for the `fy` binaries and an sdist install, uses only the checked Python files, survives a repeated npm publish, verifies the released version and pins uv (#928) (#929) (#930) (#931) (#935) (#936) (#944)
-- CI/docs: re-runnable self-tested wheel smoke script, refreshed Node 26 lockfile and corrected mise task table (#932) (#926) (#933) (#944)
-- Tests: validator versions and error memory are checked for the schema budget, and load-sensitive tests are more robust (#921) (#922) (#924) (#925) (#944)
-- Release: no registry is published until tests and every wheel and npm package check pass (#910) (#937)
-- Release: the PyPI verification checks the released `fastyaml-rs` version and fails when it is absent (#909) (#937)
-- Release: changes to the root manifests and lockfile start the dry run (#911) (#937)
-- Release: PyPI publishing now fails on a mismatched or incomplete wheel set (#906) (#914)
-- Release: cross-compiled wheel builds no longer fail on linker warnings (#915)
-- Release: the tag must equal an X.Y.Z `project.version` of `python/pyproject.toml`; pre-release and post-release tags are rejected (#904) (#914)
-- Node.js: `safeDump` no longer writes null-prototype `Date`, `Map`, `Set` or cross-realm `WeakRef` values as `{}`, and proxied `Map`/`Set` raise a project error (#858) (#938)
-- Parallel: a large document inside a multi-document stream no longer holds its whole event tape in memory (#898) (#938)
-- CLI: batch `lint --diff` and `lint --markdown` name the option that raises an exceeded limit (#901) (#938)
-- CLI: `lint --fix` reports an unreadable file once (#900) (#938)
-- Linter: discovered schemas with recursive `anyOf`/`oneOf` closed by `unevaluated*` are no longer refused at moderate depth (#888) (#903)
-- CLI: `fy format` suggests the option that raises a limit for batch and Markdown errors (#886) (#903)
-- Node.js: `safeDump` no longer loses the value of a lone-surrogate key or fails on a NUL key (#891) (#903)
-- Linter: Unicode word-boundary patterns above 64 NFA states in discovered schemas are no longer refused (#881) (#892)
-- CLI: a single-file error no longer repeats its cause (#880) (#892)
-- Python/Node.js: `parse_parallel`/`parseParallel` use less peak memory and load many small documents faster (#876) (#854) (#892)
-- CLI: batch `lint`, `--fix` and `--diff` list files in path order in every format, and a failing file is named once (#874) (#857) (#882)
-- CLI: batch `fy lint --format json` output is buffered (#850) (#859)
-- Linter: `fy lint --fix` applies all safe fixes in linear time, without the 100,000 fixes-per-pass cap; peak memory can be up to ~1.5x on some inputs (#851) (#859)
-- Node.js: synchronous loader errors drop the `GenericFailure` prefix (#842) (#859)
-- Node.js: `safeLoadAll` returns a document made only of a non-breaking or ideographic space instead of `[]` (#830) (#845)
-- Python/Node.js: cyclic data dumped with anchors loads back (#830) (#845)
-- Node.js: `safeDump` writes generators and iterators as sequences and boxed primitives as their values (#834) (#824) (#845)
-- Node.js: the load error on an unsupported platform names the platform and the supported targets (#800) (#845)
-- Node.js: lint declarations are checked for drift in option values, and the `null` rule entry is documented correctly (#827) (#797) (#845)
-- Core: `fy format` keeps a comment above an entry with an empty explicit key (#835) (#845)
-- CLI: `fy convert yaml` reads a `$serde_json::private::Number` key as an ordinary key (#823) (#845)
-- Parallel: a block scalar followed by `---` after a lone CR is handled like sequential parsing (#821) (#837)
-- Linter: `octal-values` checks parsed plain scalars, ignoring block and quoted text and covering flow and explicit keys (#775) (#829)
-- CLI: `fy parse` fails when its report cannot be written (#784), and `--stats` covers all documents (#759) and complex keys (#760) (#829)
-- CLI: builds with `--no-default-features` again (#776) (#829)
-- Node.js: test-only panic hooks are no longer published (#780) (#829)
-- Node.js: `parseParallelAsync` returns `Promise<Array<unknown>>` (#779), and lint declarations include `lint-directive` (#777) and accept every supported option value (#796) (#829)
-- Node.js: the README no longer promises a `dump` alias (#795), and the npm package ships the license texts (#799) (#829)
-- Node.js: edge-case tests run again (#819) (#829)
-- CI: the fuzz lockfile is synchronized and checked (#758) (#829)
-- CI: update the pinned Rust toolchain action to match its v1 tag
-
-- Node.js: ship native bindings in the npm package and verify the release tarball in a clean installation (#756)
-- Node.js: expose supported lint rule options in TypeScript and correct API examples (#761) (#762)
+- **Linter**
+  - `octal-values` checks parsed plain scalars only, including flow and explicit keys (#829)
+  - `lint --fix` applies all safe fixes in linear time, without the per-pass cap (#859)
+  - Schema results no longer vary between runs on duplicate `$id`, and recursive unions and Unicode word-boundary patterns are no longer refused needlessly (#892) (#903) (#944)
+- **CLI**
+  - `fy parse` fails when its report cannot be written, and `--stats` covers all documents and complex keys (#829)
+  - Errors name a file and its cause once and suggest the option that raises a limit (#882) (#892) (#903) (#938)
+  - `fy format` keeps a comment above an entry with an empty explicit key, and `fy convert yaml` accepts a `$serde_json::private::Number` key (#845)
+  - Batch `lint --format json` output is buffered, and `--no-default-features` builds again (#829) (#859)
+- **Parallel**: block scalar followed by `---` after a lone CR, and whole-tape retention for a large document in a stream (#837) (#938)
+- **Python/Node.js**: cyclic data dumped with anchors loads back (#845)
+- **Node.js**
+  - The npm package ships native bindings, license texts and no test hooks (#763) (#829)
+  - `safeDump` handles generators, boxed primitives, null-prototype and cross-realm built-ins, proxied `Map`/`Set` and NUL keys (#845) (#903) (#938)
+  - `safeLoadAll` keeps a document made only of a non-breaking or ideographic space (#845)
+  - Typings and README match the API (`parseParallelAsync`, lint options, `lint-directive`), and load errors are clearer (#763) (#829) (#845) (#859)
+- **Release**: nothing is published until tests and all wheel and npm checks pass, and tag, version and artifact verification is stricter (#914) (#915) (#937) (#944)
 
 ### Security
 
-- Cargo dependency resolution skips crate versions published less than 7 days ago (#918) (#937)
-- Linter: a discovered schema is refused when its patterns would compile to over 512 MiB or scan over 512 MiB of text per file; invalid files count twice (#872) (#873) (#882)
-- Linter: schema violation messages are truncated while they are built (#846) (#859)
-- CI: the release workflow no longer references `NPM_TOKEN` (#838) (#859)
-- CI: release builds use the committed lockfile (`--locked`) (#828) (#845)
-- CI: coverage is uploaded to Codecov through OIDC instead of a repository token (#825) (#845)
-- Linter: lint memory use is bounded for large and diagnostic-heavy input (#804) (#805) (#837)
-- CLI: a discovered config can only lower input limits (#806) (#829)
-- Node.js: the loader resolves only bundled native binaries (#802), and the package publishes only release binaries, with local publishes rejecting test builds (#814) (#829)
-- Node.js: `safeDumpAll` checks the document count before converting (#813) (#829)
-- Python: stream loaders stop reading at the input cap (#808), and `safe_dump` enforces the node budget while iterating (#809) (#829)
-- CI: add a `ring` ban, secret and advisory scans and new fuzz targets (#818), and harden release jobs and the installer (#817) (#829)
-- Dependencies: update `serde_json` to 1.0.157 (RUSTSEC-2026-0649) (#754)
+- **Resource limits**: lint memory, schema pattern cost and violation messages are bounded (#837) (#859) (#882)
+- **Input limits**: a discovered config can only lower them; stream loaders stop at the cap, and `safe_dump` / `safeDumpAll` enforce budgets early (#829)
+- **Node.js package**: only bundled release binaries are loaded and published (#829)
+- **Dependencies**: `serde_json` 1.0.157 (RUSTSEC-2026-0649), a `ring` ban, secret and advisory scans, and a 7-day minimum crate age (#754) (#829) (#937)
+- **CI and release**: hardened jobs and installer, `--locked` builds, no `NPM_TOKEN`, Codecov through OIDC and new fuzz targets (#829) (#845) (#859)
 
 ## [0.8.0] - 2026-11-15
 
@@ -639,6 +565,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Python `safe_dump()` now accepts `explicit_start`, `indent`, `width`, and `default_flow_style` parameters, matching the underlying `_core.safe_dump` and PyYAML API (closes #93)
 - NodeJS bindings: `lint()` function, `Linter` class, `LintConfig`, `Diagnostic`, `Severity`, `Span`, `Location`, `ContextLine`, `DiagnosticContext`, `Suggestion` types (closes #61)
 - `Linter::with_all_rules_and_config()` method in `fast-yaml-linter` for creating a linter with all default rules and custom configuration
+- `--allow-duplicate-keys` CLI flag for `fy lint` to opt-in to allowing duplicate keys
+- `LintConfig::with_allow_duplicate_keys` builder method
 
 ### Fixed
 
@@ -690,11 +618,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `fy format --dry-run` now reports "would change: N" instead of "skipped: N" (#69)
 - Preserve block scalar styles (literal `|` and folded `>`) in `fy format` (#62)
 - **Core**: `fy format` no longer changes the chomp indicator of block scalars. `|` (clip) remains `|` and is not converted to `|-` (strip), preserving the trailing newline in the parsed value. All three chomp variants (`|`, `|-`, `|+`) and their folded equivalents are now round-tripped correctly. (#76)
-
-### Added
-
-- `--allow-duplicate-keys` CLI flag for `fy lint` to opt-in to allowing duplicate keys
-- `LintConfig::with_allow_duplicate_keys` builder method
 
 ### Changed
 
@@ -1188,7 +1111,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Python package documentation
 - Node.js package documentation
 
-[Unreleased]: https://github.com/bug-ops/fast-yaml/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/bug-ops/fast-yaml/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/bug-ops/fast-yaml/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/bug-ops/fast-yaml/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/bug-ops/fast-yaml/compare/v0.6.6...v0.7.0
 [0.6.6]: https://github.com/bug-ops/fast-yaml/compare/v0.6.5...v0.6.6

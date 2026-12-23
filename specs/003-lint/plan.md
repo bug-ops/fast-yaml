@@ -15,7 +15,7 @@ related:
 # Technical Plan: Lint
 
 > [!info] References
-> **Spec**: [[spec]]. This plan describes the implementation as it exists at v0.8.0 (release/v0.8.0; v0.7.0 was commit dbe1f2b), reverse-specified from v0.6.6 (commit e5e6cfb) and kept in sync through #637 and the v0.8.0 changes (#608, #642, #643, #667, #674); it is not a proposal.
+> **Spec**: [[spec]]. This plan describes the implementation as it exists at v0.9.0 (v0.7.0 was commit dbe1f2b), reverse-specified from v0.6.6 (commit e5e6cfb) and kept in sync through #637 the v0.8.0 changes (#608, #642, #643, #667, #674) and the v0.9.0 changes (through #944); it is not a proposal.
 
 ## 1. Architecture
 

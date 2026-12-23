@@ -16,7 +16,7 @@ related:
 # Technical Plan: Batch and parallel processing
 
 > [!info] References
-> **Spec**: [[spec]]. This plan describes the existing implementation at v0.8.0, reverse-specified from v0.6.6 and kept in sync through v0.7.0 and the v0.8.0 batch changes (#581/#532, #531, #366, #587, #577, #574, #610, #685, #692, #695, #697, #703, #713).
+> **Spec**: [[spec]]. This plan describes the existing implementation at v0.9.0, reverse-specified from v0.6.6 and kept in sync through v0.7.0 and the v0.8.0 batch changes (#581/#532, #531, #366, #587, #577, #574, #610, #685, #692, #695, #697, #703, #713) and the v0.9.0 changes (through #944).
 
 ## 1. Architecture
 

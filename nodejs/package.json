@@ -1,6 +1,6 @@
 {
   "name": "fastyaml-rs",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "description": "Fast YAML 1.2.2 parser, linter, and parallel processor for Node.js",
   "main": "main.js",
   "types": "index.d.ts",
@@ -80,12 +80,12 @@
     "version": "napi version"
   },
   "devDependencies": {
-    "@biomejs/biome": "^2.6.11",
-    "@napi-rs/cli": "^3.12.0",
+    "@biomejs/biome": "^2.6.12",
+    "@napi-rs/cli": "^3.13.0",
     "@types/node": "^26.6.12",
     "@vitest/coverage-v8": "^5.1.2",
-    "typescript": "^7.0.2",
-    "vite": "^8.4.2",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.5",
     "vitest": "^5.1.2"
   },
   "pnpm": {

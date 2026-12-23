@@ -16,7 +16,7 @@ related:
 # Technical Plan: CI tooling
 
 > [!info] References
-> **Spec**: [[spec]]. Reverse-specified from the implementation in PR #669 (issue #665, merged) and kept in sync through v0.8.0; it is not a proposal. Measurements and the adopt-partially decision: [[spec]] section 6 and section 8 item 9 (issues #668, #675).
+> **Spec**: [[spec]]. Reverse-specified from the implementation in PR #669 (issue #665, merged) and kept in sync through v0.9.0; it is not a proposal. Measurements and the adopt-partially decision: [[spec]] section 6 and section 8 item 9 (issues #668, #675).
 
 ## 1. Architecture
 

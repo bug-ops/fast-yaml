@@ -19,7 +19,7 @@ related:
 > **Author**: research session (continuous improvement)
 > **Branch**: `fix/{issue}-saphyr-parser-0-3` (per `.claude/rules/branching.md`; issue number pending)
 > **Priority**: P2 (enhancement, breaking 0.x minor bump)
-> **Tracking**: issue #701. Dependabot PR #691 merged the `saphyr-parser` 0.3.3 bump together with every code and test step of the plan (anchor recovery and content-start positions, BOM policy, empty block scalar, divergence tests); verified green on Rust, Python (yaml-test-suite xfail list empty) and Node.js. The batch PR #713 recorded the decisions (OQ-2 = (a), see FR-005) and shipped the CHANGELOG 0.8.0 breaking-change entry; the workspace pins `saphyr-parser = "0.3.3"` and the MSRV is 1.100.0 (#916).
+> **Tracking**: issue #701. Dependabot PR #691 merged the `saphyr-parser` 0.3.3 bump together with every code and test step of the plan (anchor recovery and content-start positions, BOM policy, empty block scalar, divergence tests); verified green on Rust, Python (yaml-test-suite xfail list empty) and Node.js. The batch PR #713 recorded the decisions (OQ-2 = (a), see FR-005) and shipped the CHANGELOG 0.8.0 breaking-change entry; the MSRV is 1.100.0 (#916). The pin has since moved to `saphyr-parser` 0.4 (#744, [[001-parse-validate/spec]] FR-052 to FR-054); this spec records the 0.3 migration.
 
 ## 1. Overview
 

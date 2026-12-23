@@ -116,7 +116,7 @@ cargo llvm-cov --workspace --exclude fast-yaml --exclude fast-yaml-nodejs
 cargo deny check
 
 # NodeJS dependencies (if applicable)
-cd nodejs && npm audit
+cd nodejs && pnpm audit
 ```
 
 ## Quality Checklist
@@ -142,17 +142,17 @@ cd nodejs && npm audit
 ### Python Bindings (if applicable)
 
 - [ ] Tests pass: `uv run pytest tests/ -v`
-- [ ] Code formatted: `uv run ruff format python/`
-- [ ] Linting passes: `uv run ruff check python/`
-- [ ] Type checking passes: `uv run mypy python/fast_yaml/`
+- [ ] Code formatted: `uv run ruff format .` (in `python/`)
+- [ ] Linting passes: `uv run ruff check .`
+- [ ] Type checking passes: `uv run mypy`
 - [ ] Updated type stubs if needed
 
 ### NodeJS Bindings (if applicable)
 
-- [ ] Tests pass: `npm test`
-- [ ] Code formatted: `npm run format`
-- [ ] Linting passes: `npm run lint`
-- [ ] Type checking passes: `npm run typecheck`
+- [ ] Tests pass: `pnpm test` (in `nodejs/`)
+- [ ] Code formatted: `pnpm run format`
+- [ ] Linting passes: `pnpm run lint`
+- [ ] Type checking passes: `pnpm run typecheck`
 - [ ] Updated TypeScript definitions if needed
 
 ### Documentation
@@ -187,7 +187,7 @@ cd nodejs && npm audit
 cargo +nightly fmt --all -- --check
 
 # Lint
-cargo clippy --workspace --all-targets --exclude fast-yaml --exclude fast-yaml-nodejs -- -D warnings
+cargo clippy --workspace --all-targets --all-features -- -D warnings
 
 # Tests
 cargo nextest run --workspace --exclude fast-yaml --exclude fast-yaml-nodejs
@@ -204,13 +204,13 @@ cargo deny check
 # Python (if applicable)
 cd python
 uv run pytest tests/ -v
-uv run ruff check python/
-uv run mypy python/fast_yaml/
+uv run ruff check .
+uv run mypy
 
 # NodeJS (if applicable)
 cd nodejs
-npm test
-npm run check
+pnpm test
+pnpm run check
 ```
 
 ## Additional Notes

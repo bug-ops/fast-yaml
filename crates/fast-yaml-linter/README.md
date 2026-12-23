@@ -45,6 +45,19 @@ YAML linter with rich diagnostics for the fast-yaml ecosystem.
 - **Multiple output formats**: Text (rustc-style), JSON, GitHub annotations, parsable, SARIF
 - **No value tree by default**: linting reads one guarded parser pass and builds documents only for custom `DocumentRule`s
 
+## Installation
+
+```toml
+[dependencies]
+fast-yaml-linter = "0.9"
+
+# Optional: JSON and SARIF output, JSON Schema validation
+# fast-yaml-linter = { version = "0.9", features = ["all-formats", "schema"] }
+```
+
+> [!IMPORTANT]
+> Requires Rust 1.100.0 or later.
+
 ## Rust Usage
 
 ### Complete Pipeline: YAML → Linter → Diagnostics → Formatter → Output
@@ -178,6 +191,7 @@ The linter includes 25 rules covering syntax, style, and best practices:
 - `brackets` — Bracket spacing in flow sequences `[1, 2]`
 - `commas` — Comma placement and spacing
 - `colons` — Colon spacing after keys
+- `hyphens` — Spacing after sequence hyphens
 
 **Values:**
 - `truthy` — Detect ambiguous boolean values (`yes`/`no`)
@@ -212,6 +226,10 @@ let FixOutcome::Fixed(fixed) = fix_source(&Linter::default(), "a: 1   \n", None)
 assert_eq!(fixed.text, "a: 1\n");
 # Ok::<(), fast_yaml_linter::LintError>(())
 ```
+
+## Presets
+
+`extends` in `.fast-yaml.yaml` accepts these presets on top of the yamllint `default` and `relaxed` ones:
 
 | Preset | Difference from `default` |
 |--------|---------------------------|

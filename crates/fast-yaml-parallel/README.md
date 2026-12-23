@@ -21,7 +21,7 @@ This crate provides two types of parallelism:
 
 ```toml
 [dependencies]
-fast-yaml-parallel = "0.8"
+fast-yaml-parallel = "0.9"
 ```
 
 Or with cargo-add:
@@ -130,7 +130,7 @@ assert!(result.is_success());
 The `markdown` feature (off by default) adds the `markdown` module, which finds the YAML front matter and `yaml`/`yml` fences of a Markdown file and formats them in place. It also adds the `Error::Markdown` variant.
 
 ```toml
-fast-yaml-parallel = { version = "0.8", features = ["markdown"] }
+fast-yaml-parallel = { version = "0.9", features = ["markdown"] }
 ```
 
 ## Configuration

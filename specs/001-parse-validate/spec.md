@@ -18,7 +18,7 @@ related:
 
 > [!info] Metadata
 > **Scope**: `fast-yaml-core` load API (`Parser`, `Value`, scalar resolution, merge keys, sets, key domains, input decoding) and the `fy parse` command.
-> **Baseline**: v0.8.0 (release/v0.8.0), reverse-specified from v0.6.6 (e5e6cfb) at v0.7.0 and kept in sync through #713. Behavior below was confirmed by running `fy` and reading the code.
+> **Baseline**: v0.9.0, reverse-specified from v0.6.6 (e5e6cfb) at v0.7.0 and kept in sync through #944. Behavior below was confirmed by running `fy` and reading the code.
 
 ## 1. Purpose and value
 

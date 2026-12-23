@@ -6,7 +6,7 @@
 
 A fast YAML 1.2.2 parser and linter for Python, powered by Rust.
 
-**Important:** Requires Python 3.12 or later. Free-threaded CPython has wheels for 3.14t (Linux and macOS) and for 3.15t and later (Linux, macOS and Windows x64). Importing the module there does not re-enable the GIL.
+**Important:** Requires Python 3.12 or later, including 3.15. Wheels cover Linux x86_64 and aarch64 (glibc and musl), macOS x86_64 and arm64, and Windows x64. Free-threaded CPython has wheels for 3.14t (Linux and macOS) and for 3.15t and later (Linux, macOS and Windows x64). Importing the module there does not re-enable the GIL.
 
 ## Installation
 

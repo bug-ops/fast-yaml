@@ -4,7 +4,8 @@ High-performance YAML 1.2.2 parser with Rust core and Python/Node.js bindings.
 
 ## Architecture
 
-**Workspace structure** with 3 Rust crates + 2 binding packages:
+**Workspace structure** with 4 Rust crates + 2 binding packages:
+- `crates/fast-yaml-cli/` — `fy` command-line tool (parse, format, convert, lint, lsp)
 - `crates/fast-yaml-core/` — Core parser/emitter wrapping saphyr
 - `crates/fast-yaml-linter/` — Linting engine with pluggable rules and rich diagnostics
 - `crates/fast-yaml-parallel/` — Rayon-based multi-threaded document processing
@@ -19,14 +20,14 @@ High-performance YAML 1.2.2 parser with Rust core and Python/Node.js bindings.
 # Format (requires nightly for Edition 2024)
 cargo +nightly fmt --all
 
-# Lint (exclude python extension to avoid pyo3 issues)
-cargo clippy --workspace --all-targets --exclude fast-yaml -- -D warnings
+# Lint (same invocation as CI)
+cargo clippy --workspace --all-targets --all-features -- -D warnings
 
 # Test (ALWAYS use nextest, not cargo test)
-cargo nextest run --workspace
+cargo nextest run --workspace --all-features --exclude fast-yaml --exclude fast-yaml-nodejs --lib --bins
 
 # Python development
-uv sync && uv run maturin develop
+cd python && uv sync && uv run maturin develop
 uv run pytest tests/ -v
 
 # Coverage
@@ -35,7 +36,7 @@ cargo llvm-cov nextest --workspace --html
 
 ## Code Conventions
 
-**Error handling**: Use `thiserror` in library crates, `anyhow` in bindings.
+**Error handling**: Use `thiserror` in library crates; bindings map errors to Python and JavaScript exceptions.
 
 **Unsafe code is denied by default**: `unsafe_code = "deny"` in workspace lints. Use `#[allow(unsafe_code, reason = "...")]` only for FFI boundaries (NAPI-RS, memory-mapping) with mandatory SAFETY documentation.
 
@@ -56,14 +57,14 @@ cargo llvm-cov nextest --workspace --html
 - Unit tests in `#[cfg(test)]` modules within source files
 - Integration tests in `crates/*/tests/` and `tests/`
 - YAML spec fixtures in `tests/fixtures/yaml-spec/`
-- Python tests use pytest in `tests/test_fast_yaml.py`
+- Python tests use pytest in `python/tests/`, Node.js tests use Vitest in `nodejs/__test__/`
 
 ## Performance Notes
 
 - Release builds use LTO + `codegen-units=1` for maximum optimization
 - Python GIL released during CPU-intensive Rust operations
 - Parallel processing splits at `---` document boundaries
-- Input size capped at 100MB (`MAX_INPUT_SIZE`) for DoS protection
+- Parse limits (input size 100 MiB by default, depth, alias bytes, documents, scan-ahead) are in `fast_yaml_core::limits`
 
 ## Code Review Guidelines
 
@@ -134,7 +135,7 @@ cargo llvm-cov nextest --workspace --html
 **PyO3 patterns:**
 - All `#[pyfunction]` have corresponding type stubs in `_core.pyi`
 - Python exceptions use `PyErr::new_err` or `anyhow` conversion
-- GIL released with `py.allow_threads(|| ...)` for CPU-intensive operations
+- GIL released with `py.detach(|| ...)` for CPU-intensive operations
 - Python objects converted safely (handle `None`, check types)
 - Memory management: no circular references between Rust and Python
 
@@ -180,16 +181,16 @@ cargo llvm-cov nextest --workspace --html
 - Tree-shakeable exports for bundle size optimization
 
 **Testing:**
-- Mocha/Jest tests cover normal and error paths
+- Vitest tests cover normal and error paths
 - Tests verify error messages are actionable
 - Round-trip serialization tests
-- Tests run on Node.js LTS versions (16+)
+- Tests run on Node.js 22, 24 and 26
 
 ### Security Review Requirements
 
 **Input validation:**
 - All external input validated before processing
-- Size limits enforced (100MB cap via `MAX_INPUT_SIZE`)
+- Size limits enforced (`fast_yaml_core::limits`, 100 MiB input by default)
 - No arbitrary code execution paths
 - Safe handling of malicious YAML (billion laughs, anchor bombs)
 
@@ -274,6 +275,7 @@ Follow [Conventional Commits](https://www.conventionalcommits.org/) format:
 - `parallel`: fast-yaml-parallel crate
 - `python`: Python bindings
 - `nodejs`: Node.js bindings
+- `cli`: fast-yaml-cli crate (`fy`)
 - `ci`: CI/CD workflows
 - `deps`: Dependencies
 
@@ -326,8 +328,8 @@ BREAKING CHANGE: Minimum Python version increased to 3.9
 
 **Automated CI checks (all must pass):**
 1. **Format check**: `cargo +nightly fmt --all -- --check`
-2. **Clippy linting**: `cargo clippy --workspace --all-targets -- -D warnings`
-3. **Tests**: `cargo nextest run --workspace` (100% pass rate)
+2. **Clippy linting**: `cargo clippy --workspace --all-targets --all-features -- -D warnings`
+3. **Tests**: `cargo nextest run --workspace --all-features --exclude fast-yaml --exclude fast-yaml-nodejs` (100% pass rate)
 4. **Code coverage**: `cargo llvm-cov nextest` (≥60% coverage)
 5. **Security audit**: `cargo deny check advisories` (0 critical vulnerabilities)
 6. **License check**: `cargo deny check licenses` (all approved)
@@ -514,7 +516,7 @@ fn expensive_operation(py: Python, input: &str) -> PyResult<String> {
 #[pyfunction]
 fn expensive_operation(py: Python, input: &str) -> PyResult<String> {
     let input = input.to_string();
-    py.allow_threads(|| {
+    py.detach(|| {
         parse_and_process(&input)
     }).map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))
 }

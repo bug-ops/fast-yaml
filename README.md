@@ -19,7 +19,7 @@ Near drop-in replacement for PyYAML and js-yaml (exception: `safe_dump(width=...
 
 ```bash
 # Python
-pip install fastyaml-rs   # free-threaded wheels: 3.14t (Linux, macOS), 3.15t+ (also Windows x64)
+pip install fastyaml-rs   # Python 3.12-3.15; free-threaded wheels: 3.14t (Linux, macOS), 3.15t+ (also Windows x64)
 
 # Node.js
 npm install fastyaml-rs
@@ -32,10 +32,12 @@ cargo install fast-yaml-cli
 ```
 
 > [!WARNING]
-> Requires Rust 1.100+, Python 3.12+ or Node.js 22+ (only for building from source — the prebuilt CLI binary has no runtime dependencies)
+> The Python package requires Python 3.12+ and the Node.js package requires Node.js 22+. Rust 1.100.0+ is needed only to build from source (including `cargo install`); the prebuilt CLI binary has no runtime dependencies.
+
+The npm package ships native binaries for Linux (glibc x64 and ARM64, musl x64), macOS (x64, ARM64) and Windows (x64, ARM64). See the [Node.js README](nodejs/README.md#platform-support).
 
 > [!NOTE]
-> `scripts/install.sh` detects the host OS/arch/libc (including musl) and downloads the matching prebuilt `fy` binary with checksum verification from the [GitHub releases](https://github.com/bug-ops/fast-yaml/releases). Linux aarch64 musl (e.g. Alpine on ARM64) has no prebuilt binary yet — use `cargo install fast-yaml-cli` instead. Pin a version with `FASTYAML_VERSION=v0.8.0`, or change the install directory with `FASTYAML_INSTALL_DIR`.
+> `scripts/install.sh` detects the host OS/arch/libc (including musl) and downloads the matching prebuilt `fy` binary with checksum verification from the [GitHub releases](https://github.com/bug-ops/fast-yaml/releases). Linux aarch64 musl (e.g. Alpine on ARM64) has no prebuilt binary yet — use `cargo install fast-yaml-cli` instead. Pin a version with `FASTYAML_VERSION=v0.9.0`, or change the install directory with `FASTYAML_INSTALL_DIR`.
 
 <details>
 <summary><b>Build from source</b></summary>

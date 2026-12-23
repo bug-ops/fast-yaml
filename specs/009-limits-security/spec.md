@@ -18,7 +18,7 @@ related:
 
 > [!info] Metadata
 > **Scope**: `fast_yaml_core::limits`, `NormalizedInput` / `encoding`, file reading and writing safety in `fast-yaml-parallel` and the CLI, limit options on every surface.
-> **Baseline**: v0.8.0 (`release/v0.8.0`). Reverse-specified from v0.6.6 (e5e6cfb), kept in sync through v0.7.0 and the v0.8.0 hardening (#608, #679, #680, #692, #695, #703, #705, #710, #713), including #574 (document limit in core), #531 (no mmap), #366 and #587 (`write_atomic`), #577, #571 (bounded config reads), #569 and #610 (`WorkerCount` 1..=128), then #804, #805, #766, #767, #826 and #374.
+> **Baseline**: v0.9.0. Reverse-specified from v0.6.6 (e5e6cfb), kept in sync through v0.7.0 and the v0.8.0 hardening (#608, #679, #680, #692, #695, #703, #705, #710, #713), including #574 (document limit in core), #531 (no mmap), #366 and #587 (`write_atomic`), #577, #571 (bounded config reads), #569 and #610 (`WorkerCount` 1..=128), then #804, #805, #766, #767, #826, #374 and the later v0.9.0 changes (through #944).
 
 ## 1. Purpose and value
 
@@ -250,7 +250,7 @@ THEN  content goes to a temp file in the same directory and is renamed over the 
 | 5 | No output bound in core emitter | Only bindings enforce `MaxOutputBytes` (GAP-CORE-EMIT-011); depth defaults 512 (emit) vs 256 (parse) differ (GAP-CORE-EMIT-004) | [NEEDS CLARIFICATION: bound in core?] |
 | 6 | Aggregate memory | No global byte budget across a parallel batch (threads x file size plus budgets) | [NEEDS CLARIFICATION: needed?] |
 | 8 | Scan-ahead docs | Help says a value "after a tab" is rejected; only nested (`a:\t[[..]]`) or `-\t[..]` shapes are (GAP-core-parse-003) | Reword help |
-| 9 | Support policy | `SECURITY.md` lists only 0.4.x as supported while the crate is 0.8.0 (GAP-core-parse-016 area) | [NEEDS CLARIFICATION: supported-version policy] **Proposed:** latest minor only; add a reproducible benchmark before keeping speed claims. |
+| 9 | Support policy | Resolved: `SECURITY.md` supports the latest minor only (0.9.x); older versions are unsupported. (GAP-core-parse-016 area) | closed |
 | 10 | Windows | Unix-specific hardening is `cfg(unix)`; the Windows test leg runs in CI (`windows-latest`) and the `atomic::win_acl` module is linted there | [NEEDS CLARIFICATION: supported platform?] |
 | 11 | Document limit on dump | Python `dump`, `dump_all`, `safe_dump*` and Node `safeDump*` take no `max_documents` (Python `dump_parallel` honors `ParallelConfig.max_documents`); no `max-documents` key in lint config files | [NEEDS CLARIFICATION: add to dump paths and config?] |
 | 12 | Scan-ahead aggregate | The 1 MiB floor of `Scaled` makes the first-attempt total `workers` x 1 MiB, above the default beyond 4 workers (up to 128 MiB of look-ahead, about 190 bytes each, at 128 workers) plus one full-limit retry; the lane is per run, so two concurrent runs can each hold a retry. Batch footprint also grows with file count (`WINDOW_PER_WORKER` results for lint) | [NEEDS CLARIFICATION: cap total in-flight bytes instead of per worker?] |

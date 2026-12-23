@@ -15,7 +15,7 @@ related:
 # Technical Plan: Format
 
 > [!info] References
-> **Spec**: [[spec]]. This plan describes the implementation as it exists at v0.8.0, reverse-specified from v0.6.6 at v0.7.0 and kept in sync through #713.
+> **Spec**: [[spec]]. This plan describes the implementation as it exists at v0.9.0, reverse-specified from v0.6.6 at v0.7.0 and kept in sync through #944.
 
 ## 1. Architecture
 

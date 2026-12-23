@@ -17,7 +17,7 @@ related:
 # Feature: Python API (`fast_yaml`)
 
 > [!info] Metadata
-> **Package**: PyPI `fastyaml-rs`, import name `fast_yaml` (PyO3 0.30, `abi3` for Python >= 3.12, a version-specific free-threaded 3.14t wheel and `abi3.abi3t` for 3.15+, version 0.8.0)
+> **Package**: PyPI `fastyaml-rs`, import name `fast_yaml` (PyO3 0.30, `abi3` for Python >= 3.12, a version-specific free-threaded 3.14t wheel and `abi3.abi3t` for 3.15+, version 0.9.0)
 > **Sources of truth**: `python/src/*.rs`, `python/fast_yaml/*.py`, `python/fast_yaml/_core.pyi`, `python/tests/`
 > **Baseline**: v0.7.0 at `dbe1f2b` (`release/v0.7.0`), reverse-specified from v0.6.6 (`e5e6cfb`) and kept in sync through #637 and the #821/#792/#822/#374/#764/#768/#789/#771/#805/#804/#765/#766/#767/#826/#786/#785 batch (and #831), then #904 and #905.
 > **Verified**: examples below were run against the extension built from HEAD (`safe_load`, `ParallelConfig`, `Location`, `LintConfig` checks repeated at v0.7.0). `python/fast_yaml/_core*.so` is an untracked build output; always rebuild (`maturin develop` in a scratch venv) before testing.
@@ -218,7 +218,7 @@ AS A typed-Python user I WANT the package to ship `py.typed` and stubs SO THAT m
 | `ParallelConfig` | Thread count (`Workers`: auto, sequential, fixed 1..=128), `min_chunk_size`, doc/size limits; no `max_chunk_size` or `auto_tune`. `Workers.Auto` auto-tunes in `dump_parallel` only; `parse_parallel` uses all cores. |
 | `BatchConfig`, `BatchResult{total, success, changed, failed, duration_ms; is_success(), files_per_second(), errors()}` (attribute names unchanged; read from the core getters, #697), `FormatResult`, `FileError`, `FileErrorKind` | Batch model; `errors()` is a method returning `list[tuple[path, FileError]]`; `format_files` returns `list[FormatResult]`, a complex enum `Formatted(path, content)` / `Failed(path, error)`; `FileError{kind, message}` with `kind` one of `Io`, `Decode`, `Parse`, `Limit`, `Format`, `EmptyDocument`, `Comments`, `Write`, `ThreadPool` (classified by the inner cause, so any limit is `Limit`). Paths are accepted as `str` or `os.PathLike` and returned as `str` (`os.fsdecode` encoding, lossless). |
 
-Python version policy: `requires-python >=3.12`, classifiers 3.12 to 3.15 (#904; the released v0.8.0 allows 3.10, so the next release raises the floor from 3.10 to 3.12; the supported-versions policy is open, see X-15); large-int conversion respects `sys.get_int_max_str_digits()`.
+Python version policy: `requires-python >=3.12`, classifiers 3.12 to 3.15 (#904; v0.8.0 allowed 3.10; v0.9.0 raises the floor to 3.12; the supported-versions policy is open, see X-15); large-int conversion respects `sys.get_int_max_str_digits()`.
 
 ## 5. Edge cases
 

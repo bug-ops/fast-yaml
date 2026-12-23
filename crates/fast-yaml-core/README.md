@@ -35,7 +35,7 @@ Core YAML 1.2.2 parser and emitter for the fast-yaml ecosystem. `Value` is a ful
 
 **Data flow**: `Value (DOM) → YAML text`
 
-**Configuration**: `EmitterConfig` allows customizing indent, collection layout, etc.
+**Configuration**: `EmitterConfig` sets indent and collection layout. For the streaming formatter it also sets the comment policy (`comments`, default `CommentPolicy::Keep`) and the style (`style`, a `FormatStyle`). Build it with `EmitterConfig::new()` and the `with_*` methods or `..Default::default()`; exhaustive struct literals break when fields are added.
 
 ### Streaming Formatter
 
@@ -62,7 +62,7 @@ Add to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-fast-yaml-core = "0.8"
+fast-yaml-core = "0.9"
 ```
 
 Or with cargo-add:
@@ -146,7 +146,7 @@ This library implements the YAML 1.2.2 specification with the Core Schema:
 
 ```toml
 # Enable arena allocation
-fast-yaml-core = { version = "0.8", features = ["arena"] }
+fast-yaml-core = { version = "0.9", features = ["arena"] }
 ```
 
 > [!TIP]

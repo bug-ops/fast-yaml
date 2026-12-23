@@ -8,7 +8,7 @@ applyTo:
 # Python Bindings Instructions
 
 ## PyO3 Rules
-- Release GIL for CPU-intensive ops: `py.allow_threads(|| ...)`
+- Release GIL for CPU-intensive ops: `py.detach(|| ...)`
 - Every `#[pyfunction]` needs type stub in `_core.pyi`
 - Convert errors with `PyErr::new_err()` or `.into()`
 - Handle `None` values explicitly in conversions
