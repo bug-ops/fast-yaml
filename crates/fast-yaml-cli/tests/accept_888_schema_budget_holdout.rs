@@ -126,12 +126,11 @@ fn chain(outer: usize, closed: usize, plain: usize) -> Value {
     json!({"$schema": DRAFT, "items": items, "$defs": defs})
 }
 
-/// Depth 22 is accepted through the read meter, at about 2 000 reads (#895); at depth 23 the scans
-/// are over their budget.
+/// A chain this deep can nest more than 256 schemas, so it is not metered (#895).
 #[test]
-fn test_lint_refuses_tagged_union_chain_of_depth_23() {
+fn test_lint_refuses_tagged_union_chain_past_the_nesting_limit() {
     for all_of in [false, true] {
-        assert_refused(&lint(&union(all_of), &tree(23, 1)), APPLICATIONS);
+        assert_refused(&lint(&union(all_of), &tree(70, 1)), APPLICATIONS);
     }
 }
 

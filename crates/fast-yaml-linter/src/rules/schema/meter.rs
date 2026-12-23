@@ -1,5 +1,6 @@
 //! A second bound on what validating a file against a confined schema costs, taken from what the
-//! validator reads, for a file that the static model of [`super::cost`] refuses.
+//! validator reads, for a file that the static model of [`super::cost`] puts over the bound of
+//! applications or of scanned bytes.
 //!
 //! The model charges each value with every schema that can apply at its path, while jsonschema
 //! reaches far fewer: it keeps a memo of `$ref` targets and reads nothing below a schema that
@@ -11,6 +12,10 @@
 //! once at most, and a document root, which no read reaches, pays a unit of its own. What is done
 //! on a value for one such arrival is what `P` counts. Reads alone would bound nothing: conditions
 //! checked on one value again and again read nothing.
+//!
+//! In the same way the bytes scanned are at most the units taken times `S`, the most that one value
+//! and its key are scanned for with no outer walk: a scan of a value follows a read of it, and one
+//! of its key the read of its member.
 //!
 //! This relies on how jsonschema 0.66.1 reaches the values of a document (`version_tests.rs`).
 
@@ -317,8 +322,9 @@ pub(super) enum Run {
     Valid,
     /// A document does not match.
     Invalid,
-    /// Nothing is known: the units ran out, a document has no JSON form to validate, or the run
-    /// could not be set up.
+    /// The units ran out.
+    Exhausted,
+    /// A document has no JSON form to validate, or the run could not be set up.
     Unknown,
 }
 
@@ -408,7 +414,7 @@ impl MeteredSchema {
         for document in documents {
             // The root, which no read reaches
             if !meter.take() {
-                return Run::Unknown;
+                return Run::Exhausted;
             }
             let Ok(json) = value_to_json(document) else {
                 return Run::Unknown;
@@ -422,7 +428,7 @@ impl MeteredSchema {
             });
             // Before the answer: a validator that could not read on can answer either way
             if meter.is_exhausted() {
-                return Run::Unknown;
+                return Run::Exhausted;
             }
             if !valid {
                 return Run::Invalid;
@@ -639,6 +645,126 @@ mod tests {
         assert!(
             checked > 200 && exhausted > 0 && beyond_cost > 0,
             "too weak: {checked} checked, {exhausted} exhausted, {beyond_cost} past `State::cost`"
+        );
+    }
+
+    /// Adds the length of each string an application reaches, which its `pattern` scans.
+    struct Scanned(Arc<AtomicUsize>);
+
+    impl<'i> jsonschema::Keyword<'i, Metered> for Scanned {
+        fn validate(&self, node: MeteredNode<'i>) -> Result<(), ValidationError<'i>> {
+            jsonschema::Keyword::<Metered>::is_valid(self, node);
+            Ok(())
+        }
+
+        fn is_valid(&self, node: MeteredNode<'i>) -> bool {
+            // Past the meter, which the count must not take units from
+            let len = node.value.as_str().map_or(0, str::len);
+            self.0.fetch_add(len, Ordering::Relaxed);
+            true
+        }
+    }
+
+    /// Puts a `pattern`, and the keyword that counts what it scans, beside every `x-count`.
+    fn with_patterns(schema: &mut Document) {
+        match schema {
+            Document::Object(members) => {
+                members.values_mut().for_each(with_patterns);
+                if members.contains_key("x-count") {
+                    members.insert("x-scanned".into(), true.into());
+                    members.insert("pattern".into(), "a*".into());
+                }
+            }
+            Document::Array(items) => items.iter_mut().for_each(with_patterns),
+            _ => {}
+        }
+    }
+
+    /// `instance` with each number replaced by a string of `len` bytes, and each member name
+    /// lengthened by `key` bytes.
+    fn with_strings(instance: &mut Document, len: usize, key: usize) {
+        match instance {
+            Document::Object(members) => {
+                *members = std::mem::take(members)
+                    .into_iter()
+                    .map(|(name, mut value)| {
+                        with_strings(&mut value, len, key);
+                        (name + &"a".repeat(key), value)
+                    })
+                    .collect();
+            }
+            Document::Array(items) => items.iter_mut().for_each(|v| with_strings(v, len, key)),
+            Document::Number(_) => *instance = "a".repeat(len).into(),
+            _ => {}
+        }
+    }
+
+    fn scanning_validator(schema: &Document) -> (Validator<Metered>, [Arc<AtomicUsize>; 2]) {
+        let counts: [Arc<AtomicUsize>; 2] = Default::default();
+        let mut options = jsonschema::options_for::<Metered>();
+        for (keyword, count) in ["x-scanned", "x-scanned-name"].into_iter().zip(&counts) {
+            let count = Arc::clone(count);
+            options = options.with_keyword(keyword, move |_, _, _| {
+                Ok(Box::new(Scanned(Arc::clone(&count))))
+            });
+        }
+        (options.build(schema).unwrap(), counts)
+    }
+
+    /// The bound a meter takes on a file over the static scan bound by: the bytes scanned never
+    /// exceed the units taken times the most one value is scanned for with no outer walk.
+    #[test]
+    fn scanned_bytes_stay_within_the_units_taken_times_one_value() {
+        const UNITS: usize = 60;
+        let (mut checked, mut exhausted, mut scanned_some, mut long_keys) = (0, 0, 0, 0);
+        for seed in 1..=SEEDS {
+            let mut rng = Rng::new(seed);
+            let mut schema = repeating(&mut rng, 1);
+            let wrapper = match rng.below(3) {
+                0 => json!({"items": schema}),
+                1 => json!({"additionalProperties": schema}),
+                _ => json!({"allOf": [schema], "additionalProperties": {"x-count": true}}),
+            };
+            schema = counted(wrapper);
+            with_patterns(&mut schema);
+            // Beside `with_patterns`, which would count the names among the values
+            if rng.one_in(2) {
+                schema["propertyNames"] = json!({"pattern": "a*", "x-scanned-name": true});
+            }
+            schema["$schema"] = "https://json-schema.org/draft/2020-12/schema".into();
+            let Some(models) = models(&schema) else {
+                continue;
+            };
+            let (validator, [values, keys]) = scanning_validator(&schema);
+            for _ in 0..3 {
+                let mut instance = random_instance(&mut rng, 3);
+                let len = pick(&mut rng, &[1, 100, 4_000]);
+                with_strings(&mut instance, len, pick(&mut rng, &[0, 100, 4_000]));
+                let document = value_of(instance.clone());
+                let charge = usage(&models.validity, &[document]).value_scans;
+                let meter = Meter::new(UNITS);
+                assert!(meter.take());
+                let _ = validator.is_valid(MeteredNode {
+                    value: &instance,
+                    meter: Some(&meter),
+                });
+                let taken = UNITS - meter.left().unwrap_or(0);
+                let of_keys = keys.swap(0, Ordering::Relaxed);
+                let made = values.swap(0, Ordering::Relaxed) + of_keys;
+                assert!(
+                    made <= taken * charge,
+                    "seed {seed}: {made} bytes, {taken} units of {charge}\n{schema}\n{instance}"
+                );
+                checked += 1;
+                exhausted += usize::from(meter.is_exhausted());
+                scanned_some += usize::from(made > 0);
+                long_keys += usize::from(of_keys > 100);
+            }
+        }
+        assert!(
+            checked > 200 && exhausted > 0 && scanned_some > 100 && long_keys > 30,
+            "too weak: {checked} checked, {exhausted} exhausted, {scanned_some} scanned, \
+             {long_keys} long keys"
         );
     }
 

@@ -155,10 +155,10 @@ fn test_lint_accepts_tagged_union_chain_of_depth_14() {
     assert_union_accepted(14, 1);
 }
 
-/// Depth 11 is accepted through the read meter (#895); at depth 12 the scans are over their budget.
+/// Depth 12 is accepted through the read meter (#949); at depth 13 the reads run out.
 #[test]
-fn test_lint_refuses_tagged_union_depth_12_fan_out_2() {
-    assert_refused(&lint(&union(false), &tree(12, 2)), APPLICATIONS);
+fn test_lint_refuses_tagged_union_depth_13_fan_out_2() {
+    assert_refused(&lint(&union(false), &tree(13, 2)), APPLICATIONS);
 }
 
 /// Guard: passes before the change. Ten objects make about 9 million marking visits.

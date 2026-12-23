@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Version gate of the release workflow: python/pyproject.toml, the Cargo workspace,
 # nodejs/package.json and the release tag must name the same version before anything is published,
-# and the uv pins written into workflows must equal the uv of the mise lock.
+# and the uv pins and the uv image of the workflows must name the uv of the mise lock.
 #
 #   scripts/release-version.sh [REF]        check the tree in the current directory and print
 #                                           `version=vX` and `version_no_v=X` for GITHUB_OUTPUT;
@@ -21,7 +21,8 @@ print(value)
 ' "$1" "$2"
 }
 
-# Fails unless each hand-written uv pin appears exactly once and equals the uv of the mise lock
+# Fails unless each hand-written uv pin, and the uv image with its digest, appears exactly once and
+# names the uv of the mise lock
 check_uv_pins() {
   python3 -c '
 import re, sys, tomllib
@@ -29,6 +30,9 @@ import re, sys, tomllib
 LOCK = ".config/mise/mise.lock"
 RELEASE = ".github/workflows/release.yml"
 BOOTSTRAP = ".github/workflows/yaml-test-suite-xfail-bootstrap.yml"
+IMAGE = "ghcr.io/astral-sh/uv:"
+# The uv image of any registry, by tag, digest or neither; setup-uv and URL paths are not images
+ANY_IMAGE = r"[\w./-]*astral(?:-sh)?/uv(?![\w./-])[^\s\"\x27]*"
 
 def read(path):
     with open(path, encoding="utf-8") as workflow:
@@ -58,6 +62,14 @@ errors = [
     for name, found in pins.items()
     if found != [quoted]
 ]
+uncommented = re.sub(r"^[ \t]*#.*$", "", read(RELEASE), flags=re.M)
+images = re.findall(ANY_IMAGE, uncommented)
+expected = re.escape(f"{IMAGE}{locked[0]}-alpine@sha256:") + "[0-9a-f]{64}"
+if len(images) != 1 or not re.fullmatch(expected, images[0]):
+    errors.append(
+        f"::error::{RELEASE} must name exactly one uv image, {IMAGE}{locked[0]}-alpine"
+        f" with a sha256 digest, found {images}"
+    )
 sys.exit("\n".join(errors) or 0)
 '
 }
@@ -90,11 +102,15 @@ check() {
 }
 
 # Writes manifests holding the versions $2 (Python), $3 (Cargo) and $4 (npm) into $1, and the uv pins
-# $5 (mise lock), $6 (release workflow) and $7 (bootstrap workflow), each 0.1.0 unless given
+# $5 (mise lock), $6 (release workflow) and $7 (bootstrap workflow), each 0.1.0 unless given, and the
+# uv image $8 of the release workflow, that of uv 0.1.0 unless given
 fixture() {
+  local digest
+  digest=$(printf 'a%.0s' {1..64})
   mkdir -p "$1/python" "$1/nodejs" "$1/.config/mise" "$1/.github/workflows"
   printf '[[tools.uv]]\nversion = "%s"\n' "${5:-0.1.0}" >"$1/.config/mise/mise.lock"
-  printf 'env:\n  UV_VERSION: "%s"\n' "${6:-0.1.0}" >"$1/.github/workflows/release.yml"
+  printf 'env:\n  UV_VERSION: "%s"\n  IMAGE: %s\n' "${6:-0.1.0}" \
+    "${8-ghcr.io/astral-sh/uv:0.1.0-alpine@sha256:$digest}" >"$1/.github/workflows/release.yml"
   printf '      - uses: astral-sh/setup-uv@0\n        with:\n          version: "%s"\n' "${7:-0.1.0}" \
     >"$1/.github/workflows/yaml-test-suite-xfail-bootstrap.yml"
   printf '[project]\nversion = "%s"\n' "$2" >"$1/python/pyproject.toml"
@@ -102,7 +118,7 @@ fixture() {
   printf '{"version": "%s", "scripts": {"version": "napi version"}}\n' "$4" >"$1/nodejs/package.json"
 }
 
-# expect pass|fail NAME REF PYTHON CARGO NPM [LOCK_UV RELEASE_UV BOOTSTRAP_UV]
+# expect pass|fail NAME REF PYTHON CARGO NPM [LOCK_UV RELEASE_UV BOOTSTRAP_UV IMAGE]
 expect() {
   local want=$1 name=$2 ref=$3 dir
   shift 3
@@ -124,7 +140,7 @@ verdict() {
 }
 
 self_test() {
-  local rc=0 output dir
+  local rc=0 output dir image=ghcr.io/astral-sh/uv:0.1.0-alpine pinned other
   expect pass "tag equal to every manifest" refs/tags/v1.2.3 1.2.3 1.2.3 1.2.3 || rc=1
   expect pass "dry run of a branch" refs/heads/main 1.2.3 1.2.3 1.2.3 || rc=1
   expect pass "dry run of a pre-release" refs/pull/1/merge 1.2.3-rc.1 1.2.3-rc.1 1.2.3-rc.1 || rc=1
@@ -136,6 +152,17 @@ self_test() {
   expect fail "mise lock on another uv" refs/heads/main 1.2.3 1.2.3 1.2.3 0.2.0 || rc=1
   expect fail "release workflow on another uv" refs/heads/main 1.2.3 1.2.3 1.2.3 0.1.0 0.2.0 || rc=1
   expect fail "bootstrap workflow on another uv" refs/heads/main 1.2.3 1.2.3 1.2.3 0.1.0 0.1.0 0.2.0 || rc=1
+
+  pinned="$image@sha256:$(printf 'b%.0s' {1..64})"
+  expect fail "uv image of another uv" refs/heads/main 1.2.3 1.2.3 1.2.3 0.1.0 0.1.0 0.1.0 "${pinned/0.1.0/0.2.0}" || rc=1
+  expect fail "uv image without a digest" refs/heads/main 1.2.3 1.2.3 1.2.3 0.1.0 0.1.0 0.1.0 "$image" || rc=1
+  expect fail "no uv image" refs/heads/main 1.2.3 1.2.3 1.2.3 0.1.0 0.1.0 0.1.0 alpine:3 || rc=1
+  for other in "$pinned" "ghcr.io/astral-sh/uv@${pinned#*@}" docker.io/astral/uv:0.1.0-alpine astral/uv; do
+    dir=$(mktemp -d)
+    fixture "$dir" 1.2.3 1.2.3 1.2.3
+    printf '  OTHER_IMAGE: %s\n' "$other" >>"$dir/.github/workflows/release.yml"
+    verdict fail "second uv image ${other%%@*}" refs/heads/main "$dir" || rc=1
+  done
 
   dir=$(mktemp -d)
   fixture "$dir" 1.2.3 1.2.3 1.2.3

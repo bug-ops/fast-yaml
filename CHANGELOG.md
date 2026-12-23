@@ -14,6 +14,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Linter: a file over a discovered schema's static scan budget is accepted if it is valid and its actual reads stay within the budget (#949, #960)
+- Linter: the refusal of an `$id` that only a JSON pointer leads to now says where it is declared (#952, #960)
+- Release: the musl wheel smoke image uses uv 0.14.0 and the version gate checks its pin (#951, #960)
+- mise: every Python leg sets `UV_PYTHON` (#953, #960)
+- Node.js `unsafe_code` suppressions use `#[expect]` (#725, #960)
 - Node.js and Python parallel parsing record events in half the memory; `parseParallelAsync` peaks at 1.5-1.8x of `safeLoadAll` instead of 2-2.4x (#897, #954)
 - Node.js loaders no longer allocate for strings of up to 22 bytes (#902, #954)
 
