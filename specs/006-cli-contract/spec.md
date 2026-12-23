@@ -17,7 +17,7 @@ related:
 
 > [!info] Metadata
 > **Scope**: crate `fast-yaml-cli`, binary `fy`, cross-command behaviour (flags, input and output conventions, exit codes, channels, feature flags). Per-command semantics live in the parse, format, convert and lint specs; batch discovery lives in [[005-batch-parallel/spec|005]].
-> **Baseline**: v0.8.0 (`release/v0.8.0`), verified with `target/debug/fy` built from HEAD. Reverse-specified from v0.6.6 (e5e6cfb), kept in sync through v0.7.0 and the v0.8.0 CLI changes (#632 `--no-pretty`, #629 skipped-file warnings, #624 escaped debug events, #692 glob symlinks, #703 `convert -i` binding), including #569/#575 (`lint -o`, closed pipes), #571 (`.yamllint`), #574 (`--max-documents`), #581 (`-j`), #611 (flag scoping), #628 (exit-code enum), #610 (`-j` range 0..=128) and the #821/#792/#822/#374/#764/#768/#789/#771/#805/#804/#765/#766/#767/#826/#786/#785 batch (and #831).
+> **Baseline**: v0.9.0; verified with `target/debug/fy` builds as the changes landed. Reverse-specified from v0.6.6 (e5e6cfb), kept in sync through v0.7.0 and the v0.8.0 CLI changes (#632 `--no-pretty`, #629 skipped-file warnings, #624 escaped debug events, #692 glob symlinks, #703 `convert -i` binding), including #569/#575 (`lint -o`, closed pipes), #571 (`.yamllint`), #574 (`--max-documents`), #581 (`-j`), #611 (flag scoping), #628 (exit-code enum), #610 (`-j` range 0..=128) and the #821/#792/#822/#374/#764/#768/#789/#771/#805/#804/#765/#766/#767/#826/#786/#785 batch (and #831), then the later v0.9.0 changes (through #944).
 
 ## 1. Purpose and value
 
@@ -241,7 +241,7 @@ The former top-level `-f/--format` is removed (usage error, exit 2). `-o` and `-
 | `fy lint --config nope.yml ok.yaml` | `failed to load config file 'nope.yml'`, exit 1. |
 | `fy lint --max-line-length 0` | Usage error, exit 2: `must be between 1 and 4294967295, got 0`, the range the Node.js binding accepts. |
 | `fy lint bad.yaml` (syntax error, single file) | `error: Failed to lint YAML ...`, exit 1; nothing on stdout, even with `--format json`. |
-| Empty, comment-only, `...`-only or BOM-only input | `parse` succeeds and `--stats` prints nothing; `convert` fails with `Empty YAML document`, exit 1 ([[001-parse-validate/spec]] FR-057). |
+| Empty, comment-only, `...`-only or BOM-only input | `parse` succeeds (printing only the validity line) and `--stats` adds no statistics; `convert` fails with `Empty YAML document`, exit 1 ([[001-parse-validate/spec]] FR-057). |
 | `~` or a lone `---` | One `null` document. |
 | Config `ignore` matches the single linted file | File is not read, empty report, exit 0. |
 | Discovered `.fast-yaml.yaml` | `using config file: <path>` printed to stderr only with `-v`; a `discovered config file` debug event under `RUST_LOG`. |
@@ -280,7 +280,7 @@ The former top-level `-f/--format` is removed (usage error, exit 2). `-o` and `-
 | 3 | Top-level `-f/--format` (P2, GAP-CLI-001) | Resolved: removed. | closed |
 | 4 | `-o` and `-i` ignored by `parse` (P2, GAP-CLI-005) | Resolved: write flags exist only on the subcommands that write; `-n` still beats `-i` in `format`. | closed |
 | 5 | `-` is not stdin (P3, GAP-CLI-008) | `fy parse -` fails with ENOENT although `-o -` means stdout. | Accept `-` as stdin? |
-| 6 | `--format json` lint hides syntax failures (P2, GAP-CLI-011) | Failure is stderr-only; stdout empty or `[]`. | Emit a diagnostic object like SARIF does? |
+| 6 | `--format json` lint hides syntax failures (P2, GAP-CLI-011) | Resolved: `json` prints a `syntax` diagnostic on stdout ([[003-lint/spec]] FR-035). | closed |
 | 7 | `using config file:` always on stderr (P3, GAP-CLI-020) | Resolved: only with `-v`. | closed |
 | 8 | Single-file text lint labels location `input:L:C` (P3, GAP-CLI-015) | Batch prints `<path>:` header; single file does not show the path. | Show the file name in single mode? **Proposed:** paths as given on the command line; file name in every format. |
 | 9 | `-v` has no effect on `format`, README says it lists files (P3, GAP-CLI-004) | Verified: only the standard summary. | Implement per-file lines or fix docs. |

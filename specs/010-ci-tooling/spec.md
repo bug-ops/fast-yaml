@@ -19,7 +19,7 @@ related:
 
 > [!info] Metadata
 > **Scope**: `.config/mise/config.toml`, `.config/mise/config.<env>.toml`, the matching lockfiles and the jobs of `.github/workflows/ci.yml` that install tools and run checks. Not product behavior: this spec covers how the repository's checks are installed and run.
-> **Baseline**: PR #669 (issue #665) is merged; the spec is kept in sync with `main` through v0.8.0 (PRs #674, #684, #686, #693, #698, #715, #727). Windows and macOS legs, `MISE_SAFE` installs and the version assertions are verified by main push run 41342007315 (see section 8); the remaining unverified points are listed in section 8. The adoption decision (adopt partially, issue #675) is recorded in section 8 item 9.
+> **Baseline**: PR #669 (issue #665) is merged; the spec is kept in sync with `main` through v0.9.0 (PRs #674, #684, #686, #693, #698, #715, #727 and later, through #944). Windows and macOS legs, `MISE_SAFE` installs and the version assertions are verified by main push run 41342007315 (see section 8); the remaining unverified points are listed in section 8. The adoption decision (adopt partially, issue #675) is recorded in section 8 item 9.
 
 > [!note] Verification marks
 > Constitution section 5 reads MUST as verified in code. Requirements that have not run in a real CI job carry `[unverified in real CI]`; everything else is verified by inspection of the files or a local run (`mise install --locked --dry-run`, actionlint, zizmor). Verified-in-CI claims cite run 41342007315 (push to main, all Windows, macOS and Linux legs green).

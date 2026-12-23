@@ -18,7 +18,7 @@ related:
 # Feature: Format
 
 > [!info] Metadata
-> **Product version**: fast-yaml v0.8.0 (release/v0.8.0), reverse-specified from v0.6.6 (e5e6cfb) at v0.7.0 and kept in sync through #713 and the #821/#792/#822/#374/#764/#768/#789/#771/#805/#804/#765/#766/#767/#826/#786/#785 batch (and #831). **Surfaces**: `fy format`, `fast_yaml_core::Emitter::format*`, `streaming::format_streaming*`, bindings' format APIs.
+> **Product version**: fast-yaml v0.9.0, reverse-specified from v0.6.6 (e5e6cfb) at v0.7.0 and kept in sync through #713 and the #821/#792/#822/#374/#764/#768/#789/#771/#805/#804/#765/#766/#767/#826/#786/#785 batch (and #831), then the later v0.9.0 changes (through #944). **Surfaces**: `fy format`, `fast_yaml_core::Emitter::format*`, `streaming::format_streaming*`, bindings' format APIs.
 > **Method**: requirements reverse-specified from code and confirmed by real `fy` runs.
 
 ## 1. Purpose and value

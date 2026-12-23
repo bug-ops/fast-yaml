@@ -470,8 +470,7 @@ git diff --name-only --cached -- '*.yaml' | xargs -I {} fy lint {}
 
 Built on `fast-yaml-core` for optimal performance:
 
-- **Startup time**: ~5ms
-- **Binary size**: ~1MB (stripped)
+- **Self-contained binary**: under 10 MB stripped (measured on macOS ARM64 with default features)
 - **Batch processing**: Multi-threaded with automatic CPU detection
 - **Streaming**: Memory-mapped I/O for files >512KB
 - **Full YAML 1.2.2 compliance**

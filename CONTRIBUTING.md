@@ -262,7 +262,7 @@ cargo clippy --workspace --all-targets --all-features -- -D warnings
 The project uses workspace-level lint configuration in root `Cargo.toml`:
 
 - `unsafe_code = "deny"` - Unsafe code denied by default, must be explicitly allowed with `#[allow(unsafe_code, reason = "...")]` and SAFETY documentation. Every lint-level `unsafe_code` occurrence must also be listed in `scripts/unsafe-allow.allowlist`; the `lint:unsafe-allow` task fails on any difference, so edit the allowlist in the same PR
-- `allow_attributes_without_reason = "warn"` - Use `#[expect(lint, reason = "...")]` instead of `#[allow]`; keep `#[allow]` only on macro-expanded items and `unsafe_code` items, where `expect` would be unfulfilled
+- `allow_attributes = "warn"` and `allow_attributes_without_reason = "warn"` - Use `#[expect(lint, reason = "...")]` instead of `#[allow]`; keep `#[allow]` only on macro-expanded items and `unsafe_code` items, where `expect` would be unfulfilled
 - `.github/CODEOWNERS` names owners for the allowlist and its script, `.config/mise/` and `.github/workflows/`; Code Owners review is enforced once the repository ruleset requires it
 - `missing_docs = "warn"` - Public items should be documented
 - Clippy: `all`, `pedantic`, `nursery`, `cargo` warnings enabled
@@ -333,7 +333,7 @@ Open the HTML report at `target/llvm-cov/html/index.html`.
 
 ### Fuzzing
 
-Fuzz targets (`parse`, `format`, `lint`, `validate_differential`) live in `fuzz/`; run one with `cargo +nightly fuzz run <target>` (requires `cargo-fuzz`). CI also runs them on pushes to `main`.
+Fuzz targets (`parse`, `format`, `format_options`, `lint`, `lint_config`, `convert_json`, `parse_parallel`, `schema_cost`, `validate_differential`) live in `fuzz/`; run one with `cargo +nightly fuzz run <target>` (requires `cargo-fuzz`). CI also runs them on pushes to `main`.
 
 ### Security Auditing
 
@@ -557,8 +557,7 @@ If your PR introduces breaking changes:
 
 1. Clearly mark in PR title: `feat!: breaking change description`
 2. Document migration path in PR description
-3. Update CHANGELOG.md
-4. List every breaking change under `[Unreleased]` in CHANGELOG.md
+3. List every breaking change under `[Unreleased]` in CHANGELOG.md
 
 ## Project Structure
 
@@ -567,7 +566,7 @@ If your PR introduces breaking changes:
 ```
 fast-yaml/
 ├── crates/
-│   ├── fast-yaml-cli/       # `fy` binary (parse, format, convert, lint)
+│   ├── fast-yaml-cli/       # `fy` binary (parse, format, convert, lint, lsp)
 │   ├── fast-yaml-core/      # Core YAML parser/emitter
 │   ├── fast-yaml-linter/    # Linting engine
 │   └── fast-yaml-parallel/  # Multi-threaded processing
@@ -603,7 +602,7 @@ cargo nextest run --workspace --exclude fast-yaml --exclude fast-yaml-nodejs
 
 ## Maintainers
 
-- Coverage uploads need the `CODECOV_TOKEN` repository secret
+- Coverage uploads to Codecov authenticate with GitHub OIDC, so no repository token is needed
 - Branch protection on `main` should require the `CI Success` check, which gates all other CI jobs in `.github/workflows/ci.yml`
 
 ## Getting Help

@@ -15,11 +15,13 @@ applyTo:
 pub enum Value {
     Null,
     Bool(bool),
-    Integer(i64),
-    Float(f64),
+    Int(i64),
+    BigInt(BigInt),
+    Float(Float),
     String(String),
-    Array(Vec<Value>),
-    Hash(IndexMap<String, Value>),
+    Sequence(Vec<Value>),
+    Mapping(Mapping),
+    Set(Set),
 }
 ```
 

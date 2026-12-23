@@ -16,7 +16,7 @@ related:
 # Technical Plan: Parse and validate YAML 1.2.2
 
 > [!info] References
-> **Spec**: [[spec]]. This plan describes the implementation that exists at v0.8.0, reverse-specified from v0.6.6 at v0.7.0 and kept in sync through #713; it is the reference for changes, not a to-do list.
+> **Spec**: [[spec]]. This plan describes the implementation that exists at v0.9.0, reverse-specified from v0.6.6 at v0.7.0 and kept in sync through #944; it is the reference for changes, not a to-do list.
 
 ## 1. Architecture
 

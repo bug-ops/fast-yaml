@@ -13,7 +13,7 @@ status: reverse-specified
 # fast-yaml: constitution and overview
 
 > [!abstract]
-> fast-yaml is a YAML 1.2.2 toolkit with a Rust core: one parser, one resolver, one emitter and one linter, exposed through the `fy` CLI, Rust crates, a Python package and a Node.js package. This document states what the product is for, the principles every feature obeys, the architecture on one page, and the map of feature specs. Behavior described in the specs is what the code at v0.8.0 (branch release/v0.8.0, PRs through #730) does or is intended to do; the specs were first reverse-specified from v0.6.6 (e5e6cfb) and are kept in sync with every later PR; where the two differ, the spec says so in its "Open questions / Known deviations" section.
+> fast-yaml is a YAML 1.2.2 toolkit with a Rust core: one parser, one resolver, one emitter and one linter, exposed through the `fy` CLI, Rust crates, a Python package and a Node.js package. This document states what the product is for, the principles every feature obeys, the architecture on one page, and the map of feature specs. Behavior described in the specs is what the code at v0.9.0 (PRs through #944) does or is intended to do; the specs were first reverse-specified from v0.6.6 (e5e6cfb) and are kept in sync with every later PR; where the two differ, the spec says so in its "Open questions / Known deviations" section.
 
 ## 1. Purpose
 
@@ -72,7 +72,7 @@ graph TD
 
 Data flow of every command: bytes -> input checks (size, NUL, encoding/BOM) -> `NormalizedInput` -> bounded scanner -> events -> resolved `Value` (or lint context) -> emitter / report.
 
-Toolchain: Rust edition 2024, MSRV 1.100, workspace version 0.8.0, license MIT OR Apache-2.0. FFI crates build separately (`maturin`, `napi`).
+Toolchain: Rust edition 2024, MSRV 1.100, workspace version 0.9.0, license MIT OR Apache-2.0. FFI crates build separately (`maturin`, `napi`).
 
 ## 4. Spec map
 
@@ -93,13 +93,14 @@ Toolchain: Rust edition 2024, MSRV 1.100, workspace version 0.8.0, license MIT O
 | 013 | [[013-lint-autofix/spec\|Lint autofix]] | `fy lint --fix` / `--diff` | - |
 | 014 | [[014-schema-validation/spec\|Schema validation]] | JSON Schema rule | - |
 | 015 | [[015-language-server/spec\|Language server]] | `fy lsp` | - |
+| 016 | [[016-markdown-embedded-yaml/spec\|Markdown embedded YAML]] | `--markdown` for `lint` and `format` | - |
 
 Reading order for a newcomer: 001, 009, 002, 003, 004, 005, 006, then the bindings.
 
 ## 5. Conventions used in the specs
 
 - Requirement IDs `FR-NNN` are local to a spec; cross-references read "spec 003 FR-012".
-- MUST means verified in code at v0.8.0 or required by the stated principle; SHOULD means desired but not fully met or only partly tested.
+- MUST means verified in code at v0.9.0 or required by the stated principle; SHOULD means desired but not fully met or only partly tested.
 - Examples labeled "verified" were produced by running `fy` built from main; binding examples marked "from tests" were taken from the binding test suites.
 - `[NEEDS CLARIFICATION]` marks a product decision the code cannot answer; each lives in the spec it affects, with a **Proposed:** resolution where one exists; a decision that spans several specs is repeated in each affected spec.
 - Plans describe the existing implementation, not future work. No `tasks.md` is produced: unresolved items are product decisions, not yet implementation tasks. Once a decision is made, run `/sdd tasks` on the affected spec.

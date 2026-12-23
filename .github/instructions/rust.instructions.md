@@ -8,9 +8,10 @@ applyTo:
 
 ## General Rules
 - Use `thiserror` for error types in library crates
-- Use `anyhow` with context in bindings
+- Bindings map errors to Python and JavaScript exceptions
 - Minimize `unsafe` code - workspace denies it by default via `unsafe_code = "deny"`
-- Use `#[allow(unsafe_code, reason = "...")]` only for FFI boundaries with mandatory SAFETY comments
+- Use `#[allow(unsafe_code, reason = "...")]` only for FFI boundaries with mandatory SAFETY comments, and list it in `scripts/unsafe-allow.allowlist`
+- Suppress other lints with `#[expect(lint, reason = "...")]`, not `#[allow]`
 - No `unwrap()` or `expect()` in library code - use `?` operator
 - All public items must have documentation with examples
 

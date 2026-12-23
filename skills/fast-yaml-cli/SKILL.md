@@ -9,7 +9,7 @@ compatibility: |-
   or install script: `curl -fsSL https://raw.githubusercontent.com/bug-ops/fast-yaml/main/scripts/install.sh | sh` (macOS, Linux only).
 metadata:
   author: bug-ops
-  version: "0.8.0"
+  version: "0.9.0"
 ---
 
 ## Installation
@@ -32,7 +32,7 @@ Downloads prebuilt binary from latest GitHub Release, verifies checksum with sha
 
 **Pinning to a specific version:**
 ```bash
-FASTYAML_VERSION=v0.8.0 curl -fsSL https://raw.githubusercontent.com/bug-ops/fast-yaml/main/scripts/install.sh | sh
+FASTYAML_VERSION=v0.9.0 curl -fsSL https://raw.githubusercontent.com/bug-ops/fast-yaml/main/scripts/install.sh | sh
 ```
 
 **Custom install directory:**
@@ -46,23 +46,23 @@ FASTYAML_INSTALL_DIR=/usr/local/bin curl -fsSL https://raw.githubusercontent.com
 
 1. Go to https://github.com/bug-ops/fast-yaml/releases
 2. Download the prebuilt `.tar.gz` archive for your OS/arch:
-   - macOS x86_64: `fy-v0.8.0-x86_64-apple-darwin.tar.gz`
-   - macOS ARM64: `fy-v0.8.0-aarch64-apple-darwin.tar.gz`
-   - Linux x86_64 (glibc): `fy-v0.8.0-x86_64-unknown-linux-gnu.tar.gz`
-   - Linux x86_64 (musl/Alpine): `fy-v0.8.0-x86_64-unknown-linux-musl.tar.gz`
-   - Linux ARM64: `fy-v0.8.0-aarch64-unknown-linux-gnu.tar.gz`
+   - macOS x86_64: `fy-v0.9.0-x86_64-apple-darwin.tar.gz`
+   - macOS ARM64: `fy-v0.9.0-aarch64-apple-darwin.tar.gz`
+   - Linux x86_64 (glibc): `fy-v0.9.0-x86_64-unknown-linux-gnu.tar.gz`
+   - Linux x86_64 (musl/Alpine): `fy-v0.9.0-x86_64-unknown-linux-musl.tar.gz`
+   - Linux ARM64: `fy-v0.9.0-aarch64-unknown-linux-gnu.tar.gz`
 3. Download the corresponding `.sha256` checksum file
-4. Verify: `sha256sum -c fy-v0.8.0-*.tar.gz.sha256` (or `shasum -a 256`)
-5. Extract: `tar -xzf fy-v0.8.0-*.tar.gz`
-6. Move binary to PATH: `mv fy-v0.8.0-*/fy /usr/local/bin/`
+4. Verify: `sha256sum -c fy-v0.9.0-*.tar.gz.sha256` (or `shasum -a 256`)
+5. Extract: `tar -xzf fy-v0.9.0-*.tar.gz`
+6. Move binary to PATH: `mv fy-v0.9.0-*/fy /usr/local/bin/`
 
 #### Windows
 
 1. Go to https://github.com/bug-ops/fast-yaml/releases
-2. Download: `fy-v0.8.0-x86_64-pc-windows-msvc.zip`
+2. Download: `fy-v0.9.0-x86_64-pc-windows-msvc.zip`
 3. Download the corresponding `.sha256` checksum file
 4. Verify the archive (before extracting) — see "Checksum verification" in [Platform Notes → Windows](#windows) section below
-5. Extract: `Expand-Archive -Path fy-v0.8.0-x86_64-pc-windows-msvc.zip -DestinationPath .`
+5. Extract: `Expand-Archive -Path fy-v0.9.0-x86_64-pc-windows-msvc.zip -DestinationPath .`
 6. Move `fy.exe` to your chosen `%PATH%` directory
 
 ### From Source
@@ -156,8 +156,21 @@ fy format [OPTIONS] [PATHS]...
 | `-n, --dry-run` | — | — | Never write; print a summary of what would change (single file, stdin and batch); exit 5 if any file would change |
 | `--strip-comments` | — | — | Drop comments (they are kept by default) |
 | `--markdown` | — | — | Format the YAML blocks of Markdown files (see `lint`) |
+| `--config FILE` | — | auto-discover | Read the `format:` section from this config file |
+| `--no-config` | — | — | Do not read a config file |
 | `-o, --output FILE` | — | stdout | Write the formatted YAML to FILE (single input or stdin); conflicts with `-n` and `-i` |
 | `-i, --in-place` | — | — | Rewrite the input file(s) (requires a file argument) |
+
+**Style and verbatim blocks:**
+
+```yaml
+# .fast-yaml.yaml
+format:
+  quote-style: single     # preserve (default), single or double; only changes quoted scalars
+  blank-lines: preserve   # 0, 1 (default) or preserve
+```
+
+A `# fy: format-ignore` comment above an entry copies it verbatim. A discovered config that does not load fails `fy format`.
 
 **Modes:**
 
@@ -274,8 +287,22 @@ fy lint [OPTIONS] [PATHS]...
 | `--no-recursive` | — | — | Don't recurse into subdirectories |
 | `-j, --jobs N` | — | `0` | Parallel workers: 0 = auto, 1-128 |
 | `--max-depth`, `--max-alias-bytes`, `--max-documents` | — | see `parse` | Parse limits; also `--max-input-bytes` and `--max-scan-ahead` (the flags override the same-named config keys) |
+| `--schema FILE` | — | — | Validate every document against a local JSON Schema (overrides `rules.schema.path`) |
+| `--max-lint-nodes N` | — | 16 Mi | Refuse a file needing more than N lint units (bounds memory) |
 
 `lint --fix` rewrites layout problems in place and `lint --diff` previews them (both honor `-j` on several files); `fy lint -i` is a usage error.
+
+**Fixes:** only layout changes (spacing, comment spacing, blank lines, document markers, trailing whitespace, line endings, final newline) are applied, and only if the data stays the same. `--diff` writes nothing and exits 1 if anything would change; `--fix` needs files (not stdin) and refuses symlinks.
+
+```bash
+fy lint --diff config.yaml
+fy lint --fix config.yaml
+```
+
+**JSON Schema:** `fy lint --schema schema.json config.yaml`, or set `rules: {schema: {path: schema.json}}` in the config file. `$ref` may only name files in the schema's directory; nothing is fetched over the network. A schema named by a discovered config is restricted (inside the config's directory, linear-time patterns, cost budgets); `--schema` and `--config` are trusted.
+
+**Presets:** `extends` accepts `default`, `relaxed`, `kubernetes`, `github-actions`, `compose` and `gitlab-ci`; a preset name wins over a file of the same name.
+
 
 With `--markdown`, `lint` and `format` process the YAML front matter and `yaml`/`yml` fences of `.md`/`.markdown` files (stdin is read as Markdown) and leave the rest alone. It cannot be combined with `--fix` or `--diff`; `document-start`, `document-end` and `schema` do not run on blocks.
 
@@ -400,12 +427,20 @@ git diff --name-only --diff-filter=d -- '*.yaml' '*.yml' | fy lint --stdin-files
 fy lint --exclude 'test/**' .
 ```
 
+### lsp
+
+Run a language server on stdin and stdout that publishes lint diagnostics on open and change (full-text sync, diagnostics only). Point an editor's LSP client at `fy lsp`; start it in the project root so it finds the config file.
+
+```bash
+fy lsp
+```
+
 ## Exit Codes
 
 | Code | Meaning |
 |------|---------|
 | `0` | Success (parse/format/convert succeed; lint found no error-severity diagnostic; `format -n` found nothing to change) |
-| `1` | Runtime failure: invalid YAML, I/O error, missing path, size or parse limit exceeded, config load error, `-i` without a file, any failed file in a `format` batch |
+| `1` | `lint --diff` would change something; runtime failure: invalid YAML, I/O error, missing path, size or parse limit exceeded, config load error, `-i` without a file, any failed file in a `format` batch |
 | `2` | Lint found at least one error-severity diagnostic (or a batch had an unreadable or syntax-failing file); also clap usage errors (unknown or misplaced flag, invalid value, conflicting flags) |
 | `5` | `format --dry-run` found files that formatting would change (and none failed; `1` takes precedence) |
 
@@ -458,9 +493,9 @@ When downloaded, the binary is named `fy.exe`. Add its directory to `%PATH%` via
 
 Checksum verification on Windows (required before extracting):
 ```powershell
-Get-FileHash -Path fy-v0.8.0-x86_64-pc-windows-msvc.zip -Algorithm SHA256
+Get-FileHash -Path fy-v0.9.0-x86_64-pc-windows-msvc.zip -Algorithm SHA256
 ```
-Compare the output hash against the `.sha256` file downloaded from the release. Then extract with `Expand-Archive -Path fy-v0.8.0-x86_64-pc-windows-msvc.zip -DestinationPath .` and move the `fy.exe` binary to your chosen `%PATH%` directory.
+Compare the output hash against the `.sha256` file downloaded from the release. Then extract with `Expand-Archive -Path fy-v0.9.0-x86_64-pc-windows-msvc.zip -DestinationPath .` and move the `fy.exe` binary to your chosen `%PATH%` directory.
 
 ### PATH Setup Across Shells
 
@@ -474,7 +509,7 @@ After install, verify: `fy --version`
 
 ## Behavior Notes
 
-1. **Comment Stripping:** The formatter does NOT preserve comments. If input YAML contains comments, `fy format` exits with error (1) unless `--strip-comments` is passed, which silently removes them.
+1. **Comments:** `fy format` keeps comments and collapses runs of blank lines to one. A comment with no place in the output fails the file (exit 1, nothing written); `--strip-comments` drops all comments.
 2. **Key Ordering:** `fy format` and `fy convert` keep key order. Only the `key-ordering` lint rule (info severity) reports unsorted keys.
 3. **JSON Parsing:** Convert from JSON to YAML works with `fy convert yaml <json-file>`. JSON must be valid; the parser uses `serde_json`.
 4. **Parallel Processing:** Batch mode (directory/glob/multi-file) automatically uses available CPUs. Override with `-j N` (1-128). Output order is deterministic regardless of `-j`.

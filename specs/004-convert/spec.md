@@ -17,7 +17,7 @@ related:
 # Feature: Convert (JSON and YAML)
 
 > [!info] Metadata
-> **Product version**: fast-yaml v0.8.0 (release/v0.8.0), reverse-specified from v0.6.6 (e5e6cfb) and kept in sync through v0.7.0 and #632, #671, #703, #713. **Surface**: `fy convert <yaml|json> [FILE]` (CLI only; bindings expose their own load/dump APIs).
+> **Product version**: fast-yaml v0.9.0, reverse-specified from v0.6.6 (e5e6cfb) and kept in sync through v0.7.0 and #632, #671, #703, #713 and the v0.9.0 changes (through #944). **Surface**: `fy convert <yaml|json> [FILE]` (CLI only; bindings expose their own load/dump APIs).
 > **Method**: reverse-specified from `crates/fast-yaml-cli/src/commands/convert.rs` and real `fy` runs.
 
 ## 1. Purpose and value
@@ -255,7 +255,7 @@ THEN  "alias expansion exceeds 100 bytes" with "hint: raise with --max-alias-byt
 | # | Item | Status |
 |---|------|--------|
 | 1 | Duplicate keys are first-position, last-value with no warning in both directions. (GAP-CLI-009, X-11) | [NEEDS CLARIFICATION: warn or reject under a strict option?] |
-| 2 | `convert -i json file.yaml` overwrites the same path with JSON (a `.yaml` file containing JSON); `skills/fast-yaml-cli/SKILL.md` claims a renamed `file.json`. (GAP-CLI-006) | [NEEDS CLARIFICATION: rename, refuse, or fix docs] |
+| 2 | `fy convert json -i file.yaml` overwrites the same path with JSON (a `.yaml` file containing JSON); `skills/fast-yaml-cli/SKILL.md` documents this. (GAP-CLI-006) | [NEEDS CLARIFICATION: rename or refuse instead?] |
 | 3 | Resolved: `-i` with `-o` is a clap conflict (`the argument '--in-place' cannot be used with '--output <FILE>'`, exit 2). (GAP-CLI-007) | closed |
 | 4 | `-` is not accepted as stdin for the file argument. (GAP-CLI-008) | accept `-` as stdin |
 | 5 | JSON to YAML has no `--max-input-bytes`-independent depth control; JSON nesting is capped by `serde_json` at 128 and `--max-depth` applies to YAML input only. | document; [NEEDS CLARIFICATION: align limits] |

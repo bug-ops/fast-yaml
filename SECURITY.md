@@ -6,8 +6,8 @@ We release security updates for the following versions:
 
 | Version | Supported          |
 | ------- | ------------------ |
-| 0.8.x   | :white_check_mark: |
-| < 0.8   | :x:                |
+| 0.9.x   | :white_check_mark: |
+| < 0.9   | :x:                |
 
 **Note:** We only support the latest minor version. Please upgrade to receive security updates.
 
@@ -53,7 +53,7 @@ A buffer overflow vulnerability exists in the YAML parser when
 processing malformed input with deeply nested structures.
 
 Affected Component:
-- fast-yaml-core v0.7.0
+- fast-yaml-core v0.9.0
 - All language bindings (Python, NodeJS)
 
 Impact:
@@ -69,7 +69,7 @@ Reproduction:
 Environment:
 - OS: Ubuntu 22.04
 - Rust: 1.100.0
-- fast-yaml: 0.7.0
+- fast-yaml: 0.9.0
 - Python: 3.15
 
 PoC: [Attached or link to private repository]
@@ -145,7 +145,7 @@ data = fast_yaml.safe_load(
 )
 ```
 
-**Resource Limits (Node.js):** `processFiles` and `formatFiles` accept `maxDepth`, `maxAliasBytes`, `maxScanAhead` and `maxDocuments`; `LintConfig` and `BatchConfig` accept `maxInputBytes`.
+**Resource Limits (Node.js):** `safeLoad`, `safeLoadAll`, `parseParallel`, `lint` / `Linter` and `processFiles` accept `maxDepth`, `maxAliasBytes`, `maxScanAhead` and `maxDocuments` (`formatFiles` ignores `maxAliasBytes`); `parseParallel`, `LintConfig` and `BatchConfig` also accept `maxInputBytes`.
 
 **Untrusted Projects (`fy`):**
 
@@ -230,9 +230,8 @@ pnpm audit --audit-level=high
 ```bash
 cd python
 
-# Check with pip-audit (if available)
-uv pip install pip-audit
-uv run pip-audit
+# Same check as CI
+uv audit --frozen --preview-features audit-command
 ```
 
 ### Code Review Focus Areas
@@ -281,12 +280,13 @@ Security-critical code areas requiring extra scrutiny:
 - File names are escaped in terminal output so a hostile name cannot forge lines or move the cursor
 
 **Dependency Security:**
-- Automated dependency scanning with cargo-audit
+- Automated dependency scanning with cargo-deny (Rust), `uv audit` (Python) and `pnpm audit` (Node.js)
+- New dependency versions are not resolved until they are 7 days old (`.cargo/config.toml`)
 - License compliance checks with cargo-deny
 - Regular security updates
 
 **Testing:**
-- Fuzz targets for parse, format, lint and a differential validator (`fuzz/`), run in CI
+- Fuzz targets for parse, format, lint, lint config, JSON conversion, parallel parsing, schema cost and a differential validator (`fuzz/`), run in CI
 - Security test cases in test suite
 - Coverage: ≥80% for critical paths
 
