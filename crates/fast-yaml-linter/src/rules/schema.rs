@@ -222,7 +222,8 @@ impl SchemaFile {
 /// one file or in two, is refused.
 ///
 /// An `$id` embedded in a referenced file resolves too, unless only a JSON pointer leads to it,
-/// as one under a keyword that holds no subschema.
+/// as one under a keyword that holds no subschema, or the referenced files total more than
+/// 4 MiB.
 pub struct Schema {
     validator: Validator,
     /// Set for a confined schema only, whose work per file is budgeted.
@@ -2369,33 +2370,36 @@ mod tests {
         assert_eq!(compiled.metered.run(&documents, usize::MAX), Run::Valid);
     }
 
-    /// The meter bounds work and not the stack, which a long chain of `$ref`s on one value fills.
     #[test]
-    fn a_file_past_the_static_bound_is_not_metered_through_a_deep_stack() {
+    fn a_file_past_the_static_bound_is_not_metered_past_the_nesting_limit() {
         let mut definitions = serde_json::Map::new();
-        for i in 0..3_000 {
+        for i in 0..MAX_METERED_NESTING {
             let next = serde_json::json!({"$ref": format!("#/$defs/m{}", i + 1)});
             definitions.insert(format!("m{i}"), next);
         }
-        definitions.insert("m3000".into(), serde_json::json!({}));
-        let mut items = serde_json::json!({"unevaluatedProperties": {}, "$ref": "#/$defs/m0"});
-        for _ in 0..4 {
-            items = serde_json::json!({"unevaluatedProperties": {}, "allOf": [items]});
-        }
+        definitions.insert(
+            format!("m{MAX_METERED_NESTING}"),
+            serde_json::json!({"allOf": vec![true; 9_000]}),
+        );
         let schema = serde_json::json!({
             "$schema": "https://json-schema.org/draft/2020-12/schema",
-            "items": items,
+            "items": {"$ref": "#/$defs/m0"},
             "$defs": definitions
         });
         let dir = TempDir::new().unwrap();
         let loaded = confined(dir.path(), &schema.to_string()).unwrap();
         let compiled = loaded.confined.as_ref().unwrap();
+        let documents = [value_of(Json::Array(vec![Json::Null; 6_000]))];
+
+        let found = usage(&compiled.cost.validity, &documents);
+        assert!(found.file_applications > MAX_FILE_APPLICATIONS);
+        assert!(found.nesting > MAX_METERED_NESTING);
+        assert!(found.nesting < MAX_METERED_NESTING + 8, "{}", found.nesting);
+
         let metered = Some(&compiled.metered);
-        let documents = [value_of(
-            serde_json::json!([{}, {}, {}, {}, {}, {}, {}, {}]),
-        )];
         let verdict = over_budget(&loaded.validator, &compiled.cost, metered, &documents);
         assert!(matches!(verdict, Verdict::Refused(reason) if reason.contains("applications")));
+        assert!(!compiled.metered.is_built());
     }
 
     fn on_stack<T: Send>(bytes: usize, run: impl FnOnce() -> T + Send) -> T {

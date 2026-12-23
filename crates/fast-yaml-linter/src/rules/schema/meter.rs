@@ -377,6 +377,12 @@ impl MeteredSchema {
             .ok()
     }
 
+    /// Whether a file has been run through the meter, which builds the validator.
+    #[cfg(test)]
+    pub(super) fn is_built(&self) -> bool {
+        self.validator.get().is_some()
+    }
+
     fn validator(&self) -> Option<&Validator<Metered>> {
         self.validator.get_or_init(|| (self.build)(self)).as_ref()
     }

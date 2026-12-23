@@ -20,7 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Linter: a discovered schema accepts valid files past the static application bound when what validation reads stays within it, such as deeper tagged unions (#895)
-- Linter: a `$ref` to an `$id` embedded in a referenced schema file resolves (#942)
+- Linter: a `$ref` to an `$id` embedded in a referenced schema file resolves, unless the referenced files total more than 4 MiB (#942)
 - Linter: relative ids under two bases are no longer refused, and copies of one id that differ in key order print with sorted keys (#943)
 - Benchmark scripts require Node.js 22+, and the Node.js typings state the size limits as 100 MiB (#947)
 - Node.js input size limit tests no longer depend on the default 5 s timeout (#939)
