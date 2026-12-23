@@ -692,7 +692,7 @@ mod tests {
     #[test]
     fn test_a_chunk_above_the_byte_window_is_recorded_ahead_in_slices() {
         let chunks = [Chunk {
-            input: NormalizedInput::new("- x\n".repeat(128 * 1024).leak()).unwrap(),
+            input: NormalizedInput::new("- x\n".repeat(384 * 1024).leak()).unwrap(),
             origin: SourceOrigin { line: 0 },
         }];
         let budget = budget();
