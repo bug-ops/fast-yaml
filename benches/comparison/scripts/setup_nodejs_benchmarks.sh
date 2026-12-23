@@ -15,17 +15,17 @@ echo ""
 
 # Check Node.js version
 if ! command -v node &> /dev/null; then
-    echo "Error: Node.js not found. Please install Node.js 20+"
+    echo "Error: Node.js not found. Please install Node.js 22+"
     exit 1
 fi
 
 NODE_VERSION=$(node --version)
 echo "Node.js version: $NODE_VERSION"
 
-# Check if Node.js version is 20+
+# Check if Node.js version is 22+
 NODE_MAJOR=$(node --version | cut -d. -f1 | sed 's/v//')
-if [ "$NODE_MAJOR" -lt 20 ]; then
-    echo "Error: Node.js 20+ required, found v$NODE_MAJOR"
+if [ "$NODE_MAJOR" -lt 22 ]; then
+    echo "Error: Node.js 22+ required, found v$NODE_MAJOR"
     exit 1
 fi
 

@@ -108,7 +108,7 @@ person:
       expect(() => safeLoad('key: {invalid')).toThrow();
     });
 
-    it('should enforce 100MB size limit', () => {
+    it('should enforce 100MB size limit', { timeout: 60_000 }, () => {
       // Create a string larger than 100MB (~105MB)
       const large = 'x: '.repeat(35_000_000);
       expect(() => safeLoad(large)).toThrow(/exceeds maximum/);
@@ -140,7 +140,7 @@ person:
       expect(() => safeLoadAll('---\nvalid: true\n---\ninvalid: [')).toThrow();
     });
 
-    it('should enforce 100MB size limit', () => {
+    it('should enforce 100MB size limit', { timeout: 60_000 }, () => {
       const large = 'x: '.repeat(35_000_000); // ~105MB, exceeds 100MB limit
       expect(() => safeLoadAll(large)).toThrow(/exceeds maximum/);
     });

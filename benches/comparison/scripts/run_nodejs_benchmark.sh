@@ -22,7 +22,7 @@ fi
 
 # Check for Node.js
 if ! command -v node &> /dev/null; then
-    echo "Error: Node.js not found. Please install Node.js 20+"
+    echo "Error: Node.js not found. Please install Node.js 22+"
     exit 1
 fi
 

@@ -172,11 +172,11 @@ fn dump_one(env: Env, data: Unknown, opts: &DumpOptions) -> napi::Result<String>
 /// - Any object cannot be serialized
 /// - A string or key holds a lone surrogate (the message gives its UTF-16 position in that string)
 /// - An object is tagged `Set` or `Map` without being one, a `Proxy` of one included
-/// - Total output size exceeds 100MB limit
+/// - Total output size exceeds 100 MiB limit
 ///
 /// # Security
 ///
-/// Maximum output size is limited to 100MB to prevent memory exhaustion.
+/// Maximum output size is limited to 100 MiB to prevent memory exhaustion.
 ///
 /// # Example
 ///
