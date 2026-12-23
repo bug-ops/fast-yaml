@@ -108,6 +108,39 @@ enum Container {
     Set(SetId),
 }
 
+/// The longest string a [`Text`] holds without allocating: what fits beside the length in the
+/// size a [`Handle`] already has.
+const INLINE_BYTES: usize = 22;
+
+/// The string of a scalar: copied while short, shared with its aliases when long. Most strings of
+/// a document are short, and each would otherwise cost an allocation the load can do without.
+#[derive(Debug, Clone)]
+enum Text {
+    Short { len: u8, bytes: [u8; INLINE_BYTES] },
+    Long(Rc<str>),
+}
+
+impl Text {
+    fn new(text: &str) -> Self {
+        let mut bytes = [0; INLINE_BYTES];
+        match (u8::try_from(text.len()), bytes.get_mut(..text.len())) {
+            (Ok(len), Some(slot)) => {
+                slot.copy_from_slice(text.as_bytes());
+                Self::Short { len, bytes }
+            }
+            _ => Self::Long(Rc::from(text)),
+        }
+    }
+
+    fn as_str(&self) -> &str {
+        match self {
+            Self::Short { len, bytes } => std::str::from_utf8(&bytes[..usize::from(*len)])
+                .unwrap_or_else(|_| unreachable!("the bytes were copied from a str")),
+            Self::Long(text) => text,
+        }
+    }
+}
+
 /// A loaded node. Scalars are owned by their handles, so they are freed with the parent that
 /// consumed them; only containers live in the arena.
 #[derive(Debug, Clone)]
@@ -115,12 +148,15 @@ enum Handle {
     Null,
     Bool(bool),
     Int(i64),
-    /// A string, shared with its aliases.
-    Str(Rc<str>),
+    /// A string.
+    Str(Text),
     /// A float or a big integer, shared with its aliases.
     Shared(Rc<Value>),
     Container(Container),
 }
+
+// Every node of a load is held as a handle until its parent closes.
+const _: () = assert!(size_of::<Handle>() <= 24);
 
 impl Handle {
     fn scalar(resolved: ResolvedScalar<'_>) -> Self {
@@ -128,7 +164,7 @@ impl Handle {
             ResolvedScalar::Null => Self::Null,
             ResolvedScalar::Bool(b) => Self::Bool(b),
             ResolvedScalar::Int(i) => Self::Int(i),
-            ResolvedScalar::Str(text) => Self::Str(Rc::from(text)),
+            ResolvedScalar::Str(text) => Self::Str(Text::new(text)),
             other @ (ResolvedScalar::BigInt(_) | ResolvedScalar::Float(_)) => {
                 Self::Shared(Rc::new(Value::from(other)))
             }
@@ -141,7 +177,7 @@ impl Handle {
             Self::Null => Cow::Owned(Value::Null),
             Self::Bool(b) => Cow::Owned(Value::Bool(*b)),
             Self::Int(i) => Cow::Owned(Value::Int(*i)),
-            Self::Str(text) => Cow::Owned(Value::String(text.to_string())),
+            Self::Str(text) => Cow::Owned(Value::String(text.as_str().to_owned())),
             Self::Shared(value) => Cow::Borrowed(value),
             Self::Container(_) => return None,
         })
@@ -269,7 +305,7 @@ impl<'env> JsBuilder<'env> {
             Handle::Null => scalar_to_js(self.env, &Value::Null),
             Handle::Bool(b) => scalar_to_js(self.env, &Value::Bool(*b)),
             Handle::Int(i) => scalar_to_js(self.env, &Value::Int(*i)),
-            Handle::Str(text) => text.as_ref().into_unknown(self.env),
+            Handle::Str(text) => text.as_str().into_unknown(self.env),
             Handle::Shared(value) => scalar_to_js(self.env, value),
         }
     }
@@ -390,7 +426,7 @@ fn key_value(key: &Handle) -> Cow<'_, Value> {
 fn property_name(key: &Handle) -> Cow<'_, str> {
     // `key_value` would copy the string.
     if let Handle::Str(text) = key {
-        return Cow::Borrowed(text);
+        return Cow::Borrowed(text.as_str());
     }
     let text = match key_value(key) {
         Cow::Borrowed(value) => value.key_text(),
