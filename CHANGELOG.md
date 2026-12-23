@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Breaking Changes
 
 - Linter: a schema that declares two different schemas under one `$id` within one file is now refused (#943)
+- Node.js: `LoadOptions.filename` now prefixes load errors, and a filename holding a lone surrogate throws `InvalidArg` (#940)
 
 ### Changed
 
@@ -21,7 +22,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Linter: a discovered schema accepts valid files past the static application bound when what validation reads stays within it, such as deeper tagged unions (#895)
 - Linter: a `$ref` to an `$id` embedded in a referenced schema file resolves (#942)
 - Linter: relative ids under two bases are no longer refused, and copies of one id that differ in key order print with sorted keys (#943)
-- Node.js: `LoadOptions.filename` prefixes load errors; a filename holding a lone surrogate throws `InvalidArg` (#940)
 - Benchmark scripts require Node.js 22+, and the Node.js typings state the size limits as 100 MiB (#947)
 - Node.js input size limit tests no longer depend on the default 5 s timeout (#939)
 - `mise run build:python` removes stale `_core` extensions that shadowed the freshly built one (#946)
