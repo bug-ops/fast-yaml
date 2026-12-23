@@ -18,6 +18,7 @@ use std::borrow::Cow;
 use std::cell::Cell;
 use std::ops::ControlFlow;
 use std::sync::OnceLock;
+use std::{panic, thread};
 
 use fast_yaml_core::{Value, value_to_json};
 use jsonschema::json::{Array, Json, Node, NodeIdentity, Object, SerdeJson};
@@ -68,6 +69,11 @@ pub(super) struct MeteredNode<'a> {
     value: &'a Document,
     meter: Option<&'a Meter>,
 }
+
+/// Stack of the thread a file is metered on. The validator is built there, recursing as deep as
+/// the schema nests, so the stack is twice that of the CLI's main thread, which built the plain
+/// validator, whatever thread lints the file.
+const STACK_BYTES: usize = 16 << 20;
 
 static NULL: Document = Document::Null;
 
@@ -373,6 +379,20 @@ impl MeteredSchema {
     /// Validates `documents` with `units` reads for all of them together, stopping at the first
     /// that does not match or that the units do not last for.
     pub(super) fn run(&self, documents: &[Value], units: usize) -> Run {
+        thread::scope(|scope| {
+            let runner = thread::Builder::new()
+                .stack_size(STACK_BYTES)
+                .spawn_scoped(scope, || self.run_on_this_stack(documents, units));
+            // Without its stack, nothing is known about the file
+            runner.map_or(Run::Exhausted, |runner| {
+                runner
+                    .join()
+                    .unwrap_or_else(|payload| panic::resume_unwind(payload))
+            })
+        })
+    }
+
+    fn run_on_this_stack(&self, documents: &[Value], units: usize) -> Run {
         let meter = Meter::new(units);
         for document in documents {
             // The root, which no read reaches

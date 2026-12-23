@@ -43,6 +43,10 @@ use crate::{DiagnosticSink, Finding, LintConfig, LintContext, OneBased, Severity
 
 /// Largest schema file read, the root one and each referenced one.
 const MAX_SCHEMA_BYTES: u64 = 4 << 20;
+/// The most schemas one path of a document may nest for it to be validated through the meter,
+/// which bounds work and not the stack. jsonschema takes a few KiB of stack for each, so that
+/// this fits the 2 MiB of a worker thread.
+const MAX_METERED_NESTING: usize = 256;
 /// Most subschema applications one file may need against a confined schema.
 const MAX_FILE_APPLICATIONS: usize = 50_000_000;
 /// Most bytes that the patterns, formats and other length-dependent checks of a confined schema
@@ -142,7 +146,8 @@ pub enum SchemaError {
 /// A file whose values would together need more than 50 000 000 applications is validated only
 /// for as long as what it reads keeps within that bound: every read is counted as the most
 /// applications one value of the file can need, so that it is accepted if it matches, and
-/// reported instead if the reads run out. A file is also reported if it does not match its
+/// reported instead if the reads run out. Such a file is not validated at all if one path of it
+/// could nest more than 256 schemas. A file is also reported if it does not match its
 /// schema and needs more than 2 000 000, or has a document whose errors are estimated to hold
 /// more than 1 GiB. A file is reported as well when its values would be read for more than 512
 /// MiB in all by patterns, formats, content and length checks, `const`, `enum`, `uniqueItems`
@@ -849,7 +854,8 @@ enum Verdict {
 }
 
 /// Whether the cost of `documents` is within the budgets. A file past the static bound of
-/// applications alone is validated by `metered`, which counts what is read.
+/// applications alone is validated by `metered`, which counts what is read, unless validating it
+/// could nest more than [`MAX_METERED_NESTING`] schemas.
 fn over_budget(
     validator: &Validator,
     cost: &cost::CostModels,
@@ -869,9 +875,10 @@ fn over_budget(
     let merged_bytes = cost.merges.bytes / NAME_BYTES_PER_UNIT;
     let scans_too_much = usage.scanned_bytes.saturating_add(merged_bytes) > MAX_FILE_SCAN_BYTES;
     if usage.file_applications.saturating_add(merged) > MAX_FILE_APPLICATIONS {
-        // The meter bounds the applications only, so the scans have to be within theirs
+        // The meter bounds the applications only, so the scans and the stack need their own bounds
         if let Some(metered) = metered
             && !scans_too_much
+            && usage.nesting <= MAX_METERED_NESTING
         {
             let units =
                 MAX_FILE_APPLICATIONS.saturating_sub(merged) / usage.value_applications.max(1);
@@ -950,6 +957,9 @@ struct Usage {
     /// The most applications one value needs with no walk from outside it, a key being a value
     /// of its own.
     value_applications: usize,
+    /// The most schemas on one path of a document, from its root to a value or its key, which
+    /// validating it holds on the stack at once.
+    nesting: usize,
     document_bytes: usize,
     /// Bytes of strings and keys the schemas scan, which is time of its own: a scan costs by
     /// length, not by application.
@@ -969,6 +979,8 @@ struct Pending<'v, 'm> {
     key_scans: usize,
     /// Schemas on the stack of the marking visits of the enclosing values.
     stack: usize,
+    /// The schemas of its ancestors, which are on the stack while it is validated.
+    nesting: usize,
     /// Summed cost of the ancestors.
     above: usize,
     /// Length of its path, and of the key it is under as an error copies it.
@@ -1066,6 +1078,7 @@ fn queue_children<'v, 'm>(
     through: usize,
 ) {
     let (state, walks, path) = (parent.state, parent.walks, parent.path);
+    let nesting = parent.nesting.saturating_add(state.depth());
     let keys = state
         .keys()
         .map(|keys| (model.state(keys.state), keys.walks(walks)));
@@ -1100,6 +1113,7 @@ fn queue_children<'v, 'm>(
                 .saturating_add(compared)
                 .saturating_add(visits.saturating_mul(1 + name.len() / NAME_BYTES_PER_UNIT)),
             stack,
+            nesting,
             above: through,
             path: path + 2 * name.len() + 1,
             key: json_len(name),
@@ -1116,6 +1130,7 @@ fn queue_children<'v, 'm>(
                     key_state: None,
                     key_scans: visits,
                     stack,
+                    nesting,
                     above: through,
                     path: path + 21,
                     key: 0,
@@ -1149,6 +1164,7 @@ fn usage(model: &cost::CostModel, documents: &[Value]) -> Usage {
             key_state: None,
             key_scans: 0,
             stack: 0,
+            nesting: 0,
             above: 0,
             path: 0,
             key: 0,
@@ -1166,6 +1182,11 @@ fn usage(model: &cost::CostModel, documents: &[Value]) -> Usage {
                 .key_state
                 .map_or(0, |(names, _)| names.applications(cost::Kind::Scalar, 0));
             usage.value_applications = usage.value_applications.max(own).max(name);
+            let key_depth = next.key_state.map_or(0, |(names, _)| names.depth());
+            usage.nesting = usage.nesting.max(
+                next.nesting
+                    .saturating_add(next.state.depth().max(key_depth)),
+            );
             applications = applications
                 .saturating_add(next.state.applications(kind, next.walks))
                 .saturating_add(visits.saturating_mul(1 + stack / STACK_PER_APPLICATION));
@@ -2306,6 +2327,75 @@ mod tests {
         let compiled = split.confined.as_ref().unwrap();
         let documents = [tree(1, 9, 2, false)];
         assert_eq!(compiled.metered.run(&documents, usize::MAX), Run::Valid);
+    }
+
+    /// The meter bounds work and not the stack, which a long chain of `$ref`s on one value fills.
+    #[test]
+    fn a_file_past_the_static_bound_is_not_metered_through_a_deep_stack() {
+        let mut definitions = serde_json::Map::new();
+        for i in 0..3_000 {
+            let next = serde_json::json!({"$ref": format!("#/$defs/m{}", i + 1)});
+            definitions.insert(format!("m{i}"), next);
+        }
+        definitions.insert("m3000".into(), serde_json::json!({}));
+        let mut items = serde_json::json!({"unevaluatedProperties": {}, "$ref": "#/$defs/m0"});
+        for _ in 0..4 {
+            items = serde_json::json!({"unevaluatedProperties": {}, "allOf": [items]});
+        }
+        let schema = serde_json::json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "items": items,
+            "$defs": definitions
+        });
+        let dir = TempDir::new().unwrap();
+        let loaded = confined(dir.path(), &schema.to_string()).unwrap();
+        let compiled = loaded.confined.as_ref().unwrap();
+        let metered = Some(&compiled.metered);
+        let documents = [value_of(
+            serde_json::json!([{}, {}, {}, {}, {}, {}, {}, {}]),
+        )];
+        let verdict = over_budget(&loaded.validator, &compiled.cost, metered, &documents);
+        assert!(matches!(verdict, Verdict::Refused(reason) if reason.contains("applications")));
+    }
+
+    fn on_stack<T: Send>(bytes: usize, run: impl FnOnce() -> T + Send) -> T {
+        std::thread::scope(|scope| {
+            std::thread::Builder::new()
+                .stack_size(bytes)
+                .spawn_scoped(scope, run)
+                .unwrap()
+                .join()
+                .unwrap()
+        })
+    }
+
+    /// The meter builds its validator when a file needs it, on whatever thread lints the file,
+    /// and building recurses as deep as the schema nests, reached by the file or not.
+    #[test]
+    fn a_file_metered_on_a_worker_stack_builds_a_deeply_nested_schema() {
+        let mut definitions = serde_json::Map::new();
+        for i in 0..300 {
+            let next = serde_json::json!({"$ref": format!("#/$defs/m{}", i + 1)});
+            definitions.insert(
+                format!("m{i}"),
+                serde_json::json!({"unevaluatedProperties": {}, "if": next}),
+            );
+        }
+        definitions.insert("m300".into(), serde_json::json!({}));
+        let schema = serde_json::json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {"deep": {"$ref": "#/$defs/m0"}},
+            "$defs": definitions
+        });
+        let dir = TempDir::new().unwrap();
+        // The thread of the CLI, which loads the schema
+        let loaded = on_stack(8 << 20, || {
+            confined(dir.path(), &schema.to_string()).unwrap()
+        });
+        let compiled = loaded.confined.as_ref().unwrap();
+        let documents = [value_of(serde_json::json!({}))];
+        let run = on_stack(2 << 20, || compiled.metered.run(&documents, usize::MAX));
+        assert_eq!(run, Run::Valid);
     }
 
     #[test]
