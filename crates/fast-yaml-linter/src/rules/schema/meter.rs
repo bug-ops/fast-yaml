@@ -711,6 +711,47 @@ mod tests {
         }
     }
 
+    /// The units a metered validator of `schema` takes to accept `instance`.
+    fn units_taken(schema: &Document, instance: &Document) -> usize {
+        let meter = Meter::new(usize::MAX);
+        let validator = jsonschema::options_for::<Metered>().build(schema).unwrap();
+        assert!(validator.is_valid(MeteredNode {
+            value: instance,
+            meter: Some(&meter),
+        }));
+        usize::MAX - meter.left().unwrap()
+    }
+
+    /// 50 pairs of distinct numbers: 151 values.
+    fn pairs() -> Document {
+        (0..50).map(|i| json!([i, i + 50])).collect()
+    }
+
+    /// Comparing and hashing read a subtree without asking the representation for its values.
+    #[test]
+    fn const_enum_and_unique_items_pay_for_every_value_of_the_subtree() {
+        for schema in [
+            json!({"const": pairs()}),
+            json!({"enum": [pairs(), 1]}),
+            json!({"uniqueItems": true}),
+        ] {
+            let taken = units_taken(&schema, &pairs());
+            assert!(taken >= 150, "{taken} units: {schema}");
+        }
+    }
+
+    /// Each name is validated as a value of its own, and pays before it is, or a schema that
+    /// reads nothing of it would walk the names of a mapping for nothing.
+    #[test]
+    fn property_names_pay_for_each_name() {
+        let instance: Map<String, Document> =
+            (0..100).map(|i| (format!("k{i}"), 0.into())).collect();
+        let schema = json!({"propertyNames": {"maxLength": 8}});
+        let taken = units_taken(&schema, &instance.into());
+        // One for the mapping, then for each name one to reach it and one to read it
+        assert!(taken >= 201, "{taken} units");
+    }
+
     /// The default `string_length_within` counts the characters of a string for every check.
     #[test]
     fn many_length_checks_of_a_long_string_cost_what_they_cost_the_plain_validator() {
