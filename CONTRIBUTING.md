@@ -174,7 +174,7 @@ MISE_ENV=py315 mise install --locked
 MISE_ENV=py315 mise run test:python
 ```
 
-Environment names must not contain dots (`py3.12` would write into `.config/mise/mise.lock`). Node.js 24 and Python 3.12 are the defaults in `.config/mise/config.toml`. All mise files live in `.config/mise/`; tasks still run from the repository root.
+Environment names must not contain dots (`py3.12` would write into `.config/mise/mise.lock`). Node.js 24 and Python 3.12 are the defaults in `.config/mise/config.toml`. The default config and the `py312` and `py315` legs also set `UV_PYTHON` to their Python version (change both together), so uv does not take a newer interpreter it manages; this overrides a `UV_PYTHON` you exported. `uv python find` ignores the variable, so check the interpreter with `uv venv` or `uv sync`. All mise files live in `.config/mise/`; tasks still run from the repository root.
 
 ##### Adding or updating a tool
 
@@ -188,7 +188,7 @@ Environment names must not contain dots (`py3.12` would write into `.config/mise
    ```
 
 3. Verify with `mise install --locked`; confirm `git diff` touches only the intended lock entries.
-4. When the uv version in `.config/mise/mise.lock` changes, set the same version in `UV_VERSION` of `.github/workflows/release.yml` and in `version:` of the `setup-uv` step of `.github/workflows/yaml-test-suite-xfail-bootstrap.yml`. `mise run test:release-scripts` fails until all three match.
+4. When the uv version in `.config/mise/mise.lock` changes, set the same version in `UV_VERSION` of `.github/workflows/release.yml`, in `version:` of the `setup-uv` step of `.github/workflows/yaml-test-suite-xfail-bootstrap.yml` and in the `ghcr.io/astral-sh/uv:<version>-alpine` image of the musl smoke test in `release.yml`. Change the tag and the `@sha256:` digest of that image **together**: Docker runs what the digest names, and the gate cannot tell whether the digest belongs to the tag. `docker buildx imagetools inspect ghcr.io/astral-sh/uv:<version>-alpine` prints the new digest. `mise run test:release-scripts` fails until every version matches.
 5. If CI needs the tool in a job, add it to that job's `install_args` in `.github/workflows/ci.yml`. Jobs set `MISE_TASK_RUN_AUTO_INSTALL=false`, so a tool missing from `install_args` fails the job instead of being installed silently.
 6. `jdx/mise-action` steps pin `version: 2026.10.25` (the mise release the lockfiles were generated with). Dependabot does not bump it: when regenerating lockfiles with a newer mise, change all occurrences in `.github/workflows/ci.yml` together and keep them equal to that mise version.
 
@@ -262,8 +262,8 @@ cargo clippy --workspace --all-targets --all-features -- -D warnings
 
 The project uses workspace-level lint configuration in root `Cargo.toml`:
 
-- `unsafe_code = "deny"` - Unsafe code denied by default, must be explicitly allowed with `#[allow(unsafe_code, reason = "...")]` and SAFETY documentation. Every lint-level `unsafe_code` occurrence must also be listed in `scripts/unsafe-allow.allowlist`; the `lint:unsafe-allow` task fails on any difference, so edit the allowlist in the same PR
-- `allow_attributes = "warn"` and `allow_attributes_without_reason = "warn"` - Use `#[expect(lint, reason = "...")]` instead of `#[allow]`; keep `#[allow]` only on macro-expanded items and `unsafe_code` items, where `expect` would be unfulfilled
+- `unsafe_code = "deny"` - Unsafe code denied by default. `unsafe_code` items use `#[expect(unsafe_code, reason = "...")]` where the lint fires, with SAFETY documentation; `#[allow]` stays only on the Windows-only `win_acl` module. Every lint-level `unsafe_code` occurrence must also be listed in `scripts/unsafe-allow.allowlist`; the `lint:unsafe-allow` task fails on any difference, so edit the allowlist in the same PR
+- `allow_attributes = "warn"` and `allow_attributes_without_reason = "warn"` - Use `#[expect(lint, reason = "...")]` instead of `#[allow]`; keep `#[allow]` only where `expect` would be unfulfilled in some build
 - `.github/CODEOWNERS` names owners for the allowlist and its script, `.config/mise/` and `.github/workflows/`; Code Owners review is enforced once the repository ruleset requires it
 - `missing_docs = "warn"` - Public items should be documented
 - Clippy: `all`, `pedantic`, `nursery`, `cargo` warnings enabled

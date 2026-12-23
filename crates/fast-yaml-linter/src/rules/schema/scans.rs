@@ -6,6 +6,32 @@ use serde_json::{Map, Value as Json};
 
 use super::patterns;
 
+/// Units of scanning what one value holds: with the walks that rescan it from the values around
+/// it, which the static bound charges, and with none of them, which is the most one read of it can
+/// cost a meter.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct Charge {
+    pub(super) walked: usize,
+    pub(super) once: usize,
+}
+
+impl Charge {
+    /// `units` of `walks` walks and of none.
+    pub(super) fn of(walks: usize, units: impl Fn(usize) -> usize) -> Self {
+        Self {
+            walked: units(walks),
+            once: units(0),
+        }
+    }
+
+    pub(super) const fn plus(self, other: Self) -> Self {
+        Self {
+            walked: self.walked.saturating_add(other.walked),
+            once: self.once.saturating_add(other.once),
+        }
+    }
+}
+
 /// Units of a node of an array that `uniqueItems` hashes or compares, beyond its text.
 pub(super) const NODE_UNITS: usize = 16;
 /// `uniqueItems` hashes every item, and compares every pair of up to 15.

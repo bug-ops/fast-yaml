@@ -151,7 +151,7 @@ self_test() {
     case_in_copy fail "workspace level turned into allow" \
       sed -i.bak 's/^unsafe_code = "deny"/unsafe_code = "allow"/' Cargo.toml || rc=1
     case_in_copy fail "allow moved to a wider item" \
-      sh -c "awk '/^    #\\[allow\\(unsafe_code, reason = .*\\)\\]\$/ { next } /^impl Task for ParseParallelTask/ { print \"#[allow(unsafe_code)]\" } { print }' nodejs/src/parallel.rs >p.tmp && mv p.tmp nodejs/src/parallel.rs" || rc=1
+      sh -c "awk '/^    #\\[expect\\(unsafe_code, reason = .*\\)\\]\$/ { next } /^impl Task for ParseParallelTask/ { print \"#[allow(unsafe_code)]\" } { print }' nodejs/src/parallel.rs >p.tmp && mv p.tmp nodejs/src/parallel.rs" || rc=1
     case_in_copy fail "hyphenated spelling in a workflow" \
       sh -c "echo '  RUSTFLAGS: \"-A unsafe-code\"' >>.github/workflows/ci.yml" || rc=1
     case_in_copy fail "cap-lints" \

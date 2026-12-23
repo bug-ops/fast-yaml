@@ -39,7 +39,7 @@ use referencing::Resolver;
 use serde_json::{Map, Value as Json};
 
 use super::patterns;
-use super::scans::{self, LengthBound, Reads};
+use super::scans::{self, Charge, LengthBound, Reads};
 
 /// Most subschema applications to one value.
 const MAX_APPLICATIONS: usize = 10_000;
@@ -293,21 +293,25 @@ impl State {
     }
 
     /// Units read to validate `text`, its walks included.
-    pub(super) fn string_scans(&self, text: &str, walks: usize) -> usize {
+    pub(super) fn string_scans(&self, text: &str, walks: usize) -> Charge {
         let len = text.len();
-        let counted = self
-            .scalar
-            .lengths
-            .iter()
-            .filter(|(bound, _)| bound.counts(len))
-            .fold(self.scalar.patterns.at(walks), |reads, (_, checks)| {
-                reads.saturating_add(checks.at(walks))
-            });
-        let pairs = match self.scalar.regexes.at(walks) {
-            0 => 0,
-            regexes => scans::regex_pairs(text).saturating_mul(regexes),
+        let pairs = if self.scalar.regexes == Affine::ZERO {
+            0
+        } else {
+            scans::regex_pairs(text)
         };
-        len.saturating_mul(counted).saturating_add(pairs)
+        Charge::of(walks, |walks| {
+            let counted = self
+                .scalar
+                .lengths
+                .iter()
+                .filter(|(bound, _)| bound.counts(len))
+                .fold(self.scalar.patterns.at(walks), |reads, (_, checks)| {
+                    reads.saturating_add(checks.at(walks))
+                });
+            len.saturating_mul(counted)
+                .saturating_add(pairs.saturating_mul(self.scalar.regexes.at(walks)))
+        })
     }
 
     /// Units read to validate an integer of `digits` too long for 64 bits, its walks included.

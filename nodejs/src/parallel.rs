@@ -124,11 +124,7 @@ impl ParallelConfig {
 /// napi-rs converts it before that call's handle scope closes, so the handle never outlives the
 /// env.
 #[inline]
-#[expect(
-    clippy::allow_attributes,
-    reason = "the attribute below is pinned verbatim by the allowlist in scripts/"
-)]
-#[allow(unsafe_code, reason = "lifetime-only transmute, see contract")]
+#[expect(unsafe_code, reason = "lifetime-only transmute, see contract")]
 unsafe fn to_static(v: Unknown<'_>) -> Unknown<'static> {
     // SAFETY: lifetime-only change; the caller upholds the contract above.
     unsafe { std::mem::transmute::<Unknown<'_>, Unknown<'static>>(v) }
@@ -241,11 +237,7 @@ impl Task for ParseParallelTask {
         })
     }
 
-    #[expect(
-        clippy::allow_attributes,
-        reason = "the attribute below is pinned verbatim by the allowlist in scripts/"
-    )]
-    #[allow(unsafe_code, reason = "calls to_static; SAFETY comment at the call")]
+    #[expect(unsafe_code, reason = "calls to_static; SAFETY comment at the call")]
     fn resolve(&mut self, env: Env, output: Self::Output) -> napi::Result<Self::JsValue> {
         contain_panic(|| {
             let documents =

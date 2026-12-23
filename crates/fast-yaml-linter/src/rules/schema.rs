@@ -36,6 +36,7 @@ use crate::echo::{MESSAGE_LIMIT, echo, echo_display};
 use crate::rules::schema::error_bytes::ERROR_BYTES;
 use crate::rules::schema::meter::{MeteredSchema, Run};
 use crate::rules::schema::patterns::PatternBudget;
+use crate::rules::schema::scans::Charge;
 use crate::rules::{LintRule, RuleId, SourceRule};
 use crate::scan::lint_load_options;
 use crate::source::offset::ByteRange;
@@ -143,16 +144,17 @@ pub enum SchemaError {
 /// more than 10 000 subschemas to one value, as a branching recursion does. Each value is charged
 /// with what the schemas that can apply at its path cost, and a mapping with one application more
 /// for each of their `patternProperties` patterns, even an empty one.
-/// A file whose values would together need more than 50 000 000 applications is validated only
-/// for as long as what it reads keeps within that bound: every read is counted as the most
-/// applications one value of the file can need, so that it is accepted if it matches, and
-/// reported instead if the reads run out. Such a file is not validated at all if one path of it
-/// could nest more than 256 schemas. A file is also reported if it does not match its
-/// schema and needs more than 2 000 000, or has a document whose errors are estimated to hold
-/// more than 1 GiB. A file is reported as well when its values would be read for more than 512
-/// MiB in all by patterns, formats, content and length checks, `const`, `enum`, `uniqueItems`
-/// and, for integers too long for 64 bits, the numeric keywords (256 MiB if it does not match
-/// its schema, as listing the errors reads it again). A file that does not match is also
+/// A file whose values would together need more than 50 000 000 applications, or be read for more
+/// than 512 MiB in all by patterns, formats, content and length checks, `const`, `enum`,
+/// `uniqueItems` and, for integers too long for 64 bits, the numeric keywords, is validated only
+/// for as long as what it reads keeps within the bounds it is over: every read is counted as the
+/// most applications, or scanned bytes, that one value of the file can need, so that it is
+/// accepted if it matches, and reported instead if the reads run out. Such a file is not validated
+/// at all if one path of it could nest more than 256 schemas, or if reading each of its values
+/// once is already past the 512 MiB. A file is also reported if it does not match its schema and
+/// is over one of those two bounds, needs more than 2 000 000 applications, would be read for more
+/// than 256 MiB, as listing the errors reads it again, or has a document whose errors are
+/// estimated to hold more than 1 GiB. A file that does not match is also
 /// reported if listing its errors once needs more than 25 000 000 applications, counting that a
 /// failing `anyOf` or `oneOf` applies everything below it once more. The scanned bytes include
 /// each member name of a mapping, once for each time a subschema with `properties` looks it up:
@@ -222,8 +224,8 @@ impl SchemaFile {
 /// one file or in two, is refused.
 ///
 /// An `$id` embedded in a referenced file resolves too, unless only a JSON pointer leads to it,
-/// as one under a keyword that holds no subschema, or the referenced files total more than
-/// 4 MiB.
+/// as one under a keyword that holds no subschema, which the refusal then says, or the
+/// referenced files total more than 4 MiB.
 pub struct Schema {
     validator: Validator,
     /// Set for a confined schema only, whose work per file is budgeted.
@@ -411,7 +413,8 @@ impl Compiled {
         // An id embedded in a referenced file resolves only once that file is registered, and
         // whichever of two reordered copies is kept, it prints alike once the keys are sorted
         let mut known = Vec::new();
-        let unretrievable = built.as_ref().is_err_and(is_unretrievable);
+        let mut pointed = None;
+        let unretrievable = built.as_ref().err().and_then(unretrievable_uri).is_some();
         let built = if all_read && (reordered || unretrievable) {
             let patterns = patterns.map(PatternBudget::fresh);
             let files = Sandbox {
@@ -428,13 +431,24 @@ impl Compiled {
             if let Some(reason) = patterns.as_ref().and_then(PatternBudget::refusal) {
                 return Err(costly(reason));
             }
+            // With the files registered, a declared id that is still missing is one they do not
+            // index
+            pointed = built
+                .as_ref()
+                .err()
+                .and_then(unretrievable_uri)
+                .and_then(|missing| ids.pointed(canonical, &schema, missing));
             built
         } else {
             built
         };
         let validator = built.map_err(|error| {
-            let mut message = compile_message(&schema, &error);
-            if confined && message.contains("regex") {
+            let cause: &dyn fmt::Display = match &pointed {
+                Some(pointed) => pointed,
+                None => &error,
+            };
+            let mut message = compile_message(&schema, cause);
+            if confined && pointed.is_none() && message.contains("regex") {
                 message.push_str(
                     " (a discovered config's schema may not use look-around or backreferences; \
                      pass --config or --schema)",
@@ -540,11 +554,14 @@ fn build_known(
     compile(schema, uri, files, cache, Some(&registry.prepare()?))
 }
 
-fn is_unretrievable(error: &ValidationError<'_>) -> bool {
-    matches!(
-        error.kind(),
-        ValidationErrorKind::Referencing(referencing::Error::Unretrievable { .. })
-    )
+/// The URI that `error` found no resource for.
+fn unretrievable_uri<'a>(error: &'a ValidationError<'_>) -> Option<&'a str> {
+    match error.kind() {
+        ValidationErrorKind::Referencing(referencing::Error::Unretrievable { uri, .. }) => {
+            Some(uri)
+        }
+        _ => None,
+    }
 }
 
 /// Reads the files that a failed build did not get to, so that which ids are declared does not
@@ -848,15 +865,82 @@ impl Messages {
 enum Verdict {
     /// Within the budgets, so the file is validated.
     Validate,
-    /// Past the static bound of applications, but `metered` found every document valid.
+    /// Past a static bound, but `metered` found every document valid.
     Valid,
     /// Why the schema does not report on the file.
     Refused(String),
 }
 
-/// Whether the cost of `documents` is within the budgets. A file past the static bound of
-/// applications alone is validated by `metered`, which counts what is read, unless validating it
-/// could nest more than [`MAX_METERED_NESTING`] schemas.
+/// A static bound of a file, which a meter can go past.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Bound {
+    Applications,
+    Scans,
+}
+
+impl Bound {
+    /// What a file over it needs more than.
+    fn of_file(self) -> String {
+        let limit = match self {
+            Self::Applications => schema_applications(MAX_FILE_APPLICATIONS),
+            Self::Scans => format!("{MAX_FILE_SCAN_BYTES} {SCANNED}"),
+        };
+        format!("the file needs more than {limit}")
+    }
+
+    /// What listing the errors of a file over it needs more than.
+    fn of_listing(self) -> String {
+        match self {
+            Self::Applications => schema_applications(MAX_REPORTED_APPLICATIONS),
+            Self::Scans => format!("{MAX_LISTING_SCAN_BYTES} {SCANNED}"),
+        }
+    }
+}
+
+/// A file over a static bound, as a meter is to take it on.
+struct Excess {
+    /// The bound a refusal names unless the units ran out: applications before scans.
+    first: Bound,
+    /// The bound that leaves the meter the fewer units.
+    tighter: Bound,
+    units: usize,
+}
+
+impl Excess {
+    /// `None` if the file is within both bounds. `merged` and `merged_bytes` are what the schema
+    /// adds to them whatever the file.
+    fn of(usage: &Usage, merged: usize, merged_bytes: usize) -> Option<Self> {
+        // A bound that the static charge is within needs no units: the charge already proves it
+        let applications = (usage.file_applications.saturating_add(merged) > MAX_FILE_APPLICATIONS)
+            .then(|| {
+                MAX_FILE_APPLICATIONS.saturating_sub(merged) / usage.value_applications.max(1)
+            });
+        let scans = (usage.scanned_bytes.saturating_add(merged_bytes) > MAX_FILE_SCAN_BYTES)
+            .then(|| MAX_FILE_SCAN_BYTES.saturating_sub(merged_bytes) / usage.value_scans.max(1));
+        let first = if applications.is_some() {
+            Bound::Applications
+        } else {
+            Bound::Scans
+        };
+        let (tighter, units) = match (applications, scans) {
+            (None, None) => return None,
+            (Some(applications), Some(scans)) if scans < applications => (Bound::Scans, scans),
+            (Some(applications), _) => (Bound::Applications, applications),
+            // Caps the length of the run only
+            (None, Some(scans)) => (Bound::Scans, scans.min(MAX_FILE_APPLICATIONS)),
+        };
+        Some(Self {
+            first,
+            tighter,
+            units,
+        })
+    }
+}
+
+/// Whether the cost of `documents` is within the budgets. A file past a static bound, of
+/// applications or of scanned bytes, is validated by `metered`, which counts what is read, unless
+/// validating it could nest more than [`MAX_METERED_NESTING`] schemas, or its values scanned once
+/// each are past [`MAX_FILE_SCAN_BYTES`].
 fn over_budget(
     validator: &Validator,
     cost: &cost::CostModels,
@@ -864,55 +948,40 @@ fn over_budget(
     documents: &[Value],
 ) -> Verdict {
     let usage = usage(&cost.validity, documents);
-    // The file is named only when it is over a budget without what the schema adds
-    let named = |alone: bool, file: String| {
-        if alone {
-            file
-        } else {
-            "the `allOf` branches of the schema list too many member names".to_owned()
-        }
-    };
     let merged = cost.merges.comparisons / cost::NAMES_PER_UNIT;
     let merged_bytes = cost.merges.bytes / NAME_BYTES_PER_UNIT;
-    let scans_too_much = usage.scanned_bytes.saturating_add(merged_bytes) > MAX_FILE_SCAN_BYTES;
-    let too_many_applications = || {
-        format!(
-            "the file needs more than {}",
-            schema_applications(MAX_FILE_APPLICATIONS)
-        )
-    };
     // Each bound examined is an application, and the walk was cut short, so nothing else of it
     // says what a meter may take on
     if usage.too_many_bounds {
-        return Verdict::Refused(too_many_applications());
+        return Verdict::Refused(Bound::Applications.of_file());
     }
-    if usage.file_applications.saturating_add(merged) > MAX_FILE_APPLICATIONS {
-        // The meter bounds the applications only, so the scans and the stack need their own bounds
+    if let Some(excess) = Excess::of(&usage, merged, merged_bytes) {
+        let mut refused = excess.first;
+        // A walk that stopped at the scans left values out of the charges of one value
         if let Some(metered) = metered
-            && !scans_too_much
+            && usage.once_scanned.saturating_add(merged_bytes) <= MAX_FILE_SCAN_BYTES
             && usage.nesting <= MAX_METERED_NESTING
         {
-            let units =
-                MAX_FILE_APPLICATIONS.saturating_sub(merged) / usage.value_applications.max(1);
-            match metered.run(documents, units) {
+            match metered.run(documents, excess.units) {
                 Run::Valid => return Verdict::Valid,
-                Run::Invalid => return not_listed(&schema_applications(MAX_REPORTED_APPLICATIONS)),
+                Run::Invalid => return not_listed(&excess.first.of_listing()),
+                Run::Exhausted => refused = excess.tighter,
                 Run::Unknown => {}
             }
         }
-        return Verdict::Refused(named(
-            usage.file_applications > MAX_FILE_APPLICATIONS,
-            too_many_applications(),
-        ));
-    }
-    if scans_too_much {
-        return Verdict::Refused(named(
-            usage.scanned_bytes > MAX_FILE_SCAN_BYTES,
-            format!("the file needs more than {MAX_FILE_SCAN_BYTES} {SCANNED}"),
-        ));
+        // The file is named only when it is over the bound without what the schema adds
+        let alone = match refused {
+            Bound::Applications => usage.file_applications > MAX_FILE_APPLICATIONS,
+            Bound::Scans => usage.scanned_bytes > MAX_FILE_SCAN_BYTES,
+        };
+        return Verdict::Refused(if alone {
+            refused.of_file()
+        } else {
+            "the `allOf` branches of the schema list too many member names".to_owned()
+        });
     }
     let listing = if usage.listed_applications > MAX_REPORTED_APPLICATIONS {
-        schema_applications(MAX_REPORTED_APPLICATIONS)
+        Bound::Applications.of_listing()
     } else if let Some(listing) = over_listing_budget(&cost.listing, documents) {
         listing
     } else if usage.document_bytes > MAX_LISTED_BYTES {
@@ -948,7 +1017,7 @@ fn over_listing_budget(listing: &cost::CostModel, documents: &[Value]) -> Option
     if usage.too_many_bounds || usage.file_applications > MAX_LISTING_APPLICATIONS {
         Some(format!("{MAX_LISTING_APPLICATIONS} schema applications"))
     } else if usage.scanned_bytes > MAX_LISTING_SCAN_BYTES {
-        Some(format!("{MAX_LISTING_SCAN_BYTES} {SCANNED}"))
+        Some(Bound::Scans.of_listing())
     } else {
         None
     }
@@ -973,6 +1042,11 @@ struct Usage {
     /// Bytes of strings and keys the schemas scan, which is time of its own: a scan costs by
     /// length, not by application.
     scanned_bytes: usize,
+    /// The most bytes one value and its key are scanned for with no walk from outside it.
+    value_scans: usize,
+    /// The sum of those over the values. Past [`MAX_FILE_SCAN_BYTES`] the walk stops, and the
+    /// other counts cover only what it reached.
+    once_scanned: usize,
     /// The walk stopped, having examined more length bounds than [`MAX_FILE_APPLICATIONS`]; the
     /// other counts cover only what it reached.
     too_many_bounds: bool,
@@ -988,7 +1062,7 @@ struct Pending<'v, 'm> {
     key_state: Option<(&'m cost::State, usize)>,
     /// Units read of the key the value is under, by `patternProperties`, `propertyNames` and the
     /// marking visits of its mapping; of an item, by those of its array.
-    key_scans: usize,
+    key_scans: Charge,
     /// Schemas on the stack of the marking visits of the enclosing values.
     stack: usize,
     /// The schemas of its ancestors, which are on the stack while it is validated.
@@ -1053,33 +1127,36 @@ fn subtree(value: &Value) -> (usize, usize) {
 /// those that compare or hash it whole, and its key by the `patternProperties` of the mapping it
 /// is in and by the `propertyNames`. A container is charged its nodes as well as its bytes: it is
 /// walked here to size it, once for each of its ancestors that is sized too.
-fn scan_bytes(pending: &Pending<'_, '_>) -> usize {
+fn scan_bytes(pending: &Pending<'_, '_>) -> Charge {
     let state = pending.state;
+    let walks = pending.walks;
     let value = match pending.value {
-        Value::String(text) => state.string_scans(text, pending.walks),
-        Value::BigInt(int) => state.number_reads(int.canonical().len(), pending.walks),
-        Value::Sequence(_) => {
-            let (unique, compared) = state.sequence_reads(pending.walks);
-            if unique == 0 && compared == 0 {
-                0
-            } else {
-                let (bytes, nodes) = subtree(pending.value);
-                let units = bytes.saturating_add(nodes.saturating_mul(scans::NODE_UNITS));
+        Value::String(text) => state.string_scans(text, walks),
+        Value::BigInt(int) => {
+            let digits = int.canonical().len();
+            Charge::of(walks, |walks| state.number_reads(digits, walks))
+        }
+        Value::Sequence(_) if state.sequence_reads(walks) != (0, 0) => {
+            let (bytes, nodes) = subtree(pending.value);
+            let units = bytes.saturating_add(nodes.saturating_mul(scans::NODE_UNITS));
+            Charge::of(walks, |walks| {
+                let (unique, compared) = state.sequence_reads(walks);
                 units
                     .saturating_mul(unique)
                     .saturating_add(bytes.saturating_add(nodes).saturating_mul(compared))
-            }
+            })
         }
-        Value::Mapping(_) | Value::Set(_) => match state.mapping_reads(pending.walks) {
-            0 => 0,
-            compared => {
-                let (bytes, nodes) = subtree(pending.value);
-                bytes.saturating_add(nodes).saturating_mul(compared)
-            }
-        },
-        _ => 0,
+        Value::Mapping(_) | Value::Set(_) if state.mapping_reads(walks) != 0 => {
+            let (bytes, nodes) = subtree(pending.value);
+            Charge::of(walks, |walks| {
+                bytes
+                    .saturating_add(nodes)
+                    .saturating_mul(state.mapping_reads(walks))
+            })
+        }
+        _ => Charge::default(),
     };
-    value.saturating_add(pending.key_scans)
+    value.plus(pending.key_scans)
 }
 
 /// The length bounds examined to charge the text of one value, and the keys of what it holds.
@@ -1107,8 +1184,8 @@ fn queue_children<'v, 'm>(
     let keys = state
         .keys()
         .map(|keys| (model.state(keys.state), keys.walks(walks)));
-    let visits = state.visits(kind_of(parent.value), walks);
-    let stack = if visits == 0 {
+    let kind = kind_of(parent.value);
+    let stack = if state.visits(kind, walks) == 0 {
         parent.stack
     } else {
         parent.stack.saturating_add(state.depth())
@@ -1118,25 +1195,29 @@ fn queue_children<'v, 'm>(
         let name = name.key_text();
         let name = name.as_deref().unwrap_or_default();
         let next = state.member(name);
-        let (lookups, compared) = state.member_lookups(walks);
-        let compared = if name.len() > cost::INLINE_NAME_BYTES {
-            compared / NAME_BYTES_PER_UNIT
-        } else {
-            0
-        };
-        let names = keys.map_or(0, |(names, walks)| names.string_scans(name, walks));
+        let scanned = Charge::of(walks, |walks| {
+            let (lookups, compared) = state.member_lookups(walks);
+            let compared = if name.len() > cost::INLINE_NAME_BYTES {
+                compared / NAME_BYTES_PER_UNIT
+            } else {
+                0
+            };
+            let visits = state.visits(kind, walks);
+            name.len()
+                .saturating_mul(state.key_patterns(walks))
+                .saturating_add(lookups)
+                .saturating_add(compared)
+                .saturating_add(visits.saturating_mul(1 + name.len() / NAME_BYTES_PER_UNIT))
+        });
+        let names = keys.map_or_else(Charge::default, |(names, walks)| {
+            names.string_scans(name, walks)
+        });
         Pending {
             value,
             state: model.state(next.state),
             walks: next.walks(walks),
             key_state: keys,
-            key_scans: name
-                .len()
-                .saturating_mul(state.key_patterns(walks))
-                .saturating_add(names)
-                .saturating_add(lookups)
-                .saturating_add(compared)
-                .saturating_add(visits.saturating_mul(1 + name.len() / NAME_BYTES_PER_UNIT)),
+            key_scans: scanned.plus(names),
             stack,
             nesting,
             above: through,
@@ -1146,6 +1227,7 @@ fn queue_children<'v, 'm>(
     };
     match parent.value {
         Value::Sequence(items) => {
+            let visits = Charge::of(walks, |walks| state.visits(kind, walks));
             pending.extend(items.iter().enumerate().map(|(index, value)| {
                 let next = state.item(index);
                 Pending {
@@ -1174,9 +1256,10 @@ fn queue_children<'v, 'm>(
 
 /// The usage of `documents`, each value charged with the cost of its state: its applications, and
 /// the bytes its errors and those of its ancestors, which copy it, could hold. Stops once the
-/// file is over [`MAX_FILE_SCAN_BYTES`]; past [`MAX_FILE_APPLICATIONS`] it goes on, as such a
-/// file can still be validated through a meter, until the length bounds examined pass that too:
-/// a bound that does not count a string takes time and charges nothing.
+/// values scanned once each are over [`MAX_FILE_SCAN_BYTES`]. Past [`MAX_FILE_APPLICATIONS`], or
+/// that many scanned bytes with rescans, it goes on, as such a file can still be validated through
+/// a meter, until the length bounds examined pass that too: a bound that does not count a string
+/// takes time and charges nothing.
 fn usage(model: &cost::CostModel, documents: &[Value]) -> Usage {
     let mut usage = Usage::default();
     let mut pending = Vec::new();
@@ -1189,7 +1272,7 @@ fn usage(model: &cost::CostModel, documents: &[Value]) -> Usage {
             state: model.state(model.root()),
             walks: 0,
             key_state: None,
-            key_scans: 0,
+            key_scans: Charge::default(),
             stack: 0,
             nesting: 0,
             above: 0,
@@ -1223,8 +1306,11 @@ fn usage(model: &cost::CostModel, documents: &[Value]) -> Usage {
                     applications.saturating_add(names.applications(cost::Kind::Scalar, walks));
                 listed = listed.saturating_add(names.cost());
             }
-            scanned = scanned.saturating_add(scan_bytes(&next));
-            if usage.scanned_bytes.saturating_add(scanned) > MAX_FILE_SCAN_BYTES {
+            let scans = scan_bytes(&next);
+            scanned = scanned.saturating_add(scans.walked);
+            usage.value_scans = usage.value_scans.max(scans.once);
+            usage.once_scanned = usage.once_scanned.saturating_add(scans.once);
+            if usage.once_scanned > MAX_FILE_SCAN_BYTES {
                 usage.file_applications = usage.file_applications.saturating_add(applications);
                 usage.scanned_bytes = usage.scanned_bytes.saturating_add(scanned);
                 return usage;
@@ -2368,6 +2454,108 @@ mod tests {
         let compiled = split.confined.as_ref().unwrap();
         let documents = [tree(1, 9, 2, false)];
         assert_eq!(compiled.metered.run(&documents, usize::MAX), Run::Valid);
+    }
+
+    #[test]
+    fn a_meter_gets_its_units_from_the_bounds_the_file_is_over() {
+        use Bound::{Applications, Scans};
+        let excess = |file_applications, value_applications, scanned_bytes, value_scans, merged| {
+            let usage = Usage {
+                file_applications,
+                value_applications,
+                scanned_bytes,
+                value_scans,
+                ..Usage::default()
+            };
+            Excess::of(&usage, merged, 0).map(|e| (e.first, e.tighter, e.units))
+        };
+        let (apps, scans) = (MAX_FILE_APPLICATIONS, MAX_FILE_SCAN_BYTES);
+        let over = |bound, units| Some((bound, bound, units));
+        for (found, expected) in [
+            (excess(apps, 10, scans, 10, 0), None),
+            (
+                excess(apps + 1, 10, scans, 1 << 20, 0),
+                over(Applications, apps / 10),
+            ),
+            // What the schema adds takes the file over, and is not left to the meter
+            (
+                excess(apps, 10, 0, 0, 1000),
+                over(Applications, (apps - 1000) / 10),
+            ),
+            (
+                excess(apps, 10, scans + 1, 1 << 20, 0),
+                over(Scans, scans >> 20),
+            ),
+            // Capped: a value scanned for one byte would give more units than there are
+            (excess(0, 10, scans + 1, 1, 0), over(Scans, apps)),
+            (
+                excess(apps + 1, 10, scans + 1, 1 << 20, 0),
+                Some((Applications, Scans, scans >> 20)),
+            ),
+            (
+                excess(apps + 1, 1000, scans + 1, 10, 0),
+                over(Applications, apps / 1000),
+            ),
+        ] {
+            assert_eq!(found, expected);
+        }
+    }
+
+    #[test]
+    fn values_scanned_once_past_the_bound_are_not_metered() {
+        let patterns: Vec<Json> = (0..150)
+            .map(|_| serde_json::json!({"pattern": "^[a-z]*$"}))
+            .collect();
+        let schema = serde_json::json!({"items": {"allOf": patterns}});
+        let dir = TempDir::new().unwrap();
+        let loaded = confined(dir.path(), &schema.to_string()).unwrap();
+        let compiled = loaded.confined.as_ref().unwrap();
+        let documents = [Value::Sequence(vec![Value::String("a".repeat(1 << 20)); 8])];
+
+        let found = usage(&compiled.cost.validity, &documents);
+        assert_eq!(found.value_scans, 150 << 20);
+        // The walk stopped at the fourth string of the eight
+        assert_eq!(found.once_scanned, 4 * (150 << 20));
+
+        let metered = Some(&compiled.metered);
+        let verdict = over_budget(&loaded.validator, &compiled.cost, metered, &documents);
+        assert_eq!(verdict, Verdict::Refused(Bound::Scans.of_file()));
+        assert!(!compiled.metered.is_built());
+    }
+
+    /// Over both bounds, a long string leaves the scans the fewer units, which then run out.
+    #[test]
+    fn a_meter_out_of_units_names_the_bound_that_gave_fewer() {
+        let schema = recursive_types(
+            1,
+            |_, base| serde_json::json!({"oneOf": [base, {"type": "null"}]}),
+        );
+        let dir = TempDir::new().unwrap();
+        let loaded = confined(dir.path(), &schema.to_string()).unwrap();
+        let compiled = loaded.confined.as_ref().unwrap();
+        let metered = Some(&compiled.metered);
+        let chain = |leaf: usize| {
+            value_of((0..30).fold(
+                serde_json::json!({"b0_name": "a".repeat(leaf)}),
+                |inner, _| serde_json::json!({"b0_name": "abc", "c0": inner}),
+            ))
+        };
+        let verdict = |documents: &[Value]| {
+            let found = usage(&compiled.cost.validity, documents);
+            assert!(found.file_applications > MAX_FILE_APPLICATIONS, "{found:?}");
+            assert!(found.scanned_bytes > MAX_FILE_SCAN_BYTES, "{found:?}");
+            over_budget(&loaded.validator, &compiled.cost, metered, documents)
+        };
+        assert_eq!(verdict(&[chain(1)]), Verdict::Valid);
+        assert_eq!(
+            verdict(&[chain(8 << 20)]),
+            Verdict::Refused(Bound::Scans.of_file())
+        );
+        // No units ran out for a document without a JSON form, so applications come first
+        assert_eq!(
+            verdict(&[yaml(".nan"), chain(8 << 20)]),
+            Verdict::Refused(Bound::Applications.of_file())
+        );
     }
 
     #[test]

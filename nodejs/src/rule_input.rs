@@ -4,7 +4,7 @@
 //! cyclic JS value overflows the native stack before any validation runs. This conversion is
 //! type-exact and capped in depth and node count, so hostile input fails with `InvalidArg`.
 
-#![allow(unsafe_code, reason = "raw napi access; SAFETY at each block")]
+#![expect(unsafe_code, reason = "raw napi access; SAFETY at each block")]
 
 use crate::text::decode_argument;
 use napi::{

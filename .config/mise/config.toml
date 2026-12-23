@@ -10,6 +10,10 @@ uv = "latest"
 "github:taiki-e/cargo-hack" = "latest"
 "github:obi1kenobi/cargo-semver-checks" = "latest"
 
+# uv otherwise takes the newest interpreter it manages, not the pinned python
+[env]
+UV_PYTHON = "3.12"
+
 [tasks.fmt]
 description = "Format Rust, Python and Node.js sources"
 run = [

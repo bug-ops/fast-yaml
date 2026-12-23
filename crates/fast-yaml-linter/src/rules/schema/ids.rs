@@ -78,6 +78,26 @@ impl fmt::Display for Clash {
     }
 }
 
+/// An id declared where only a JSON pointer leads, which `referencing` does not index, so that
+/// a `$ref` to it does not resolve although the file declaring it is registered.
+pub(super) struct Pointed {
+    id: String,
+    file: PathBuf,
+}
+
+impl fmt::Display for Pointed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "id '{}' is declared in '{}' under a keyword that holds no subschema, where only a \
+             JSON pointer leads, so a $ref to the id does not resolve; refer to it by that \
+             pointer, or move the schema under $defs (definitions before draft 2019-09)",
+            echo(&self.id, MESSAGE_LIMIT),
+            DisplayPath::new(&self.file)
+        )
+    }
+}
+
 impl DeclaredIds {
     pub(super) fn new(root: &Json) -> Self {
         Self {
@@ -121,11 +141,36 @@ impl DeclaredIds {
     }
 
     /// Compares the declarations of the files served; a clash is that of the first URI in order.
-    /// `root` is the parsed schema of `root_file`, which is not read again.
+    pub(super) fn compare(&self, root_file: &Path, root: &Json) -> Declarations {
+        self.with_documents(root_file, root, |documents| {
+            compare_documents(documents, self.default_draft)
+        })
+    }
+
+    /// Where the files served declare `id`, for a `$ref` to it that found no resource.
+    pub(super) fn pointed(&self, root_file: &Path, root: &Json, id: &str) -> Option<Pointed> {
+        self.with_documents(root_file, root, |documents| {
+            let mut walk = walk_documents(documents, self.default_draft);
+            let resource = *walk.ids.get(id)?;
+            let file = walk.get_mut(resource).at?.file.to_path_buf();
+            Some(Pointed {
+                id: id.to_owned(),
+                file,
+            })
+        })
+    }
+
+    /// Calls `read` with the files served. `root` is the parsed schema of `root_file`, which is
+    /// not read again.
     ///
     /// The other files are read again here rather than kept when they are served, so that no
     /// second copy of them is held while the validator is built.
-    pub(super) fn compare(&self, root_file: &Path, root: &Json) -> Declarations {
+    fn with_documents<T>(
+        &self,
+        root_file: &Path,
+        root: &Json,
+        read: impl FnOnce(&[SchemaDocument<'_>]) -> T,
+    ) -> T {
         let files = self.served();
         // Each file once, however many URIs serve it; one that can no longer be read is left out
         let parsed: BTreeMap<&Path, Cow<'_, Json>> = files
@@ -152,12 +197,12 @@ impl DeclaredIds {
                 })
             })
             .collect();
-        compare_documents(&documents, self.default_draft)
+        read(&documents)
     }
 }
 
-/// The URI a file is served under counts as declared by it.
-fn compare_documents(documents: &[SchemaDocument<'_>], default_draft: Draft) -> Declarations {
+/// The ids of `documents`. The URI a file is served under counts as declared by it.
+fn walk_documents<'a>(documents: &[SchemaDocument<'a>], default_draft: Draft) -> Walk<'a> {
     let mut walk = Walk::default();
     let mut bases = HashMap::new();
     for document in documents {
@@ -176,6 +221,11 @@ fn compare_documents(documents: &[SchemaDocument<'_>], default_draft: Draft) -> 
         walk.subschemas(root, Base::of(id));
     }
     walk.follow_pointers();
+    walk
+}
+
+fn compare_documents(documents: &[SchemaDocument<'_>], default_draft: Draft) -> Declarations {
+    let mut walk = walk_documents(documents, default_draft);
     let mut found = Declarations::Alike;
     for (id, resource) in std::mem::take(&mut walk.ids) {
         let resource = walk.get_mut(resource);
