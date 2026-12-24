@@ -49,7 +49,6 @@ pub mod emitter;
 pub mod encoding;
 /// Error types for parsing and emitting operations.
 pub mod error;
-/// Guarded parser event stream for language bindings.
 pub mod events;
 pub mod fs;
 pub mod host_load;
@@ -72,7 +71,6 @@ pub mod options;
 pub mod parser;
 /// Typed 1-based source coordinates and document counters.
 pub mod position;
-/// YAML 1.2 core-schema scalar resolution shared by the core loader and bindings.
 pub mod scalar;
 mod scan_guard;
 /// Resolved value types representing YAML data structures.

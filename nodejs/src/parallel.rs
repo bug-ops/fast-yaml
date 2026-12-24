@@ -17,7 +17,10 @@ use napi::{
     bindgen_prelude::{AsyncTask, Unknown, panic_to_error},
 };
 use napi_derive::napi;
-use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::{
+    mem,
+    panic::{AssertUnwindSafe, catch_unwind},
+};
 
 /// Configuration for parallel YAML processing.
 ///
@@ -216,6 +219,7 @@ pub fn parse_parallel<'env>(
 /// Task for async parallel parsing.
 pub struct ParseParallelTask {
     /// A lone surrogate is kept so the promise rejects instead of the call throwing.
+    /// `compute` takes the text, so it is freed before `resolve` builds objects.
     yaml_str: Result<String, LoneSurrogate>,
     config: ParallelConfig,
 }
@@ -228,12 +232,13 @@ impl Task for ParseParallelTask {
         contain_panic(|| {
             let yaml_str = self
                 .yaml_str
-                .as_deref()
+                .as_mut()
+                .map(mem::take)
                 .map_err(|lone| lone.in_argument("yamlStr"))?;
             // Validate config in compute phase to properly return errors to user
             let rust_config = self.config.to_rust_config()?;
 
-            parse_parallel_tapes(yaml_str, &rust_config).map_err(parallel_error)
+            parse_parallel_tapes(&yaml_str, &rust_config).map_err(parallel_error)
         })
     }
 
@@ -320,6 +325,7 @@ pub fn parse_parallel_async(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::assert_matches;
 
     #[test]
     fn test_parallel_config_default() {
@@ -360,5 +366,15 @@ mod tests {
             ..Default::default()
         };
         assert!(config.to_rust_config().is_err());
+    }
+
+    #[test]
+    fn compute_releases_the_input_before_replay() {
+        let mut task = ParseParallelTask {
+            yaml_str: Ok("---\na: 1\n---\nb: 2\n".to_owned()),
+            config: ParallelConfig::default(),
+        };
+        assert!(task.compute().is_ok());
+        assert_matches!(&task.yaml_str, Ok(text) if text.capacity() == 0);
     }
 }

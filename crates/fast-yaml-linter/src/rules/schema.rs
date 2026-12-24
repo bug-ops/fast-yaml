@@ -8,6 +8,7 @@ mod error_bytes;
 mod failures;
 mod ids;
 mod meter;
+mod missing;
 mod patterns;
 mod scans;
 
@@ -127,7 +128,8 @@ pub enum SchemaError {
     /// The schema does not compile, including a `$ref` that is refused and an `$id` that two
     /// different schemas are declared under, in one of its files or in two.
     ///
-    /// Of several `$ref`s that fail, the one whose URI sorts first is reported.
+    /// Of several `$ref`s that fail, the one whose URI sorts first is reported, and of several
+    /// unknown meta-schemas, that of the file that sorts first.
     #[error("invalid schema '{}': {message}", DisplayPath::new(.path))]
     Compile {
         /// The schema file.
@@ -301,24 +303,27 @@ impl Schema {
         })?;
         let root = canonical.parent().map_or_default(Path::to_owned);
         let patterns = within.is_some().then_some(budget);
+        let compiled = Compiled::new(path, &canonical, schema, patterns.as_ref())?;
+        let checked = patterns
+            .map(|patterns| {
+                compiled
+                    .check_cost(&canonical, &root, &patterns)
+                    .map_err(|reason| SchemaError::Costly {
+                        path: path.to_owned(),
+                        reason,
+                    })
+            })
+            .transpose()?;
         let Compiled {
             validator,
             schema,
-            known,
             cache,
-        } = Compiled::new(path, &canonical, schema, patterns.as_ref())?;
-        let confined = patterns
-            .map(|patterns| {
-                let uri = file_uri(&canonical);
-                let (cost, registry) = check_cost(&schema, &uri, root, &known, &patterns.fresh())
-                    .map_err(|reason| SchemaError::Costly {
-                    path: path.to_owned(),
-                    reason,
-                })?;
-                let metered = MeteredSchema::new(schema, uri, registry, cache);
-                Ok::<_, SchemaError>(Box::new(Confined { cost, metered }))
-            })
-            .transpose()?;
+            ..
+        } = compiled;
+        let confined = checked.map(|(cost, registry)| {
+            let metered = MeteredSchema::new(schema, file_uri(&canonical), registry, cache);
+            Box::new(Confined { cost, metered })
+        });
         Ok(Self {
             validator,
             confined,
@@ -335,8 +340,12 @@ fn check_cost(
     root: PathBuf,
     known: &[(String, Resource)],
     patterns: &PatternBudget,
-) -> Result<(cost::CostModels, Registry<'static>), String> {
-    patterns.charge(schema)?;
+) -> Result<(cost::CostModels, Registry<'static>), CostRefusal> {
+    let refused = |reason| CostRefusal {
+        reason,
+        unresolved: false,
+    };
+    patterns.charge(schema).map_err(refused)?;
     let files = Sandbox {
         root,
         patterns: Some(patterns.clone()),
@@ -345,9 +354,20 @@ fn check_cost(
     };
     let checked = cost::check(schema, uri, files, known);
     if let Some(reason) = patterns.refusal() {
-        return Err(reason);
+        return Err(refused(reason));
     }
-    checked.map_err(|refusal| echo_display(&refusal, 4 * MESSAGE_LIMIT))
+    checked.map_err(|refusal| CostRefusal {
+        unresolved: matches!(refusal, cost::Refusal::Unresolved(_)),
+        reason: echo_display(&refusal, 4 * MESSAGE_LIMIT),
+    })
+}
+
+/// Why [`check_cost`] refused a schema.
+#[derive(Debug, PartialEq)]
+struct CostRefusal {
+    reason: String,
+    /// Whether a `$ref` found nothing.
+    unresolved: bool,
 }
 
 /// A schema compiled from its files.
@@ -359,6 +379,8 @@ struct Compiled {
     known: Vec<(String, Resource)>,
     /// The compiled patterns of the validator.
     cache: PatternCache,
+    /// The files retrieved for the builds.
+    ids: ids::DeclaredIds,
 }
 
 impl Compiled {
@@ -378,7 +400,7 @@ impl Compiled {
             reason,
         };
         if let Some(budget) = patterns {
-            budget.charge(&schema).map_err(&costly)?;
+            budget.charge(&schema).map_err(costly)?;
         }
         let ids = ids::DeclaredIds::new(&schema);
         if let Ok(served) = referencing::uri::from_str(&uri) {
@@ -393,37 +415,49 @@ impl Compiled {
         let cache = PatternCache::new();
         let built = compile(&schema, &uri, files, &cache, None);
         // Which files a failed build has read depends on the order of retrieval
+        let mut read = 0;
         let all_read = if built.is_err() {
-            // A refusal for cost ends the reading
-            if let Some(reason) = patterns.and_then(PatternBudget::refusal) {
+            read = read_rest(&ids, &uri, &schema, &root, confined);
+            // Which refusal for cost the build met first depends on the order of retrieval too
+            if let Some(budget) = patterns
+                && let Some(reason) = first_refusal(&ids, &uri, &schema, &root, &budget.fresh())
+                    .or_else(|| budget.refusal())
+            {
                 return Err(costly(reason));
             }
-            read_rest(&ids, &uri, &schema, &root)
+            read <= MAX_REREAD_BYTES
         } else {
             true
-        };
-        // Before the compile error, which can depend on the file that was kept
-        let reordered = match all_read.then(|| ids.compare(canonical, &schema)) {
-            Some(ids::Declarations::Clash(clash)) => {
-                return Err(SchemaError::Compile {
-                    path: path.to_owned(),
-                    message: clash.to_string(),
-                });
-            }
-            Some(ids::Declarations::Reordered) => true,
-            Some(ids::Declarations::Alike) | None => false,
         };
         // An id embedded in a referenced file resolves only once that file is registered, and
         // whichever of two reordered copies is kept, it prints alike once the keys are sorted
         let mut known = Vec::new();
-        let unretrievable = built
-            .as_ref()
-            .err()
-            .and_then(referencing_error)
-            .and_then(unretrievable_uri)
-            .is_some();
-        let rebuilt = all_read && (reordered || unretrievable);
-        let built = if rebuilt {
+        let mut rebuilt = false;
+        let mut built = built;
+        // The second turn is for the files that the crawl of `referencing` passes over
+        for completed in [false, true] {
+            if completed
+                && !(rebuilt
+                    && is_unretrievable(&built)
+                    && missing::declare(&ids, &uri, &schema, &root, &mut read))
+            {
+                break;
+            }
+            // Before the compile error, which can depend on the file that was kept
+            let reordered = match all_read.then(|| ids.compare(canonical, &schema)) {
+                Some(ids::Declarations::Clash(clash)) => {
+                    return Err(SchemaError::Compile {
+                        path: path.to_owned(),
+                        message: clash.to_string(),
+                    });
+                }
+                Some(ids::Declarations::Reordered) => true,
+                Some(ids::Declarations::Alike) | None => false,
+            };
+            if !(all_read && (reordered || missed(&built, &ids, canonical, &schema))) {
+                break;
+            }
+            rebuilt = true;
             let patterns = patterns.map(PatternBudget::fresh);
             let files = Sandbox {
                 root: root.clone(),
@@ -435,14 +469,11 @@ impl Compiled {
                 schema.sort_all_objects();
             }
             known = read_known(&ids, &uri, &schema, &files, reordered);
-            let built = build_known(&schema, &uri, files, &cache, &known);
+            built = build_known(&schema, &uri, files, &cache, &known);
             if let Some(reason) = patterns.as_ref().and_then(PatternBudget::refusal) {
                 return Err(costly(reason));
             }
-            built
-        } else {
-            built
-        };
+        }
         let validator = built.map_err(|error| {
             let builds = Builds {
                 schema: &schema,
@@ -461,7 +492,46 @@ impl Compiled {
             schema,
             known,
             cache,
+            ids,
         })
+    }
+
+    /// [`check_cost`] of the confined schema, the file `canonical` in the directory `root`,
+    /// against a fresh budget of `patterns`.
+    fn check_cost(
+        &self,
+        canonical: &Path,
+        root: &Path,
+        patterns: &PatternBudget,
+    ) -> Result<(cost::CostModels, Registry<'static>), String> {
+        let uri = file_uri(canonical);
+        let check = |known| {
+            check_cost(
+                &self.schema,
+                &uri,
+                root.to_owned(),
+                known,
+                &patterns.fresh(),
+            )
+        };
+        let mut checked = check(&self.known);
+        // The build resolved every `$ref` with the files it read, of which the check, following
+        // another pointer into a file, can have missed some
+        if self.known.is_empty() && checked.as_ref().is_err_and(|refusal| refusal.unresolved) {
+            let budget = patterns.fresh();
+            let files = Sandbox {
+                root: root.to_owned(),
+                patterns: Some(budget.clone()),
+                ids: None,
+                read: None,
+            };
+            let known = read_known(&self.ids, &uri, &self.schema, &files, false);
+            if let Some(reason) = budget.refusal() {
+                return Err(reason);
+            }
+            checked = check(&known);
+        }
+        checked.map_err(|refusal| refusal.reason)
     }
 }
 
@@ -532,6 +602,44 @@ fn read_known(
         .collect()
 }
 
+/// What `patterns` refuses first of the schema and then of each file of `ids` in the order of
+/// their URIs.
+///
+/// Holds one file at a time, and parses each once however many URIs serve it.
+fn first_refusal(
+    ids: &ids::DeclaredIds,
+    uri: &str,
+    schema: &Json,
+    root: &Path,
+    patterns: &PatternBudget,
+) -> Option<String> {
+    let files = Sandbox {
+        root: root.to_owned(),
+        patterns: None,
+        ids: None,
+        read: None,
+    };
+    let root = referencing::uri::from_str(uri).ok();
+    let mut costs = HashMap::new();
+    let mut charge = |(served, file): (Uri<String>, PathBuf)| {
+        if Some(&served) == root.as_ref() {
+            return Ok(());
+        }
+        if let Some(&bytes) = costs.get(&file) {
+            return patterns.spend(bytes);
+        }
+        let Ok(schema) = files.retrieve(&served) else {
+            return Ok(());
+        };
+        costs.insert(file, patterns.charge(&schema)?);
+        Ok(())
+    };
+    patterns
+        .charge(schema)
+        .and_then(|_| ids.served().into_iter().try_for_each(&mut charge))
+        .err()
+}
+
 /// [`compile`] with the files of `known` and the schema registered ahead of the build.
 fn build_known(
     schema: &Json,
@@ -556,7 +664,9 @@ fn registry_of(
     let mut registry = Registry::new()
         .draft(draft)
         .retriever(Arc::new(files) as Arc<dyn Retrieve>)
-        .add(uri, draft.create_resource(schema.clone()))?;
+        .add(uri, draft.create_resource(schema.clone()))?
+        // As the build of `jsonschema` does
+        .skip_ignored_conditionals();
     for (served, resource) in known {
         registry = registry.add(served, resource.clone())?;
     }
@@ -593,6 +703,9 @@ impl Builds<'_> {
             .and_then(|stopped| match stopped {
                 referencing::Error::Unretrievable { .. } => self.first_unretrievable(root),
                 referencing::Error::InvalidUri(_) => ids.unreadable(canonical, self.schema),
+                referencing::Error::UnknownSpecification { .. } => {
+                    ids.unknown_dialect(canonical, self.schema)
+                }
                 _ => None,
             });
         // With the files registered, a declared id that is still missing is one they do not index
@@ -649,17 +762,49 @@ fn unretrievable_uri(error: &referencing::Error) -> Option<&str> {
 }
 
 /// Reads the files that a failed build did not get to, so that which ids are declared does not
-/// depend on the order of retrieval. `false` if they are too large for all to be read.
-fn read_rest(ids: &ids::DeclaredIds, uri: &str, schema: &Json, root: &Path) -> bool {
+/// depend on the order of retrieval, and returns the bytes read. Reading stops past
+/// [`MAX_REREAD_BYTES`] unless `every` file is needed, as for the pattern budget of a confined
+/// schema.
+fn read_rest(ids: &ids::DeclaredIds, uri: &str, schema: &Json, root: &Path, every: bool) -> u64 {
     let read = Arc::new(AtomicU64::new(0));
     let files = Sandbox {
         root: root.to_owned(),
         patterns: None,
         ids: Some(ids.clone()),
-        read: Some(Arc::clone(&read)),
+        read: Some(Reads {
+            bytes: Arc::clone(&read),
+            last: if every { u64::MAX } else { MAX_REREAD_BYTES },
+        }),
     };
     ids.declare_rest(uri, schema, files);
-    read.load(Ordering::Relaxed) <= MAX_REREAD_BYTES
+    read.load(Ordering::Relaxed)
+}
+
+/// Whether a file that `built` did not read can hold what a `$ref` or a custom `$schema` of the
+/// schema, the file `canonical`, names.
+fn missed<T>(
+    built: &Result<T, ValidationError<'static>>,
+    ids: &ids::DeclaredIds,
+    canonical: &Path,
+    schema: &Json,
+) -> bool {
+    match built.as_ref().err().and_then(referencing_error) {
+        Some(referencing::Error::Unretrievable { .. }) => true,
+        // Registering the files does not help a dialect that none of them declares
+        Some(referencing::Error::UnknownSpecification { .. }) => {
+            ids.unknown_dialect(canonical, schema).is_none()
+        }
+        _ => false,
+    }
+}
+
+fn is_unretrievable<T>(built: &Result<T, ValidationError<'static>>) -> bool {
+    built
+        .as_ref()
+        .err()
+        .and_then(referencing_error)
+        .and_then(unretrievable_uri)
+        .is_some()
 }
 
 /// A root `$id` with another scheme is what relative references resolve against, so a refusal
@@ -746,8 +891,15 @@ struct Sandbox {
     patterns: Option<PatternBudget>,
     /// Told the URIs of each file served, where a duplicate is to be refused.
     ids: Option<ids::DeclaredIds>,
-    /// Counts the bytes of the files, and refuses those past [`MAX_REREAD_BYTES`].
-    read: Option<Arc<AtomicU64>>,
+    /// Counts the bytes of the files, and refuses those past [`Reads::last`].
+    read: Option<Reads>,
+}
+
+#[derive(Clone)]
+struct Reads {
+    bytes: Arc<AtomicU64>,
+    /// The most bytes the files are read up to.
+    last: u64,
 }
 
 impl Retrieve for Sandbox {
@@ -771,13 +923,13 @@ impl Retrieve for Sandbox {
             return Err(refused().into());
         }
         let too_much = || "too many bytes of referenced files";
-        let spent = |read: &AtomicU64| read.load(Ordering::Relaxed) > MAX_REREAD_BYTES;
-        if self.read.as_deref().is_some_and(spent) {
+        let spent = |read: &Reads| read.bytes.load(Ordering::Relaxed) > read.last;
+        if self.read.as_ref().is_some_and(spent) {
             return Err(too_much().into());
         }
         let text = read_bounded(&target)?;
         if let Some(read) = &self.read {
-            read.fetch_add(text.len() as u64, Ordering::Relaxed);
+            read.bytes.fetch_add(text.len() as u64, Ordering::Relaxed);
             if spent(read) {
                 return Err(too_much().into());
             }
@@ -2170,6 +2322,30 @@ mod tests {
         )
         .unwrap();
         assert!(Schema::load(&path).is_ok());
+    }
+
+    /// A file is parsed once however many URIs serve it, and is still charged for each.
+    #[test]
+    fn a_file_is_charged_once_for_each_uri_that_serves_it() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let file = root.join("a.json");
+        fs::write(&file, r#"{"pattern":"^[a-z]{100}$"}"#).unwrap();
+        let schema = serde_json::json!({});
+        let uri = file_uri(&root.join("s.json"));
+        let ids = ids::DeclaredIds::new(&schema);
+        for query in 1..=3 {
+            let served = format!("{}?{query}", file_uri(&file));
+            ids.declare(&referencing::uri::from_str(&served).unwrap(), &file);
+        }
+        let one = PatternBudget::default()
+            .charge(&serde_json::json!({"pattern": "^[a-z]{100}$"}))
+            .unwrap();
+        for (limit, refused) in [(3 * one, false), (3 * one - 1, true)] {
+            let budget = PatternBudget::with_limit(limit);
+            let refusal = first_refusal(&ids, &uri, &schema, &root, &budget);
+            assert_eq!(refusal.is_some(), refused, "{limit}: {refusal:?}");
+        }
     }
 
     #[test]

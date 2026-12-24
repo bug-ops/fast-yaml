@@ -108,7 +108,7 @@ pub(super) fn first_unretrievable<R: Retrieve + Clone + 'static>(
     };
     // A `$schema` that cannot be retrieved is ignored, so the first URI refused need not be the
     // one that stops the build, though it mostly is
-    if let Some(error) = refused.first().and_then(&unretrievable) {
+    if let Some(error) = refused.first().and_then(unretrievable) {
         return Some(error);
     }
     let candidates: Vec<&String> = refused.iter().collect();

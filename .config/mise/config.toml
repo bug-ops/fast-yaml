@@ -79,9 +79,10 @@ run = [
 ]
 
 [tasks."lint:clippy-windows"]
-description = "Clippy over Windows-only code in the non-FFI crates (CI: Test Rust (windows-latest))"
+description = "Clippy over Windows-only code in the non-FFI crates; off Windows needs the x86_64-pc-windows-gnu rustup target and mingw-w64 (CI: Test Rust (windows-latest))"
 env = { RUSTFLAGS = "-D warnings" }
-run = "cargo clippy -p fast-yaml-core -p fast-yaml-linter -p fast-yaml-parallel -p fast-yaml-cli --all-targets --all-features -- -D warnings"
+# Without --target only host code is linted; gnu because the msvc target cannot build alloca off Windows
+run = 'cargo clippy -p fast-yaml-core -p fast-yaml-linter -p fast-yaml-parallel -p fast-yaml-cli --all-targets --all-features{% if os() != "windows" %} --target x86_64-pc-windows-gnu{% endif %} -- -D warnings'
 
 [tasks."lint:clippy-wasm"]
 description = "Clippy over the non-unix, non-windows fallback cfg branches of fast-yaml-parallel on wasm32-wasip1 (CI: Lint (rust))"

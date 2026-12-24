@@ -1,7 +1,7 @@
 //! Guarded parser event stream for language bindings.
 //!
-//! [`EventStream`](crate::events::EventStream) yields the parser's events as crate-owned types ([`Event`](crate::events::Event), [`ScalarStyle`],
-//! [`Tag`](crate::events::Tag), [`AnchorId`](crate::events::AnchorId)) after running them through the resource limits ([`ParseLimits`]) and
+//! [`EventStream`] yields the parser's events as crate-owned types ([`Event`], [`ScalarStyle`],
+//! [`Tag`], [`AnchorId`]) after running them through the resource limits ([`ParseLimits`]) and
 //! merge key validation, so a binding builds its own value tree without depending on the
 //! underlying parser crate and cannot skip a safety check.
 

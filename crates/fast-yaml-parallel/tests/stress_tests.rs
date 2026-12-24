@@ -190,7 +190,7 @@ fn test_extreme_document_count() {
 #[test]
 #[ignore = "memory intensive stress test"]
 fn test_extreme_individual_document_size() {
-    // Single massive document (10MB)
+    // Single massive document (about 2.6 MiB)
     let mut yaml = String::from("---\nitems:\n");
     for i in 0..100_000 {
         let _ = writeln!(yaml, "  - item_{i}: data_{}", i * 2);
@@ -206,7 +206,7 @@ fn test_extreme_individual_document_size() {
 
 #[test]
 fn test_input_size_validation_within_limit() {
-    // Input well within default 100MB limit
+    // Input well within default 100 MiB limit
     let yaml = "---\ntest: value\n";
     let result = parse_parallel(yaml);
     assert!(result.is_ok());

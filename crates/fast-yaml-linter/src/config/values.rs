@@ -686,96 +686,6 @@ impl<'de> Deserialize<'de> for PatternList {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn parse<T: for<'de> Deserialize<'de>>(yaml: &str) -> Result<T, serde_norway::Error> {
-        serde_norway::from_str(yaml)
-    }
-
-    #[test]
-    fn limit_minus_one_is_disabled() {
-        assert_eq!(parse::<Limit>("-1").unwrap(), Limit::Disabled);
-        assert_eq!(parse::<Limit>("0").unwrap(), Limit::Max(0));
-        assert_eq!(parse::<Limit>("7").unwrap(), Limit::Max(7));
-    }
-
-    #[test]
-    fn limit_rejects_below_minus_one_and_non_integers() {
-        assert!(parse::<Limit>("-2").is_err());
-        assert!(parse::<Limit>("yes").is_err());
-        assert!(parse::<Limit>("1.5").is_err());
-        assert!(parse::<Limit>("99999999999").is_err());
-    }
-
-    #[test]
-    fn limit_serializes_to_accepted_form() {
-        for limit in [Limit::Disabled, Limit::Max(0), Limit::Max(9)] {
-            let value = serde_norway::to_value(limit).unwrap();
-            assert_eq!(serde_norway::from_value::<Limit>(value).unwrap(), limit);
-        }
-    }
-
-    #[test]
-    fn limit_comparisons() {
-        assert!(Limit::Max(1).exceeded_by(2));
-        assert!(!Limit::Max(2).exceeded_by(2));
-        assert!(Limit::Max(2).unmet_by(1));
-        assert!(!Limit::Max(2).unmet_by(2));
-        assert!(!Limit::Disabled.unmet_by(0));
-    }
-
-    #[test]
-    fn empty_inside_limit_minus_one_inherits() {
-        assert_eq!(
-            parse::<EmptyInsideLimit>("-1").unwrap(),
-            EmptyInsideLimit::Inherit
-        );
-        assert_eq!(
-            parse::<EmptyInsideLimit>("0").unwrap(),
-            EmptyInsideLimit::Spaces(0)
-        );
-        assert!(parse::<EmptyInsideLimit>("-2").is_err());
-    }
-
-    #[test]
-    fn empty_inside_limit_round_trips() {
-        for limit in [EmptyInsideLimit::Inherit, EmptyInsideLimit::Spaces(3)] {
-            let value = serde_norway::to_value(limit).unwrap();
-            assert_eq!(
-                serde_norway::from_value::<EmptyInsideLimit>(value).unwrap(),
-                limit
-            );
-        }
-    }
-
-    #[test]
-    fn indent_size_bounds() {
-        assert_eq!(parse::<IndentSize>("1").unwrap().get(), 1);
-        assert_eq!(parse::<IndentSize>("255").unwrap().get(), 255);
-        assert!(parse::<IndentSize>("0").is_err());
-        assert!(parse::<IndentSize>("256").is_err());
-        assert!(parse::<IndentSize>("-1").is_err());
-        assert!(parse::<IndentSize>("two").is_err());
-        assert!("x".parse::<IndentSize>().is_err());
-        assert_eq!("3".parse::<IndentSize>().unwrap().get(), 3);
-    }
-
-    #[test]
-    fn indent_size_saturates() {
-        assert_eq!(IndentSize::saturating_from_u8(0).get(), 1);
-        assert_eq!(IndentSize::saturating_from_u8(255).get(), 255);
-    }
-
-    #[test]
-    fn indent_size_round_trips() {
-        let size = IndentSize::try_from(8u64).unwrap();
-        let value = serde_norway::to_value(size).unwrap();
-        assert_eq!(serde_norway::from_value::<IndentSize>(value).unwrap(), size);
-    }
-}
-
 /// The most diagnostics the linter keeps for one source before it summarizes the rest.
 ///
 /// The cap bounds the memory of the diagnostics as well as the output; the exit code still
@@ -923,5 +833,95 @@ impl FromStr for MaxDiagnostics {
             .map_err(|_| InvalidMaxDiagnostics {
                 input: s.to_owned(),
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse<T: for<'de> Deserialize<'de>>(yaml: &str) -> Result<T, serde_norway::Error> {
+        serde_norway::from_str(yaml)
+    }
+
+    #[test]
+    fn limit_minus_one_is_disabled() {
+        assert_eq!(parse::<Limit>("-1").unwrap(), Limit::Disabled);
+        assert_eq!(parse::<Limit>("0").unwrap(), Limit::Max(0));
+        assert_eq!(parse::<Limit>("7").unwrap(), Limit::Max(7));
+    }
+
+    #[test]
+    fn limit_rejects_below_minus_one_and_non_integers() {
+        assert!(parse::<Limit>("-2").is_err());
+        assert!(parse::<Limit>("yes").is_err());
+        assert!(parse::<Limit>("1.5").is_err());
+        assert!(parse::<Limit>("99999999999").is_err());
+    }
+
+    #[test]
+    fn limit_serializes_to_accepted_form() {
+        for limit in [Limit::Disabled, Limit::Max(0), Limit::Max(9)] {
+            let value = serde_norway::to_value(limit).unwrap();
+            assert_eq!(serde_norway::from_value::<Limit>(value).unwrap(), limit);
+        }
+    }
+
+    #[test]
+    fn limit_comparisons() {
+        assert!(Limit::Max(1).exceeded_by(2));
+        assert!(!Limit::Max(2).exceeded_by(2));
+        assert!(Limit::Max(2).unmet_by(1));
+        assert!(!Limit::Max(2).unmet_by(2));
+        assert!(!Limit::Disabled.unmet_by(0));
+    }
+
+    #[test]
+    fn empty_inside_limit_minus_one_inherits() {
+        assert_eq!(
+            parse::<EmptyInsideLimit>("-1").unwrap(),
+            EmptyInsideLimit::Inherit
+        );
+        assert_eq!(
+            parse::<EmptyInsideLimit>("0").unwrap(),
+            EmptyInsideLimit::Spaces(0)
+        );
+        assert!(parse::<EmptyInsideLimit>("-2").is_err());
+    }
+
+    #[test]
+    fn empty_inside_limit_round_trips() {
+        for limit in [EmptyInsideLimit::Inherit, EmptyInsideLimit::Spaces(3)] {
+            let value = serde_norway::to_value(limit).unwrap();
+            assert_eq!(
+                serde_norway::from_value::<EmptyInsideLimit>(value).unwrap(),
+                limit
+            );
+        }
+    }
+
+    #[test]
+    fn indent_size_bounds() {
+        assert_eq!(parse::<IndentSize>("1").unwrap().get(), 1);
+        assert_eq!(parse::<IndentSize>("255").unwrap().get(), 255);
+        assert!(parse::<IndentSize>("0").is_err());
+        assert!(parse::<IndentSize>("256").is_err());
+        assert!(parse::<IndentSize>("-1").is_err());
+        assert!(parse::<IndentSize>("two").is_err());
+        assert!("x".parse::<IndentSize>().is_err());
+        assert_eq!("3".parse::<IndentSize>().unwrap().get(), 3);
+    }
+
+    #[test]
+    fn indent_size_saturates() {
+        assert_eq!(IndentSize::saturating_from_u8(0).get(), 1);
+        assert_eq!(IndentSize::saturating_from_u8(255).get(), 255);
+    }
+
+    #[test]
+    fn indent_size_round_trips() {
+        let size = IndentSize::try_from(8u64).unwrap();
+        let value = serde_norway::to_value(size).unwrap();
+        assert_eq!(serde_norway::from_value::<IndentSize>(value).unwrap(), size);
     }
 }
