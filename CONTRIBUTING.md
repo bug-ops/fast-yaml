@@ -129,7 +129,7 @@ mise run lint:clippy      # a single task
 | `lint` | `lint:clippy`, `lint:unsafe-allow`, `lint:python`, `lint:nodejs` | - |
 | `lint:clippy` | `cargo clippy --workspace --all-targets --all-features -- -D warnings` | Lint (rust) |
 | `lint:unsafe-allow` | `scripts/check-unsafe-allow.sh` plus its `--self-test`: every lint-level `unsafe_code` occurrence must match an entry of `scripts/unsafe-allow.allowlist` exactly | Unsafe Allowances |
-| `lint:clippy-windows` | clippy over Windows-only code of the non-FFI crates | Test Rust (windows-latest) |
+| `lint:clippy-windows` | clippy over Windows-only code of the non-FFI crates (cross-lints for `x86_64-pc-windows-gnu` off Windows) | Test Rust (windows-latest) |
 | `lint:clippy-wasm` | clippy over the non-unix, non-windows branches of `fast-yaml-parallel` on `wasm32-wasip1` | Lint (rust) |
 | `lint:clippy-hack` | clippy over the feature powerset of the non-FFI crates | Clippy Feature Powerset |
 | `lint:python` | `uv sync`, strict mypy (a second run checks `tests` with relaxed annotation rules), `ruff check` | Python Quality Checks |
@@ -151,6 +151,8 @@ mise run lint:clippy      # a single task
 | `semver` | `cargo semver-checks` of `fast-yaml-core` (non-blocking) | Security Audit |
 | `secrets` | gitleaks over the whole git history | Secret Scan |
 | `ci` | `fmt:check`, `lint`, `test:release-scripts`, `doc`, `test:rust`, `test:python`, `test:nodejs`, `check:node-package`, `deny`, `audit:python`, `secrets`, sequentially | - |
+
+Off Windows, `lint:clippy-windows` needs the target (`rustup target add x86_64-pc-windows-gnu`) and the mingw-w64 C compiler (`brew install mingw-w64`, or `apt install gcc-mingw-w64-x86-64`), which a dev-dependency builds with; it fails without them.
 
 `mise run ci` is the local pre-PR gate. It covers the format, lint, test and security jobs but not coverage, `lint:clippy-hack`, `lint:clippy-windows`, `lint:clippy-wasm`, `test:core-no-arena`, `test:yaml-suite`, `audit:nodejs`, `semver`, `release:nodejs`, the `msrv` task or the SARIF upload; run those tasks individually when your change touches them. It runs tasks sequentially because parallel tasks race on the cargo lock and on concurrent `pnpm install` runs. Set `YAML_TEST_SUITE_PATH` to a `yaml-test-suite` checkout (tag `data-2022-01-17`) before `mise run test:python` to run the full suite as CI does.
 
@@ -263,7 +265,7 @@ cargo clippy --workspace --all-targets --all-features -- -D warnings
 The project uses workspace-level lint configuration in root `Cargo.toml`:
 
 - `unsafe_code = "deny"` - Unsafe code denied by default. `unsafe_code` items use `#[expect(unsafe_code, reason = "...")]` where the lint fires, with SAFETY documentation. Every lint-level `unsafe_code` occurrence must also be listed in `scripts/unsafe-allow.allowlist`; the `lint:unsafe-allow` task fails on any difference, so edit the allowlist in the same PR
-- `allow_attributes = "warn"` and `allow_attributes_without_reason = "warn"` - Use `#[expect(lint, reason = "...")]` instead of `#[allow]`; keep `#[allow]` only where `expect` would be unfulfilled in some build
+- `allow_attributes = "warn"` and `allow_attributes_without_reason = "warn"` - Suppress a lint with `#[expect(lint, reason = "...")]`, never with `#[allow]`
 - `.github/CODEOWNERS` names owners for the allowlist and its script, `.config/mise/` and `.github/workflows/`; Code Owners review is enforced once the repository ruleset requires it
 - `missing_docs = "warn"` - Public items should be documented
 - Clippy: `all`, `pedantic`, `nursery`, `cargo` warnings enabled

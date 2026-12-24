@@ -582,6 +582,8 @@ fn for_each_in_place<'r>(
     ]
     .into_iter()
     .filter_map(|(keyword, edge)| Some((object.get(keyword)?, edge)));
+    // Without an `if` the validator ignores `then` and `else`
+    let single = single.filter(|(_, edge)| *edge != Edge::Followed || object.contains_key("if"));
     let maps = ["dependentSchemas", "dependencies"]
         .into_iter()
         .filter_map(|keyword| object.get(keyword)?.as_object())
@@ -1367,7 +1369,8 @@ pub(super) fn check(
         .draft(draft)
         .retriever(std::sync::Arc::new(retriever) as std::sync::Arc<dyn Retrieve>)
         .add(uri, draft.create_resource(schema.clone()))
-        .map_err(unresolved)?;
+        .map_err(unresolved)?
+        .skip_ignored_conditionals();
     for (served, resource) in known {
         builder = builder.add(served, resource.clone()).map_err(unresolved)?;
     }

@@ -924,7 +924,9 @@ mod tests {
         let uri = file_uri(&root.join("s.json"));
         let check = || {
             let budget = PatternBudget::with_limit(1 << 16);
-            check_cost(&schema, &uri, root.clone(), &[], &budget).map(|_| ())
+            check_cost(&schema, &uri, root.clone(), &[], &budget)
+                .map(|_| ())
+                .map_err(|r| r.reason)
         };
         fs::write(root.join("a.json"), patterns(1)).unwrap();
         assert_eq!(check(), Ok(()));

@@ -5,7 +5,7 @@
 
 use std::fmt::Write as _;
 
-use fast_yaml_core::{Emitter, Parser};
+use fast_yaml_core::{Emitter, Parser, Value};
 use proptest::prelude::*;
 
 mod common;
@@ -215,6 +215,11 @@ impl Node {
     }
 }
 
+/// [`common::same_order`] over two lists of documents.
+fn same_order_all(a: &[Value], b: &[Value]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| common::same_order(a, b))
+}
+
 proptest! {
     #[test]
     fn format_is_idempotent(yaml in documents()) {
@@ -229,7 +234,7 @@ proptest! {
         let formatted = Emitter::format(&yaml).expect("generated YAML must format");
         let after = Parser::parse_all(&formatted).expect("formatted YAML must parse");
         prop_assert!(
-            common::same_order_all(&before, &after),
+            same_order_all(&before, &after),
             "input:\n{yaml}\nformatted:\n{formatted}\nbefore: {before:?}\nafter: {after:?}"
         );
     }

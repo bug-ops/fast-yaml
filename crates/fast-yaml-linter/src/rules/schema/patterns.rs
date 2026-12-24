@@ -260,13 +260,15 @@ impl PatternBudget {
         Self::with_limit(self.limit)
     }
 
-    /// Charges the patterns of `schema`, stopping at the first the budget cannot take.
+    /// Charges the patterns of `schema`, stopping at the first the budget cannot take, and
+    /// returns their bytes, to [`Self::spend`] again for another copy of it.
     ///
     /// # Errors
     ///
     /// Returns what is refused, and keeps it for [`Self::refusal`].
-    pub(super) fn charge(&self, schema: &Json) -> Result<(), String> {
+    pub(super) fn charge(&self, schema: &Json) -> Result<usize, String> {
         let mut known: HashMap<&str, usize> = HashMap::new();
+        let mut total = 0_usize;
         for source in sources(schema) {
             let bytes = match known.get(source) {
                 Some(&bytes) => bytes,
@@ -281,18 +283,29 @@ impl PatternBudget {
                     }
                 },
             };
-            let before = self
-                .spent
-                .try_update(Ordering::Relaxed, Ordering::Relaxed, |spent| {
-                    Some(spent.saturating_add(bytes))
-                })
-                .unwrap_or(usize::MAX);
-            if before.saturating_add(bytes) > self.limit {
-                return Err(self.refuse(format!(
-                    "its patterns would need more than {} bytes to compile and match",
-                    self.limit
-                )));
-            }
+            self.spend(bytes)?;
+            total = total.saturating_add(bytes);
+        }
+        Ok(total)
+    }
+
+    /// Takes `bytes` of compiled patterns out of the budget.
+    ///
+    /// # Errors
+    ///
+    /// Returns what is refused, and keeps it for [`Self::refusal`].
+    pub(super) fn spend(&self, bytes: usize) -> Result<(), String> {
+        let before = self
+            .spent
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |spent| {
+                Some(spent.saturating_add(bytes))
+            })
+            .unwrap_or(usize::MAX);
+        if before.saturating_add(bytes) > self.limit {
+            return Err(self.refuse(format!(
+                "its patterns would need more than {} bytes to compile and match",
+                self.limit
+            )));
         }
         Ok(())
     }

@@ -26,6 +26,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Linter: a valid schema that refers into one file by several JSON pointers loads on every run while its referenced files total at most 4 MiB (#962)
+- Linter: a `$ref` in a `then` or `else` without `if` to a target that cannot be read no longer refuses a schema (#965)
+- Linter: a schema load error names the same unknown meta-schema and the same refused pattern on every run, except for files behind two JSON pointers into one file (#964, #963)
+- Node.js: `parseParallelAsync` frees its copy of the input before building objects (#961)
+- Core tests no longer use `#[allow]` (#968)
+- Parallel: the README and test comments state binary sizes in KiB and MiB (#967)
+- mise: `lint:clippy-windows` checks Windows-only code on other hosts (#966)
 - Linter: a schema with several failing `$ref`s reports the same one on every run, unless the referenced files total more than 4 MiB (#959, #969)
 - Parallel: the `Config` docs state the input size limits in MiB (#956, #969)
 - Linter: a discovered schema accepts valid files past the static application bound when what validation reads stays within it, such as deeper tagged unions (#895, #954)

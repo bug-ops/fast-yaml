@@ -50,7 +50,7 @@ related:
 | Secret Scan | `secrets` (no `changes` filter, full history) | `aqua:gitleaks/gitleaks` |
 | Clippy Feature Powerset | `lint:clippy-hack` (clippy, then `cargo hack check --locked`) | `github:taiki-e/cargo-hack` |
 | Security Audit | `deny`, `semver` | `aqua:EmbarkStudios/cargo-deny`, `github:obi1kenobi/cargo-semver-checks` |
-| Test Rust | `test:rust`; Windows leg also `lint:clippy-windows` | `github:nextest-rs/nextest[version_prefix=cargo-nextest-]` |
+| Test Rust | `test:rust`; Windows leg also `lint:clippy-windows` (cross-lints for `x86_64-pc-windows-gnu` when run off Windows) | `github:nextest-rs/nextest[version_prefix=cargo-nextest-]` |
 | Test Core (no arena) | `test:core-no-arena` | `github:nextest-rs/nextest[version_prefix=cargo-nextest-]` |
 | Code Coverage | `coverage:rust` | `aqua:taiki-e/cargo-llvm-cov`, `github:nextest-rs/nextest[version_prefix=cargo-nextest-]` |
 | Python Quality Checks | `lint:python`, `fmt:check:python`, `audit:python` | `python uv` |

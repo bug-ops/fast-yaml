@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use fast_yaml_core::fs::DisplayPath;
 use jsonschema::{Draft, Registry, Retrieve, Uri};
-use referencing::uri;
+use referencing::{SPECIFICATIONS, uri};
 use serde_json::Value as Json;
 
 use super::failures::EveryUri;
@@ -107,6 +107,15 @@ impl DeclaredIds {
         }
     }
 
+    /// A copy that further files can be declared to without this one being told of them.
+    pub(super) fn fork(&self) -> Self {
+        let files = self.files.lock().unwrap_or_else(PoisonError::into_inner);
+        Self {
+            default_draft: self.default_draft,
+            files: Arc::new(Mutex::new(files.clone())),
+        }
+    }
+
     /// Records that `file` is served under `served`.
     pub(super) fn declare(&self, served: &Uri<String>, file: &Path) {
         self.files
@@ -151,7 +160,7 @@ impl DeclaredIds {
     /// Where the files served declare `id`, for a `$ref` to it that found no resource.
     pub(super) fn pointed(&self, root_file: &Path, root: &Json, id: &str) -> Option<Pointed> {
         self.with_documents(root_file, root, |documents| {
-            let mut walk = walk_documents(documents, self.default_draft);
+            let mut walk = walk_documents(documents, self.default_draft, Conditionals::Read);
             let resource = *walk.ids.get(id)?;
             let file = walk.get_mut(resource).at?.file.to_path_buf();
             Some(Pointed {
@@ -168,8 +177,34 @@ impl DeclaredIds {
     /// file for the one pointer it happened to retrieve the file for, while this follows all.
     pub(super) fn unreadable(&self, root_file: &Path, root: &Json) -> Option<referencing::Error> {
         self.with_documents(root_file, root, |documents| {
-            let walk = walk_documents(documents, self.default_draft);
-            walk.unreadable.map(|(_, _, error)| error)
+            let first = |conditionals| {
+                let walk = walk_documents(documents, self.default_draft, conditionals);
+                walk.unreadable.map(|(_, _, error)| error)
+            };
+            // An anchor or an id can select an ignored branch, which the walk does not follow
+            first(Conditionals::Skip).or_else(|| first(Conditionals::Read))
+        })
+    }
+
+    /// The failure of the file served that sorts first, by file and then URI, among those whose
+    /// `$schema` names a meta-schema that no file declares.
+    ///
+    /// A build reports whichever of them it retrieved first.
+    pub(super) fn unknown_dialect(
+        &self,
+        root_file: &Path,
+        root: &Json,
+    ) -> Option<referencing::Error> {
+        self.with_documents(root_file, root, |documents| {
+            let walk = walk_documents(documents, self.default_draft, Conditionals::Read);
+            let mut ordered: Vec<&SchemaDocument<'_>> = documents.iter().collect();
+            ordered.sort_by_key(|document| (document.file, document.served.as_str()));
+            ordered
+                .into_iter()
+                .filter(|document| Draft::default().detect(document.schema) == Draft::Unknown)
+                .filter_map(|document| document.schema.get("$schema")?.as_str())
+                .find(|dialect| !walk.knows(dialect))
+                .map(referencing::Error::unknown_specification)
         })
     }
 
@@ -215,8 +250,15 @@ impl DeclaredIds {
 }
 
 /// The ids of `documents`. The URI a file is served under counts as declared by it.
-fn walk_documents<'a>(documents: &[SchemaDocument<'a>], default_draft: Draft) -> Walk<'a> {
-    let mut walk = Walk::default();
+fn walk_documents<'a>(
+    documents: &[SchemaDocument<'a>],
+    default_draft: Draft,
+    conditionals: Conditionals,
+) -> Walk<'a> {
+    let mut walk = Walk {
+        conditionals,
+        ..Walk::default()
+    };
     let mut bases = HashMap::new();
     for document in documents {
         // Relative references resolve alike under URIs that differ in their query only
@@ -238,7 +280,7 @@ fn walk_documents<'a>(documents: &[SchemaDocument<'a>], default_draft: Draft) ->
 }
 
 fn compare_documents(documents: &[SchemaDocument<'_>], default_draft: Draft) -> Declarations {
-    let mut walk = walk_documents(documents, default_draft);
+    let mut walk = walk_documents(documents, default_draft, Conditionals::Read);
     let mut found = Declarations::Alike;
     for (id, resource) in std::mem::take(&mut walk.ids) {
         let resource = walk.get_mut(resource);
@@ -355,6 +397,32 @@ impl Base {
     }
 }
 
+/// Whether a walk reads a `then` or `else` without an `if`, which only a reference selects.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum Conditionals {
+    #[default]
+    Read,
+    /// As `referencing` and the validator do, but for what a pointer leads to.
+    Skip,
+}
+
+/// The subschemas of `schema` that a walk with `conditionals` reads.
+pub(super) fn subschemas_of(
+    draft: Draft,
+    schema: &Json,
+    conditionals: Conditionals,
+) -> impl Iterator<Item = &Json> {
+    let ignored = match schema.as_object() {
+        Some(object) if conditionals == Conditionals::Skip && !object.contains_key("if") => {
+            [object.get("then"), object.get("else")]
+        }
+        _ => [None; 2],
+    };
+    draft
+        .subresources_of(schema)
+        .filter(move |&child| !ignored.iter().flatten().any(|&b| std::ptr::eq(b, child)))
+}
+
 /// The resource and the draft inside a value, by the value and the resource around it.
 type Entered = HashMap<(*const Json, ResourceId), (ResourceId, Draft)>;
 
@@ -372,6 +440,7 @@ struct Walk<'a> {
     walked: HashSet<(*const Json, usize)>,
     /// The first reference that is no URI reference, by file and text, and why.
     unreadable: Option<(&'a Path, String, referencing::Error)>,
+    conditionals: Conditionals,
 }
 
 impl<'a> Walk<'a> {
@@ -507,11 +576,24 @@ impl<'a> Walk<'a> {
                 self.resolve(base.ids, dialect, at.file);
             }
             pending.extend(
-                at.draft
-                    .subresources_of(at.schema)
+                subschemas_of(at.draft, at.schema, self.conditionals)
                     .map(|schema| (Position { schema, ..at }, base)),
             );
         }
+    }
+
+    /// Whether `uri`, without its fragment, names a document that a file declares or that is
+    /// bundled.
+    fn knows(&self, uri: &str) -> bool {
+        uri::from_str(uri).is_ok_and(|mut uri| {
+            uri.set_fragment(None);
+            let declared = self
+                .ids
+                .get(uri.as_str())
+                .and_then(|id| self.resources.get(id.0))
+                .is_some_and(|resource| resource.at.is_some());
+            declared || SPECIFICATIONS.contains_resource(uri.as_str())
+        })
     }
 
     /// The URI that the `$id` of `at` declares inside `base`.

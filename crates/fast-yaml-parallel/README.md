@@ -140,7 +140,7 @@ fast-yaml-parallel = { version = "0.9", features = ["markdown"] }
 | `workers` | Auto (CPU cores) | Number of worker threads. `Workers::Auto`, `Workers::Sequential` or `Workers::Fixed(WorkerCount)` (1..=128) |
 | `max_input_bytes` | 100 MiB | Maximum input size (DoS protection); files are checked before being read |
 | `parse_limits.max_documents` | 100 000 | Maximum documents per input (DoS protection); set through `with_parse_limits`, checked before parsing |
-| `sequential_threshold` | 4 KB | Skip parallelism for document-level parsing (`parse_parallel`) of inputs smaller than this; the file processor ignores it |
+| `sequential_threshold` | 4 KiB | Skip parallelism for document-level parsing (`parse_parallel`) of inputs smaller than this; the file processor ignores it |
 
 ### Configuration Example
 
@@ -150,12 +150,12 @@ use fast_yaml_parallel::{Config, MaxDocuments, MaxInputBytes, WorkerCount, Worke
 
 let config = Config::new()
     .with_workers(Workers::Fixed(WorkerCount::new(8)?)) // 8 threads
-    .with_max_input_bytes(MaxInputBytes::new(50 * 1024 * 1024)?) // 50 MB max
+    .with_max_input_bytes(MaxInputBytes::new(50 * 1024 * 1024)?) // 50 MiB max
     .with_parse_limits(ParseLimits {
         max_documents: MaxDocuments::new(1_000)?,                // 1000 documents max
         ..ParseLimits::default()
     })
-    .with_sequential_threshold(8192);   // 8 KB sequential threshold
+    .with_sequential_threshold(8192);   // 8 KiB sequential threshold
 ```
 
 ## Result Types
