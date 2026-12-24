@@ -5,6 +5,7 @@
 
 mod cost;
 mod error_bytes;
+mod failures;
 mod ids;
 mod meter;
 mod patterns;
@@ -26,8 +27,8 @@ use fast_yaml_core::{NormalizedInput, Parser, Value, resolve_scalar, value_to_js
 use jsonschema::error::ValidationErrorKind;
 use jsonschema::paths::LocationSegment;
 use jsonschema::{
-    Draft, PatternCache, PatternOptions, Registry, Resource, Retrieve, Uri, ValidationError,
-    Validator,
+    Draft, PatternCache, PatternOptions, Registry, RegistryBuilder, Resource, Retrieve, Uri,
+    ValidationError, Validator,
 };
 use serde_json::Value as Json;
 
@@ -125,6 +126,8 @@ pub enum SchemaError {
     },
     /// The schema does not compile, including a `$ref` that is refused and an `$id` that two
     /// different schemas are declared under, in one of its files or in two.
+    ///
+    /// Of several `$ref`s that fail, the one whose URI sorts first is reported.
     #[error("invalid schema '{}': {message}", DisplayPath::new(.path))]
     Compile {
         /// The schema file.
@@ -413,12 +416,17 @@ impl Compiled {
         // An id embedded in a referenced file resolves only once that file is registered, and
         // whichever of two reordered copies is kept, it prints alike once the keys are sorted
         let mut known = Vec::new();
-        let mut pointed = None;
-        let unretrievable = built.as_ref().err().and_then(unretrievable_uri).is_some();
-        let built = if all_read && (reordered || unretrievable) {
+        let unretrievable = built
+            .as_ref()
+            .err()
+            .and_then(referencing_error)
+            .and_then(unretrievable_uri)
+            .is_some();
+        let rebuilt = all_read && (reordered || unretrievable);
+        let built = if rebuilt {
             let patterns = patterns.map(PatternBudget::fresh);
             let files = Sandbox {
-                root,
+                root: root.clone(),
                 patterns: patterns.clone(),
                 ids: None,
                 read: None,
@@ -431,32 +439,21 @@ impl Compiled {
             if let Some(reason) = patterns.as_ref().and_then(PatternBudget::refusal) {
                 return Err(costly(reason));
             }
-            // With the files registered, a declared id that is still missing is one they do not
-            // index
-            pointed = built
-                .as_ref()
-                .err()
-                .and_then(unretrievable_uri)
-                .and_then(|missing| ids.pointed(canonical, &schema, missing));
             built
         } else {
             built
         };
         let validator = built.map_err(|error| {
-            let cause: &dyn fmt::Display = match &pointed {
-                Some(pointed) => pointed,
-                None => &error,
+            let builds = Builds {
+                schema: &schema,
+                uri: &uri,
+                known: &known,
+                all_read,
+                rebuilt,
             };
-            let mut message = compile_message(&schema, cause);
-            if confined && pointed.is_none() && message.contains("regex") {
-                message.push_str(
-                    " (a discovered config's schema may not use look-around or backreferences; \
-                     pass --config or --schema)",
-                );
-            }
             SchemaError::Compile {
                 path: path.to_owned(),
-                message,
+                message: builds.message(&error, &root, &ids, canonical, confined),
             }
         })?;
         Ok(Self {
@@ -543,23 +540,110 @@ fn build_known(
     cache: &PatternCache,
     known: &[(String, Resource)],
 ) -> Result<Validator, ValidationError<'static>> {
+    let registry = registry_of(schema, uri, files.clone(), known)?.prepare()?;
+    compile(schema, uri, files, cache, Some(&registry))
+}
+
+/// A registry of the files of `known` and of `schema`, the document at `uri`, still to be given
+/// what they refer to by `files`.
+fn registry_of(
+    schema: &Json,
+    uri: &str,
+    files: impl Retrieve + 'static,
+    known: &[(String, Resource)],
+) -> Result<RegistryBuilder<'static>, referencing::Error> {
     let draft = Draft::default().detect(schema);
     let mut registry = Registry::new()
         .draft(draft)
-        .retriever(Arc::new(files.clone()) as Arc<dyn Retrieve>)
+        .retriever(Arc::new(files) as Arc<dyn Retrieve>)
         .add(uri, draft.create_resource(schema.clone()))?;
     for (served, resource) in known {
         registry = registry.add(served, resource.clone())?;
     }
-    compile(schema, uri, files, cache, Some(&registry.prepare()?))
+    Ok(registry)
+}
+
+/// What the last build of a schema was made of.
+struct Builds<'a> {
+    schema: &'a Json,
+    uri: &'a str,
+    known: &'a [(String, Resource)],
+    /// Whether the files total at most [`MAX_REREAD_BYTES`].
+    all_read: bool,
+    /// Whether it was [`build_known`], and not [`compile`] with nothing registered.
+    rebuilt: bool,
+}
+
+impl Builds<'_> {
+    /// What the build that `error` stopped is reported as. The schema is the file `canonical`,
+    /// in the directory `root`.
+    fn message(
+        &self,
+        error: &ValidationError<'_>,
+        root: &Path,
+        ids: &ids::DeclaredIds,
+        canonical: &Path,
+        confined: bool,
+    ) -> String {
+        let stopped = referencing_error(error);
+        // Which of several failing references stopped it depends on the order of retrieval.
+        // Telling the first reads every file, which is done only up to the cap on reading again
+        let first = stopped
+            .filter(|_| self.all_read)
+            .and_then(|stopped| match stopped {
+                referencing::Error::Unretrievable { .. } => self.first_unretrievable(root),
+                referencing::Error::InvalidUri(_) => ids.unreadable(canonical, self.schema),
+                _ => None,
+            });
+        // With the files registered, a declared id that is still missing is one they do not index
+        let pointed = first
+            .as_ref()
+            .or(stopped)
+            .filter(|_| self.rebuilt)
+            .and_then(unretrievable_uri)
+            .and_then(|missing| ids.pointed(canonical, self.schema, missing));
+        let cause: &dyn fmt::Display = match (&pointed, &first) {
+            (Some(pointed), _) => pointed,
+            (None, Some(first)) => first,
+            (None, None) => error,
+        };
+        let mut message = compile_message(self.schema, cause);
+        if confined && pointed.is_none() && message.contains("regex") {
+            message.push_str(
+                " (a discovered config's schema may not use look-around or backreferences; \
+                 pass --config or --schema)",
+            );
+        }
+        message
+    }
+
+    /// [`failures::first_unretrievable`] of [`build_known`], in the directory `root`.
+    fn first_unretrievable(&self, root: &Path) -> Option<referencing::Error> {
+        let files = Sandbox {
+            root: root.to_owned(),
+            patterns: None,
+            ids: None,
+            read: None,
+        };
+        failures::first_unretrievable(&files, |files| {
+            registry_of(self.schema, self.uri, files, self.known)?
+                .prepare()
+                .map(drop)
+        })
+    }
+}
+
+fn referencing_error<'a>(error: &'a ValidationError<'_>) -> Option<&'a referencing::Error> {
+    match error.kind() {
+        ValidationErrorKind::Referencing(error) => Some(error),
+        _ => None,
+    }
 }
 
 /// The URI that `error` found no resource for.
-fn unretrievable_uri<'a>(error: &'a ValidationError<'_>) -> Option<&'a str> {
-    match error.kind() {
-        ValidationErrorKind::Referencing(referencing::Error::Unretrievable { uri, .. }) => {
-            Some(uri)
-        }
+fn unretrievable_uri(error: &referencing::Error) -> Option<&str> {
+    match error {
+        referencing::Error::Unretrievable { uri, .. } => Some(uri),
         _ => None,
     }
 }
@@ -1922,6 +2006,28 @@ mod tests {
         fs::create_dir(&nested).unwrap();
         fs::write(nested.join("a b.json"), r#"{"type":"integer"}"#).unwrap();
         assert!(load(&nested, r#"{"$ref":"a%20b.json"}"#).is_ok());
+    }
+
+    /// Seeking the first reads every file without a total, so it keeps to the cap on reading.
+    #[test]
+    fn the_first_failing_ref_is_sought_only_under_the_cap_on_reading() {
+        let dir = tempfile::tempdir().unwrap();
+        let canonical = dir.path().join("s.json");
+        let uri = file_uri(&canonical);
+        let schema = serde_json::json!({"allOf": [{"$ref": "urn:aaa"}, {"$ref": "urn:zzz"}]});
+        let ids = ids::DeclaredIds::new(&schema);
+        let error = jsonschema::validator_for(&serde_json::json!({"$ref": "urn:zzz"})).unwrap_err();
+        for (all_read, named) in [(true, "urn:aaa"), (false, "urn:zzz")] {
+            let builds = Builds {
+                schema: &schema,
+                uri: &uri,
+                known: &[],
+                all_read,
+                rebuilt: false,
+            };
+            let message = builds.message(&error, dir.path(), &ids, &canonical, false);
+            assert!(message.contains(named), "{all_read}: {message}");
+        }
     }
 
     #[test]

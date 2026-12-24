@@ -38,7 +38,7 @@ cargo llvm-cov nextest --workspace --html
 
 **Error handling**: Use `thiserror` in library crates; bindings map errors to Python and JavaScript exceptions.
 
-**Unsafe code is denied by default**: `unsafe_code = "deny"` in workspace lints. Use `#[expect(unsafe_code, reason = "...")]` only for FFI boundaries (NAPI-RS, memory-mapping) with mandatory SAFETY documentation; `#[allow]` stays only on the Windows-only `win_acl` module.
+**Unsafe code is denied by default**: `unsafe_code = "deny"` in workspace lints. Use `#[expect(unsafe_code, reason = "...")]` only for FFI boundaries (NAPI-RS, and the Win32 calls of the Windows-only `win_acl` module) with mandatory SAFETY documentation.
 
 **YAML 1.2.2 compliance**: Unlike PyYAML (1.1), `yes/no/on/off` are strings, not booleans. Octal requires `0o` prefix.
 
@@ -119,8 +119,8 @@ cargo llvm-cov nextest --workspace --html
 
 **Memory safety:**
 - Minimize `unsafe` code (denied by default in workspace lints)
-- FFI requires unsafe (NAPI-RS, memory-mapping) - ensure proper encapsulation and SAFETY comments
-- All unsafe code must have `#[expect(unsafe_code, reason = "...")]` and SAFETY documentation; `#[allow]` stays only on the Windows-only `win_acl` module
+- FFI requires unsafe (NAPI-RS, and the Windows-only `win_acl` module) - ensure proper encapsulation and SAFETY comments
+- All unsafe code must have `#[expect(unsafe_code, reason = "...")]` and SAFETY documentation
 - Verify bounds checking on slice operations
 - Check for potential panics (`unwrap`, `expect`, indexing)
 
@@ -390,7 +390,7 @@ Closes #67
 ### Automatic Check Priorities
 
 **High priority (always flag):**
-1. **Unsafe code**: Flag any `unsafe` blocks without `#[expect(unsafe_code, reason = "...")]` and SAFETY documentation (denied by workspace lints); `#[allow]` stays only on the Windows-only `win_acl` module
+1. **Unsafe code**: Flag any `unsafe` blocks without `#[expect(unsafe_code, reason = "...")]` and SAFETY documentation (denied by workspace lints)
 2. **Unwrap/expect in library code**: Suggest `?` operator or `match`
 3. **Missing error documentation**: Public functions returning `Result` need `# Errors` section
 4. **Missing tests**: New functions without corresponding tests

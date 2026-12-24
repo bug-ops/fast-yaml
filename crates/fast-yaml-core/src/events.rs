@@ -410,13 +410,115 @@ enum TapeStart {
 /// they are freed.
 const SEGMENT_BYTES: usize = 16 * 1024;
 
-/// The most events one segment holds.
-const SEGMENT_ITEMS: usize = SEGMENT_BYTES / size_of::<Record>();
+/// The most bytes one record takes: its head, four position fields of at most five bytes each and
+/// a payload of at most ten.
+const MAX_RECORD_BYTES: usize = 1 + 4 * 5 + 10;
 
-/// The records a tape first has room for: most chunks are a single short document.
-const FIRST_ITEMS: usize = 4;
+/// The record bytes a tape first has room for: most chunks are a single short document.
+const FIRST_BYTES: usize = 32;
+const _: () = assert!(FIRST_BYTES >= MAX_RECORD_BYTES);
 
-/// The anchor and tag of a node; boxed in a [`Record`], as most nodes have neither.
+/// The first byte of a record: the kind of its event in the low three bits, the role of its node
+/// in the next three, then whether it has [`Props`] and whether it has line fields.
+mod head {
+    pub(super) const DOCUMENT_START: u8 = 0;
+    pub(super) const DOCUMENT_END: u8 = 1;
+    pub(super) const ALIAS: u8 = 2;
+    pub(super) const SCALAR: u8 = 3;
+    pub(super) const SEQUENCE_START: u8 = 4;
+    pub(super) const SEQUENCE_END: u8 = 5;
+    pub(super) const MAPPING_START: u8 = 6;
+    pub(super) const MAPPING_END: u8 = 7;
+    pub(super) const KIND: u8 = 0b111;
+    pub(super) const ROLE_SHIFT: u8 = 3;
+    pub(super) const HAS_PROPS: u8 = 1 << 6;
+    /// The record starts or ends on another line than the record before it starts on.
+    pub(super) const NEW_LINE: u8 = 1 << 7;
+}
+
+/// The roles by their code in a head byte.
+const ROLES: [Option<NodeRole>; 8] = [
+    None,
+    Some(NodeRole::Root),
+    Some(NodeRole::Item),
+    Some(NodeRole::Key),
+    Some(NodeRole::MergeKey),
+    Some(NodeRole::Value),
+    None,
+    None,
+];
+
+const fn role_code(role: Option<NodeRole>) -> u8 {
+    match role {
+        None => 0,
+        Some(NodeRole::Root) => 1,
+        Some(NodeRole::Item) => 2,
+        Some(NodeRole::Key) => 3,
+        Some(NodeRole::MergeKey) => 4,
+        Some(NodeRole::Value) => 5,
+    }
+}
+
+/// The styles by their code in the payload of a scalar.
+const STYLES: [ScalarStyle; 8] = [
+    ScalarStyle::Plain,
+    ScalarStyle::SingleQuoted,
+    ScalarStyle::DoubleQuoted,
+    ScalarStyle::Literal,
+    ScalarStyle::Folded,
+    ScalarStyle::Plain,
+    ScalarStyle::Plain,
+    ScalarStyle::Plain,
+];
+
+const fn style_code(style: ScalarStyle) -> u8 {
+    match style {
+        ScalarStyle::Plain => 0,
+        ScalarStyle::SingleQuoted => 1,
+        ScalarStyle::DoubleQuoted => 2,
+        ScalarStyle::Literal => 3,
+        ScalarStyle::Folded => 4,
+    }
+}
+
+/// Writes `value` seven bits a byte, low bits first, the high bit set on all bytes but the last.
+fn put_varint(code: &mut Vec<u8>, mut value: u64) {
+    while value >= 0x80 {
+        let [low, ..] = value.to_le_bytes();
+        code.push(low | 0x80);
+        value >>= 7;
+    }
+    let [low, ..] = value.to_le_bytes();
+    code.push(low);
+}
+
+/// Reads what [`put_varint`] wrote.
+fn varint(code: &mut impl Iterator<Item = u8>) -> Option<u64> {
+    let mut byte = code.next()?;
+    let mut value = u64::from(byte & 0x7f);
+    let mut shift = 0;
+    while byte >= 0x80 {
+        byte = code.next()?;
+        shift += 7;
+        value |= u64::from(byte & 0x7f) << shift;
+    }
+    Some(value)
+}
+
+/// The step from `from` to `to`, zigzag encoded so a short step in either direction stays short.
+fn step(from: u32, to: u32) -> u64 {
+    let step = to.wrapping_sub(from).cast_signed();
+    u64::from(((step << 1) ^ (step >> 31)).cast_unsigned())
+}
+
+/// Undoes [`step`].
+fn stepped(from: u32, code: u64) -> u32 {
+    let zigzag = u32::try_from(code).unwrap_or(u32::MAX);
+    let step = (zigzag >> 1).cast_signed() ^ -(zigzag & 1).cast_signed();
+    from.wrapping_add_signed(step)
+}
+
+/// The anchor and tag of a node; kept apart from the records, as most nodes have neither.
 #[derive(Debug)]
 struct Props {
     anchor: Option<AnchorId>,
@@ -424,19 +526,10 @@ struct Props {
 }
 
 impl Props {
-    fn boxed(anchor: Option<AnchorId>, tag: Option<Tag<'_>>) -> Option<Box<Self>> {
-        (anchor.is_some() || tag.is_some()).then(|| {
-            Box::new(Self {
-                anchor,
-                tag: tag.map(Tag::into_owned),
-            })
-        })
-    }
-
-    fn unboxed(props: Option<Box<Self>>) -> (Option<AnchorId>, Option<Tag<'static>>) {
-        props.map_or((None, None), |props| {
-            let Self { anchor, tag } = *props;
-            (anchor, tag)
+    fn of(anchor: Option<AnchorId>, tag: Option<Tag<'_>>) -> Option<Self> {
+        (anchor.is_some() || tag.is_some()).then(|| Self {
+            anchor,
+            tag: tag.map(Tag::into_owned),
         })
     }
 
@@ -456,6 +549,10 @@ impl PackedNumber {
         Self(NonZeroU32::MIN.saturating_add(index))
     }
 
+    fn from_raw(raw: u32) -> Self {
+        Self(NonZeroU32::new(raw).unwrap_or(NonZeroU32::MIN))
+    }
+
     fn unpack(self) -> OneBased {
         OneBased::from_index(usize::try_from(self.0.get() - 1).unwrap_or(usize::MAX))
     }
@@ -473,6 +570,13 @@ impl PackedPosition {
         Self {
             line: PackedNumber::pack(at.line()),
             column: PackedNumber::pack(at.column()),
+        }
+    }
+
+    fn from_raw(line: u32, column: u32) -> Self {
+        Self {
+            line: PackedNumber::from_raw(line),
+            column: PackedNumber::from_raw(column),
         }
     }
 
@@ -498,113 +602,149 @@ impl TextLen {
             _ => Self::Rest,
         }
     }
+
+    fn code(self) -> u64 {
+        match self {
+            Self::Short(len) => u64::from(len) + 1,
+            Self::Rest => 0,
+        }
+    }
+
+    fn from_code(code: u64) -> Self {
+        let short = code.checked_sub(1).and_then(|len| u16::try_from(len).ok());
+        short.map_or(Self::Rest, Self::Short)
+    }
 }
 
-/// An [`Event`] inside a tape, with the role of the node it starts: the stream markers are never
+/// What a record holds besides its role, positions and [`Props`]: the stream markers are never
 /// recorded, and the text of a scalar is in the segment.
-#[derive(Debug)]
-enum Recorded {
-    DocumentStart {
-        explicit: bool,
-    },
+#[derive(Debug, Clone, Copy)]
+enum Body {
+    DocumentStart { explicit: bool },
     DocumentEnd,
-    Alias {
-        id: AnchorId,
-        role: Option<NodeRole>,
-    },
-    Scalar {
-        len: TextLen,
-        style: ScalarStyle,
-        role: Option<NodeRole>,
-        props: Option<Box<Props>>,
-    },
-    SequenceStart {
-        role: Option<NodeRole>,
-        props: Option<Box<Props>>,
-    },
+    Alias(AnchorId),
+    Scalar { len: TextLen, style: ScalarStyle },
+    SequenceStart,
     SequenceEnd,
-    MappingStart {
-        role: Option<NodeRole>,
-        props: Option<Box<Props>>,
-    },
+    MappingStart,
     MappingEnd,
 }
 
-impl Recorded {
-    /// Splits an event into its record and its text; `None` for a stream marker.
-    fn split(event: Event<'_>, role: Option<NodeRole>) -> Option<(Self, Cow<'_, str>)> {
-        let recorded = match event {
+impl Body {
+    /// Splits an event into its record, its text and its properties; `None` for a stream marker.
+    fn split(event: Event<'_>) -> Option<(Self, Cow<'_, str>, Option<Props>)> {
+        let (body, props) = match event {
             Event::StreamStart | Event::StreamEnd => return None,
-            Event::DocumentStart { explicit } => Self::DocumentStart { explicit },
-            Event::DocumentEnd => Self::DocumentEnd,
-            Event::Alias(id) => Self::Alias { id, role },
+            Event::DocumentStart { explicit } => (Self::DocumentStart { explicit }, None),
+            Event::DocumentEnd => (Self::DocumentEnd, None),
+            Event::Alias(id) => (Self::Alias(id), None),
             Event::Scalar {
                 value,
                 style,
                 anchor,
                 tag,
             } => {
-                let recorded = Self::Scalar {
-                    len: TextLen::of(&value),
-                    style,
-                    role,
-                    props: Props::boxed(anchor, tag),
-                };
-                return Some((recorded, value));
+                let len = TextLen::of(&value);
+                let body = Self::Scalar { len, style };
+                return Some((body, value, Props::of(anchor, tag)));
             }
-            Event::SequenceStart { anchor, tag } => Self::SequenceStart {
-                role,
-                props: Props::boxed(anchor, tag),
-            },
-            Event::SequenceEnd => Self::SequenceEnd,
-            Event::MappingStart { anchor, tag } => Self::MappingStart {
-                role,
-                props: Props::boxed(anchor, tag),
-            },
-            Event::MappingEnd => Self::MappingEnd,
+            Event::SequenceStart { anchor, tag } => (Self::SequenceStart, Props::of(anchor, tag)),
+            Event::SequenceEnd => (Self::SequenceEnd, None),
+            Event::MappingStart { anchor, tag } => (Self::MappingStart, Props::of(anchor, tag)),
+            Event::MappingEnd => (Self::MappingEnd, None),
         };
-        Some((recorded, Cow::Borrowed("")))
+        Some((body, Cow::Borrowed(""), props))
     }
 
-    fn props(&self) -> Option<&Props> {
+    const fn kind(self) -> u8 {
         match self {
-            Self::Scalar { props, .. }
-            | Self::SequenceStart { props, .. }
-            | Self::MappingStart { props, .. } => props.as_deref(),
-            Self::DocumentStart { .. }
-            | Self::DocumentEnd
-            | Self::Alias { .. }
-            | Self::SequenceEnd
-            | Self::MappingEnd => None,
+            Self::DocumentStart { .. } => head::DOCUMENT_START,
+            Self::DocumentEnd => head::DOCUMENT_END,
+            Self::Alias(_) => head::ALIAS,
+            Self::Scalar { .. } => head::SCALAR,
+            Self::SequenceStart => head::SEQUENCE_START,
+            Self::SequenceEnd => head::SEQUENCE_END,
+            Self::MappingStart => head::MAPPING_START,
+            Self::MappingEnd => head::MAPPING_END,
         }
     }
 }
 
-/// One [`EventItem`] of a tape.
-#[derive(Debug)]
-struct Record {
-    event: Recorded,
-    at: PackedPosition,
-    end: PackedPosition,
-}
-
-// A load holds one record per event, so its size bounds the memory of a recorded stream (#897).
-const _: () = assert!(size_of::<Record>() <= 32);
-
-/// Records with the texts of their scalars back to back in one buffer.
+/// Records back to back in one byte buffer, with the texts of their scalars in another and the
+/// anchors and tags of their nodes in a list, each read in record order.
+///
+/// A record is its [`head`] byte; with [`head::NEW_LINE`] the line it starts on, counted from that
+/// of the record before, and the line it ends on, counted from the one it starts on; the column it
+/// starts at; the column it ends at, counted from that one; and what its [`Body`] holds. All but
+/// the head and the `explicit` byte are varints.
 #[derive(Debug, Default)]
 struct Segment {
-    records: Vec<Record>,
+    code: Vec<u8>,
     text: String,
+    props: Vec<Props>,
+    /// The line the last record starts on.
+    line: u32,
 }
 
 impl Segment {
     const fn is_full(&self) -> bool {
-        self.records.len() >= SEGMENT_ITEMS || self.text.len() >= SEGMENT_BYTES
+        self.code.len() + MAX_RECORD_BYTES > SEGMENT_BYTES || self.text.len() >= SEGMENT_BYTES
+    }
+
+    /// Appends one record to a segment that is not full.
+    fn push(
+        &mut self,
+        body: Body,
+        role: Option<NodeRole>,
+        props: Option<Props>,
+        at: PackedPosition,
+        end: PackedPosition,
+    ) {
+        let len = self.code.len();
+        // Grown by half, not doubled: a stream of small documents holds the spare bytes of each.
+        if self.code.capacity() - len < MAX_RECORD_BYTES {
+            let more = (len / 2).clamp(MAX_RECORD_BYTES, SEGMENT_BYTES - len);
+            self.code.reserve_exact(more);
+        }
+        let (line, column) = (at.line.0.get(), at.column.0.get());
+        let (end_line, end_column) = (end.line.0.get(), end.column.0.get());
+        let new_line = line != self.line || end_line != line;
+        let mut first = body.kind() | (role_code(role) << head::ROLE_SHIFT);
+        if props.is_some() {
+            first |= head::HAS_PROPS;
+        }
+        if new_line {
+            first |= head::NEW_LINE;
+        }
+        self.code.push(first);
+        if new_line {
+            put_varint(&mut self.code, step(self.line, line));
+            put_varint(&mut self.code, step(line, end_line));
+            self.line = line;
+        }
+        put_varint(&mut self.code, u64::from(column));
+        put_varint(&mut self.code, step(column, end_column));
+        match body {
+            Body::DocumentStart { explicit } => self.code.push(u8::from(explicit)),
+            Body::Alias(id) => {
+                let id = u64::try_from(id.0.get()).unwrap_or(u64::MAX);
+                put_varint(&mut self.code, id);
+            }
+            Body::Scalar { len, style } => {
+                let payload = (len.code() << 3) | u64::from(style_code(style));
+                put_varint(&mut self.code, payload);
+            }
+            Body::DocumentEnd
+            | Body::SequenceStart
+            | Body::SequenceEnd
+            | Body::MappingStart
+            | Body::MappingEnd => {}
+        }
+        self.props.extend(props);
     }
 }
 
-/// Recorded events in segments of at most [`SEGMENT_ITEMS`]; no segment is empty.
+/// Recorded events in segments of at most [`SEGMENT_BYTES`] of records; no segment is empty.
 #[derive(Debug, Default)]
 struct Segments(Vec<Segment>);
 
@@ -612,43 +752,40 @@ impl Segments {
     /// Stores `item`, shifted down by `lines`, and returns the bytes of tape it takes: none for a
     /// stream marker, which is not stored.
     fn push(&mut self, item: EventItem<'_>, lines: LineCount) -> usize {
-        let Some((event, text)) = Recorded::split(item.event, item.role) else {
+        let Some((body, text, props)) = Body::split(item.event) else {
             return 0;
         };
-        let bytes = size_of::<Record>() + text.len() + event.props().map_or(0, Props::bytes);
         if self.0.last().is_none_or(Segment::is_full) {
             let capacity = if let Some(full) = self.0.last_mut() {
                 // Long texts close a segment early, so its spare capacity would add up and the
                 // next one likely holds as few records.
-                full.records.shrink_to_fit();
+                full.code.shrink_to_fit();
                 full.text.shrink_to_fit();
-                full.records.len().max(FIRST_ITEMS)
+                full.props.shrink_to_fit();
+                full.code.len().max(FIRST_BYTES)
             } else {
                 // A stream of small documents holds many tapes of one segment.
                 self.0.reserve_exact(1);
-                FIRST_ITEMS
+                FIRST_BYTES
             };
             self.0.push(Segment {
-                records: Vec::with_capacity(capacity),
-                text: String::new(),
+                code: Vec::with_capacity(capacity),
+                ..Segment::default()
             });
         }
         let last = self.0.len() - 1;
         let segment = &mut self.0[last];
-        let len = segment.records.len();
-        // Grown by half, not doubled: a stream of small documents holds the spare slots of each.
-        if len == segment.records.capacity() {
-            segment
-                .records
-                .reserve_exact((len / 2).min(SEGMENT_ITEMS - len));
-        }
+        let bytes = text.len() + props.as_ref().map_or(0, Props::bytes);
+        let before = segment.code.len();
         segment.text.push_str(&text);
-        segment.records.push(Record {
-            event,
-            at: PackedPosition::pack(item.at.below(lines)),
-            end: PackedPosition::pack(item.end.below(lines)),
-        });
-        bytes
+        segment.push(
+            body,
+            item.role,
+            props,
+            PackedPosition::pack(item.at.below(lines)),
+            PackedPosition::pack(item.end.below(lines)),
+        );
+        bytes + segment.code.len() - before
     }
 }
 
@@ -836,67 +973,86 @@ impl EventTape {
 /// Turns the records of one segment back into events.
 #[derive(Debug, Default)]
 struct SegmentReader {
-    records: std::vec::IntoIter<Record>,
+    code: std::vec::IntoIter<u8>,
     text: String,
     /// Bytes of `text` already handed out.
     read: usize,
+    props: std::vec::IntoIter<Props>,
+    /// The line the last record read starts on.
+    line: u32,
 }
 
 impl SegmentReader {
     fn new(segment: Segment) -> Self {
         Self {
-            records: segment.records.into_iter(),
+            code: segment.code.into_iter(),
             text: segment.text,
             read: 0,
+            props: segment.props.into_iter(),
+            line: 0,
         }
+    }
+
+    /// The text of the next scalar.
+    fn take_text(&mut self, len: TextLen) -> String {
+        let from = self.read;
+        self.read = match len {
+            TextLen::Short(len) => from + usize::from(len),
+            TextLen::Rest => self.text.len(),
+        };
+        self.text[from..self.read].to_owned()
     }
 }
 
 impl Iterator for SegmentReader {
     type Item = EventItem<'static>;
 
+    /// `None` at the end of the segment; [`Segment::push`] writes no record cut short.
     fn next(&mut self) -> Option<Self::Item> {
-        let Record { event, at, end } = self.records.next()?;
-        let (event, role) = match event {
-            Recorded::DocumentStart { explicit } => (Event::DocumentStart { explicit }, None),
-            Recorded::DocumentEnd => (Event::DocumentEnd, None),
-            Recorded::Alias { id, role } => (Event::Alias(id), role),
-            Recorded::Scalar {
-                len,
-                style,
-                role,
-                props,
-            } => {
-                let from = self.read;
-                self.read = match len {
-                    TextLen::Short(len) => from + usize::from(len),
-                    TextLen::Rest => self.text.len(),
-                };
-                let (anchor, tag) = Props::unboxed(props);
-                let event = Event::Scalar {
-                    value: Cow::Owned(self.text[from..self.read].to_owned()),
-                    style,
+        let first = self.code.next()?;
+        let end_line = if first & head::NEW_LINE == 0 {
+            self.line
+        } else {
+            self.line = stepped(self.line, varint(&mut self.code)?);
+            stepped(self.line, varint(&mut self.code)?)
+        };
+        let column = u32::try_from(varint(&mut self.code)?).unwrap_or(u32::MAX);
+        let end_column = stepped(column, varint(&mut self.code)?);
+        let (anchor, tag) = if first & head::HAS_PROPS == 0 {
+            (None, None)
+        } else {
+            let Props { anchor, tag } = self.props.next()?;
+            (anchor, tag)
+        };
+        let event = match first & head::KIND {
+            head::DOCUMENT_START => Event::DocumentStart {
+                explicit: self.code.next()? != 0,
+            },
+            head::DOCUMENT_END => Event::DocumentEnd,
+            head::ALIAS => {
+                let id = usize::try_from(varint(&mut self.code)?).ok()?;
+                Event::Alias(AnchorId::new(id)?)
+            }
+            head::SCALAR => {
+                let payload = varint(&mut self.code)?;
+                let [low, ..] = payload.to_le_bytes();
+                Event::Scalar {
+                    value: Cow::Owned(self.take_text(TextLen::from_code(payload >> 3))),
+                    style: STYLES[usize::from(low & 0b111)],
                     anchor,
                     tag,
-                };
-                (event, role)
+                }
             }
-            Recorded::SequenceStart { role, props } => {
-                let (anchor, tag) = Props::unboxed(props);
-                (Event::SequenceStart { anchor, tag }, role)
-            }
-            Recorded::SequenceEnd => (Event::SequenceEnd, None),
-            Recorded::MappingStart { role, props } => {
-                let (anchor, tag) = Props::unboxed(props);
-                (Event::MappingStart { anchor, tag }, role)
-            }
-            Recorded::MappingEnd => (Event::MappingEnd, None),
+            head::SEQUENCE_START => Event::SequenceStart { anchor, tag },
+            head::SEQUENCE_END => Event::SequenceEnd,
+            head::MAPPING_START => Event::MappingStart { anchor, tag },
+            _ => Event::MappingEnd,
         };
         Some(EventItem {
             event,
-            at: at.unpack(),
-            end: end.unpack(),
-            role,
+            at: PackedPosition::from_raw(self.line, column).unpack(),
+            end: PackedPosition::from_raw(end_line, end_column).unpack(),
+            role: ROLES[usize::from((first >> head::ROLE_SHIFT) & 0b111)],
         })
     }
 }
@@ -1062,7 +1218,7 @@ mod tests {
 
     #[test]
     fn a_long_tape_replays_across_segments() {
-        let text: String = (0..SEGMENT_ITEMS * 3).fold(String::new(), |mut out, i| {
+        let text: String = (0..SEGMENT_BYTES).fold(String::new(), |mut out, i| {
             writeln!(out, "- {i}").unwrap();
             out
         });
@@ -1074,7 +1230,7 @@ mod tests {
             tape.segments
                 .0
                 .iter()
-                .all(|s| s.records.len() <= SEGMENT_ITEMS)
+                .all(|s| s.code.len() <= SEGMENT_BYTES)
         );
         let replayed: Vec<_> = TapeReader::new(vec![tape])
             .map(|item| item.unwrap().event)
@@ -1084,6 +1240,123 @@ mod tests {
             .filter(|event| !matches!(event, Event::StreamStart | Event::StreamEnd))
             .collect();
         assert_eq!(replayed, live);
+    }
+
+    /// Every kind of record: block and flow collections, all scalar styles, multi-line scalars,
+    /// anchors, tags, aliases, a recursive alias, a merge key, texts around the segment size.
+    fn varied_text() -> String {
+        format!(
+            "%TAG !e! tag:example.com,2000:\n--- &root !e!map\n\
+             plain: a\n  folded over lines\n\
+             single: 'b\n\n  c'\n\
+             double: \"d\\n\n  e\"\n\
+             literal: &lit |\n  f\n  g\n\
+             folded: !!str >-\n  h\n  i\n\
+             flow: {{k: [1, !e!x 2, &s []], ? &key k2 : *lit}}\n\
+             self: &me [*me]\n\
+             base: &b {{x: 1}}\n\
+             merged: {{<<: *b, y: ключ}}\n\
+             set: !!set {{p, q}}\n\
+             long: \"{}\"\n\
+             edge: \"{}\"\n\
+             empty:\n\
+             ...\n\
+             ---\n\
+             - {}\n",
+            "x".repeat(SEGMENT_BYTES + 7),
+            "y".repeat(SEGMENT_BYTES - 1),
+            "z ".repeat(200),
+        )
+    }
+
+    #[test]
+    fn a_tape_replays_the_items_of_the_stream_whole_and_sliced() {
+        let text = varied_text();
+        let input = NormalizedInput::new(&text).unwrap();
+        let live: Vec<_> = stream(&input)
+            .linking_recursive_aliases()
+            .map(Result::unwrap)
+            .filter(|item| !matches!(item.event, Event::StreamStart | Event::StreamEnd))
+            .collect();
+        let budget = StreamBudget::new(ParseLimits::default());
+        let whole = EventTape::record(&input, &budget, LineCount::ZERO);
+        assert_eq!(
+            TapeReader::new(vec![whole])
+                .map(Result::unwrap)
+                .collect::<Vec<_>>(),
+            live
+        );
+        for bytes in [1, 7, 64, SEGMENT_BYTES] {
+            let budget = StreamBudget::new(ParseLimits::default());
+            let mut recorder = TapeRecorder::new(&input, &budget, LineCount::ZERO);
+            let bytes = NonZeroUsize::new(bytes).unwrap();
+            let slices = std::iter::from_fn(|| recorder.next_slice(bytes));
+            assert_eq!(
+                TapeReader::over(slices)
+                    .map(Result::unwrap)
+                    .collect::<Vec<_>>(),
+                live,
+                "slices of {bytes} bytes"
+            );
+        }
+    }
+
+    #[test]
+    fn extreme_records_replay_and_fit_the_room_a_segment_keeps() {
+        let max = usize::try_from(u32::MAX).unwrap();
+        let at = |line, column| {
+            SourcePosition::new(OneBased::new(line).unwrap(), OneBased::new(column).unwrap())
+        };
+        let item = |event, at, end, role| EventItem {
+            event,
+            at,
+            end,
+            role,
+        };
+        let alias = || Event::Alias(AnchorId::new(usize::MAX).unwrap());
+        let items = [
+            item(alias(), at(max, max), at(1, 1), Some(NodeRole::MergeKey)),
+            item(alias(), at(1, 1), at(max, max), Some(NodeRole::Value)),
+            item(alias(), at(max / 2 + 2, 1), at(1, max / 2 + 2), None),
+            item(
+                Event::Scalar {
+                    value: "v".into(),
+                    style: ScalarStyle::Folded,
+                    anchor: AnchorId::new(1),
+                    tag: Some(Tag::new("!", "t")),
+                },
+                at(3, 200),
+                at(2, 100),
+                Some(NodeRole::Root),
+            ),
+        ];
+        let mut segments = Segments::default();
+        for item in &items {
+            let code = segments.0.last().map_or(0, |segment| segment.code.len());
+            segments.push(item.clone(), LineCount::ZERO);
+            assert!(segments.0[0].code.len() - code <= MAX_RECORD_BYTES);
+        }
+        let replayed: Vec<_> = segments
+            .0
+            .into_iter()
+            .flat_map(SegmentReader::new)
+            .collect();
+        assert_eq!(replayed, items);
+    }
+
+    // The bound on the memory of a recorded stream (#897, #948).
+    #[test]
+    fn a_record_of_a_typical_stream_takes_few_bytes() {
+        let text: String = (0..1000).fold(String::new(), |mut out, i| {
+            writeln!(out, "- {{id: {i}, name: item-{i}, tags: [a, b]}}").unwrap();
+            out
+        });
+        let input = NormalizedInput::new(&text).unwrap();
+        let budget = StreamBudget::new(ParseLimits::default());
+        let tape = EventTape::record(&input, &budget, LineCount::ZERO);
+        let code: usize = tape.segments.0.iter().map(|s| s.code.len()).sum();
+        let events = TapeReader::new(vec![tape]).count();
+        assert!(code <= events * 5, "{code} bytes for {events} events");
     }
 
     #[test]
@@ -1145,8 +1418,8 @@ mod tests {
             let tape = EventTape::record(&input, &budget, LineCount::ZERO);
             let (mut held, mut used) = (0, 0);
             for segment in &tape.segments.0 {
-                held += segment.records.capacity() * size_of::<Record>() + segment.text.capacity();
-                used += segment.records.len() * size_of::<Record>() + segment.text.len();
+                held += segment.code.capacity() + segment.text.capacity();
+                used += segment.code.len() + segment.text.len();
             }
             assert!(
                 held <= used + used / 10,

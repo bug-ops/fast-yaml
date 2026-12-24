@@ -3,6 +3,7 @@
 use crate::chunker::{Chunk, chunk_documents};
 use crate::config::{Config, MIN_PARALLEL_ITEMS};
 use crate::error::{Error, Result};
+use crate::pipeline::{BATCH_BYTES, take_batch};
 use crate::pool;
 use crate::workers::Workers;
 use fast_yaml_core::events::EventTape;
@@ -41,7 +42,8 @@ fn parse_chunks(chunks: &[Chunk<'_>], config: &Config) -> Result<Vec<Value>> {
     )?
 }
 
-/// Records the events of each chunk, chunked and limited like [`process_parallel`].
+/// Records the events of each chunk, chunked and limited like [`process_parallel`]; small
+/// consecutive chunks share a tape.
 ///
 /// If any chunk fails, the whole stream is recorded again as one tape, so errors equal a
 /// sequential load.
@@ -62,12 +64,16 @@ fn record_chunks(
     config: &Config,
 ) -> Result<Vec<EventTape>> {
     let budget = StreamBudget::new(config.parse_limits());
-    let record = |chunk: &Chunk<'_>| record_batch(std::slice::from_ref(chunk), &budget);
+    let record = |batch: &&[Chunk<'_>]| record_batch(batch, &budget);
+    let mut rest = chunks;
+    let batches: Vec<&[Chunk<'_>]> =
+        std::iter::from_fn(|| (!rest.is_empty()).then(|| take_batch(&mut rest, BATCH_BYTES).0))
+            .collect();
     let tapes: Vec<EventTape> = dispatch(
         chunks,
         config,
-        || chunks.iter().map(record).collect(),
-        || chunks.par_iter().map(record).collect(),
+        || batches.iter().map(record).collect(),
+        || batches.par_iter().map(record).collect(),
     )?;
 
     // Chunk-local errors differ from stream errors, so a failed stream is recorded again whole.
@@ -211,11 +217,30 @@ mod tests {
     use super::*;
     use crate::chunker::{SourceOrigin, chunk_documents};
     use fast_yaml_core::LimitKind;
+    use fast_yaml_core::events::{Event, TapeReader};
     use fast_yaml_core::limits::{MaxDocuments, MaxInputBytes, ParseLimits};
     use std::assert_matches;
 
     fn budget() -> StreamBudget {
         StreamBudget::new(ParseLimits::default())
+    }
+
+    // One tape per tiny document would take far more memory than the tape itself (#948).
+    #[test]
+    fn test_small_documents_share_tapes() {
+        const DOCUMENTS: usize = 1_000;
+        let stream = "---\na: 1\n".repeat(DOCUMENTS);
+        for config in [
+            Config::new(),
+            Config::new().with_workers(Workers::Sequential),
+        ] {
+            let tapes = record_parallel(&stream, &config).unwrap();
+            assert_eq!(tapes.len(), stream.len().div_ceil(BATCH_BYTES));
+            let documents = TapeReader::new(tapes)
+                .filter(|item| matches!(item, Ok(item) if item.event == Event::DocumentEnd))
+                .count();
+            assert_eq!(documents, DOCUMENTS);
+        }
     }
 
     #[test]
