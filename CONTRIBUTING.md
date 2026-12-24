@@ -141,7 +141,7 @@ mise run lint:clippy      # a single task
 | `test:core-no-arena` | clippy, nextest and doctests of `fast-yaml-core` alone | Test Core (no arena) |
 | `test:yaml-suite` | parallel tape loading parity over the suite at `YAML_TEST_SUITE_PATH` | Test Rust (ubuntu-latest, stable) |
 | `build:fy`, `build:python`, `build:nodejs` | build the `fy` binary, the maturin extension, the napi test addon | - |
-| `test:python`, `test:nodejs` | binding tests (depend on the build tasks) | Test Python, Test NodeJS |
+| `test:python`, `test:nodejs` | binding tests (depend on the build tasks); `test:nodejs` first runs the Rust unit tests of `nodejs/` | Test Python, Test NodeJS |
 | `check:node-package` | pack the npm tarball, then type-check and run its README examples as a consumer | Test NodeJS (Node 24 on Linux) |
 | `release:nodejs` | release build of the Node.js addon | NodeJS Build |
 | `coverage:rust`, `coverage:python`, `coverage:nodejs` | coverage runs | Code Coverage, Python Coverage, NodeJS Coverage |

@@ -176,10 +176,10 @@ env = { FY_BIN = '{{config_root}}/target/debug/fy{% if os() == "windows" %}.exe{
 run = "cd python && uv run pytest tests/ -v"
 
 [tasks."test:nodejs"]
-description = "Node.js binding tests"
+description = "Node.js binding tests: the Rust unit tests of the crate, then vitest"
 depends = ["build:nodejs"]
-env = { FY_BIN = '{{config_root}}/target/debug/fy{% if os() == "windows" %}.exe{% endif %}' }
-run = "cd nodejs && pnpm test"
+env = { RUSTFLAGS = "-D warnings", FY_BIN = '{{config_root}}/target/debug/fy{% if os() == "windows" %}.exe{% endif %}' }
+run = ["cargo test -p fast-yaml-nodejs --lib --features test-panic", "cd nodejs && pnpm test"]
 
 [tasks."check:node-package"]
 description = "Pack the npm tarball, then type-check and run its README examples as a consumer (CI: Test NodeJS, Node 24 on Linux)"

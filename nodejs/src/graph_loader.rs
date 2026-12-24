@@ -296,9 +296,26 @@ impl<'env> JsBuilder<'env> {
     }
 
     fn js(&mut self, handle: &Handle) -> napi::Result<Unknown<'env>> {
+        self.create_alias_target(handle)?;
+        self.existing_js(handle)
+    }
+
+    /// Creates the array of a sequence that a recursive alias names before it is closed.
+    fn create_alias_target(&mut self, handle: &Handle) -> napi::Result<()> {
+        if let &Handle::Container(Container::Sequence(id)) = handle {
+            self.array(id, 0)?;
+        }
+        Ok(())
+    }
+
+    /// The value of a handle that [`create_alias_target`](Self::create_alias_target) was called on.
+    fn existing_js(&self, handle: &Handle) -> napi::Result<Unknown<'env>> {
         match handle {
             Handle::Container(container) => match *container {
-                Container::Sequence(id) => self.array(id, 0)?.into_unknown(self.env),
+                Container::Sequence(id) => self.sequences[id.0]
+                    .array
+                    .unwrap_or_else(|| unreachable!("the array was created before the scope"))
+                    .into_unknown(self.env),
                 Container::Mapping(id) => self.mappings[id.0].object.into_unknown(self.env),
                 Container::Set(id) => self.sets[id.0].into_unknown(self.env),
             },
@@ -310,11 +327,24 @@ impl<'env> JsBuilder<'env> {
         }
     }
 
-    /// Frees the merge data of a child whose parent is complete: without an anchor, nothing can
-    /// merge it any more. The mappings of a sequence are freed with it, as it may have been the
-    /// `<<` value.
-    fn release(&mut self, child: &Handle) {
-        let &Handle::Container(container) = child else {
+    /// Runs `fill` on `container` in a handle scope of its own, closed on return, so the handles
+    /// made to set its children do not live until the load ends. `fill` borrows the builder
+    /// shared, so it cannot keep such a handle in the arenas.
+    fn in_scope<C: JsValue<'env>>(
+        &self,
+        container: C,
+        fill: impl FnOnce(&Self, C) -> napi::Result<()>,
+    ) -> napi::Result<()> {
+        EscapableHandleScope::with(self.env, container, |_scope, container| {
+            fill(self, container)
+        })
+    }
+
+    /// Frees the merge data of the source of a finished merge, unless an anchor lets it be merged
+    /// again. It was withheld from [`release_merge_source`](HostBuilder::release_merge_source), as
+    /// were the mappings of a sequence, which are freed with it.
+    fn release_merged(&mut self, source: &Handle) {
+        let &Handle::Container(container) = source else {
             return;
         };
         if self.anchored.contains(&container) {
@@ -353,22 +383,18 @@ impl<'env> JsBuilder<'env> {
         id: MappingId,
         entries: Vec<(Handle, Handle)>,
     ) -> std::result::Result<(), LoadError> {
-        let mut object = self.mappings[id.0].object;
-        for (key, value) in &entries {
-            let value = self.js(value)?;
-            set_own(*self.env, &mut object, &property_name(key), value)?;
+        for (_, value) in &entries {
+            self.create_alias_target(value)?;
         }
+        self.in_scope(self.mappings[id.0].object, |this, mut object| {
+            for (key, value) in &entries {
+                let value = this.existing_js(value)?;
+                set_own(*this.env, &mut object, &property_name(key), value)?;
+            }
+            Ok(())
+        })?;
         self.mappings[id.0].entries = entries;
         Ok(())
-    }
-
-    /// [`release`](Self::release) on every value of a mapping.
-    fn release_values(&mut self, id: MappingId) {
-        let entries = std::mem::take(&mut self.mappings[id.0].entries);
-        for (_, value) in &entries {
-            self.release(value);
-        }
-        self.mappings[id.0].entries = entries;
     }
 
     /// Checks the key of a pair or a set member against the ones before it in the same container.
@@ -561,6 +587,14 @@ impl HostBuilder for JsBuilder<'_> {
         Ok(Handle::Null)
     }
 
+    fn release_merge_source(&mut self, node: &Handle) {
+        match *node {
+            Handle::Container(Container::Mapping(id)) => self.mappings[id.0].entries = Vec::new(),
+            Handle::Container(Container::Sequence(id)) => self.sequences[id.0].items = Vec::new(),
+            _ => {}
+        }
+    }
+
     fn scalar(
         &mut self,
         value: &str,
@@ -633,17 +667,16 @@ impl HostBuilder for JsBuilder<'_> {
         let length = u32::try_from(children.len()).map_err(|_| {
             napi::Error::from_reason("array too large for JavaScript (max 2^32 elements)")
         })?;
-        let mut array = self.array(id, length)?;
-        for (index, child) in (0..length).zip(&children) {
-            let value = self.js(child)?;
-            array.set_element(index, value)?;
-        }
-        // A sequence inside a sequence is no merge source.
+        let array = self.array(id, length)?;
         for child in &children {
-            if matches!(child, Handle::Container(Container::Sequence(_))) {
-                self.release(child);
-            }
+            self.create_alias_target(child)?;
         }
+        self.in_scope(array, |this, mut array| {
+            for (index, child) in (0..length).zip(&children) {
+                array.set_element(index, this.existing_js(child)?)?;
+            }
+            Ok(())
+        })?;
         let Sequence {
             items, has_scalar, ..
         } = &mut self.sequences[id.0];
@@ -680,18 +713,11 @@ impl HostBuilder for JsBuilder<'_> {
         else {
             let explicit: Vec<_> = explicit.collect();
             self.fill_mapping(id, explicit)?;
-            self.release_values(id);
             return Ok(());
         };
 
         let explicit: Vec<_> = explicit.collect();
-        let children: Vec<Handle> = explicit
-            .iter()
-            .map(|(_, value)| value)
-            .chain([&merge])
-            .filter(|child| !child.is_scalar())
-            .cloned()
-            .collect();
+        let source = merge.clone();
         let mut entries = Entries {
             sequences: &self.sequences,
             mappings: &self.mappings,
@@ -713,9 +739,7 @@ impl HostBuilder for JsBuilder<'_> {
         })?;
         let merged = entries.pairs;
         self.fill_mapping(id, merged)?;
-        for child in &children {
-            self.release(child);
-        }
+        self.release_merged(&source);
         Ok(())
     }
 
@@ -726,15 +750,13 @@ impl HostBuilder for JsBuilder<'_> {
         _document: DocumentIndex,
     ) -> std::result::Result<(), LoadError> {
         self.recycle(keys.seen);
-        let names: Vec<_> = members
-            .iter()
-            .filter(|(member, _)| member.is_scalar())
-            .map(|(member, _)| property_name(member).into_owned())
-            .collect();
-        let mut object = self.sets[id.0];
-        for name in names {
-            set_own(*self.env, &mut object, &name, Null.into_unknown(self.env)?)?;
-        }
+        self.in_scope(self.sets[id.0], |this, mut object| {
+            for (member, _) in members.iter().filter(|(member, _)| member.is_scalar()) {
+                let null = Null.into_unknown(this.env)?;
+                set_own(*this.env, &mut object, &property_name(member), null)?;
+            }
+            Ok(())
+        })?;
         Ok(())
     }
 }
