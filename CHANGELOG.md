@@ -21,11 +21,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Node.js `unsafe_code` suppressions use `#[expect]` (#725, #960)
 - Node.js and Python parallel parsing record events in half the memory (#897, #954)
 - Node.js loaders no longer allocate for strings of up to 22 bytes (#902, #954)
-- `parseParallelAsync` peaks at about 1.1-1.4x of `safeLoadAll` memory growth, down from 1.55-2.0x (#948, #969, #970, #PR)
+- `parseParallelAsync` peaks at about 1.1-1.4x of `safeLoadAll` memory growth, down from 1.55-2.0x (#948, #969, #970, #984)
 - The Windows-only `win_acl` module suppresses `unsafe_code` with `#[expect]` (#958, #969)
-- Node.js loaders release merge data and per-container handles early, which lowers peak memory by about 13% or more on large inputs (#970, #974, #PR)
-- Core: new provided method `HostBuilder::release_merge_source` (#970, #PR)
-- CI: the Rust unit tests of the Node.js crate run with `mise run test:nodejs` (#976, #PR)
+- Node.js loaders release merge data and per-container handles early, which lowers peak memory by about 13% or more on large inputs (#970, #974, #984)
+- Core: new provided method `HostBuilder::release_merge_source` (#970, #984)
+- CI: the Rust unit tests of the Node.js crate run with `mise run test:nodejs` (#976, #984)
 
 ### Fixed
 
