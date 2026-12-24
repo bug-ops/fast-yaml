@@ -400,7 +400,7 @@ impl Compiled {
             reason,
         };
         if let Some(budget) = patterns {
-            budget.charge(&schema).map_err(&costly)?;
+            budget.charge(&schema).map_err(costly)?;
         }
         let ids = ids::DeclaredIds::new(&schema);
         if let Ok(served) = referencing::uri::from_str(&uri) {

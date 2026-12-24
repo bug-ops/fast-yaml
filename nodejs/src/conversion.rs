@@ -8,6 +8,7 @@ use fast_yaml_core::{
     HostWalker, Step, Value, walk_host,
 };
 use napi::{Result as NapiResult, bindgen_prelude::*};
+use std::str::FromStr;
 
 use crate::text::read_text;
 
@@ -381,10 +382,10 @@ enum Brand {
     None,
 }
 
-impl TryFrom<&str> for Brand {
-    type Error = napi::Error;
+impl FromStr for Brand {
+    type Err = napi::Error;
 
-    fn try_from(name: &str) -> NapiResult<Self> {
+    fn from_str(name: &str) -> NapiResult<Self> {
         match name {
             "Set" => Ok(Self::Keyed(KeyedKind::Set)),
             "Map" => Ok(Self::Keyed(KeyedKind::Map)),
@@ -910,7 +911,7 @@ impl<'a> KeyedCollections<'a> {
 
 /// Runs a brand probe; `apply`, so an exception of a proxy trap reaches the caller unchanged.
 fn read_brand<'a>(probe: &BrandProbe<'a>, object: Object<'a>) -> NapiResult<Brand> {
-    Brand::try_from(probe.apply(object, FnArgs::from((object,)))?.as_str())
+    probe.apply(object, FnArgs::from((object,)))?.parse()
 }
 
 /// Integral numbers within the exact `f64` range become integers; the rest stay floats.
@@ -948,16 +949,16 @@ mod tests {
 
     #[test]
     fn brand_names_convert_and_unknown_is_an_error() {
-        assert_matches!(Brand::try_from("Set"), Ok(Brand::Keyed(KeyedKind::Set)));
-        assert_matches!(Brand::try_from("Map"), Ok(Brand::Keyed(KeyedKind::Map)));
-        assert_matches!(Brand::try_from("None"), Ok(Brand::None));
+        assert_matches!("Set".parse::<Brand>(), Ok(Brand::Keyed(KeyedKind::Set)));
+        assert_matches!("Map".parse::<Brand>(), Ok(Brand::Keyed(KeyedKind::Map)));
+        assert_matches!("None".parse::<Brand>(), Ok(Brand::None));
         assert_matches!(
-            Brand::try_from("Buffer"),
+            "Buffer".parse::<Brand>(),
             Ok(Brand::Unsupported(Unsupported::Buffer))
         );
-        assert_matches!(Brand::try_from("Boxed"), Ok(Brand::Boxed));
-        assert_matches!(Brand::try_from("Date"), Ok(Brand::Date));
-        assert!(Brand::try_from("Unknown").is_err());
+        assert_matches!("Boxed".parse::<Brand>(), Ok(Brand::Boxed));
+        assert_matches!("Date".parse::<Brand>(), Ok(Brand::Date));
+        assert!("Unknown".parse::<Brand>().is_err());
     }
 
     #[test]
