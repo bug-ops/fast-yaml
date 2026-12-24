@@ -369,7 +369,7 @@ pub(crate) fn check_output_len(len: usize) -> PyResult<()> {
 ///     Every alias is the very object of its anchor; a recursive alias (`&a [*a]`) builds a cycle.
 ///
 /// Raises:
-///     `ValueError`: If the YAML is invalid or input exceeds size limit (100MB), or it holds
+///     `ValueError`: If the YAML is invalid or input exceeds size limit (100 MiB), or it holds
 ///         a decimal integer beyond the i64 range with more digits than `sys.get_int_max_str_digits()` (CPython's `int()` limit; `sys.set_int_max_str_digits()` raises it)
 ///
 /// Merge keys:
@@ -380,7 +380,7 @@ pub(crate) fn check_output_len(len: usize) -> PyResult<()> {
 ///     `!!set`, raises `ValueError`.
 ///
 /// Security:
-///     Maximum input size is limited to 100MB to prevent denial-of-service attacks.
+///     Maximum input size is limited to 100 MiB to prevent denial-of-service attacks.
 ///
 /// Example:
 ///     >>> import `fast_yaml`
@@ -419,14 +419,14 @@ fn safe_load(
 ///     A list of parsed YAML documents
 ///
 /// Raises:
-///     `ValueError`: If the YAML is invalid, input exceeds size limit (100MB), a limit is out of range, or it holds
+///     `ValueError`: If the YAML is invalid, input exceeds size limit (100 MiB), a limit is out of range, or it holds
 ///         a decimal integer beyond the i64 range with more digits than `sys.get_int_max_str_digits()` (CPython's `int()` limit; `sys.set_int_max_str_digits()` raises it)
 ///
 /// Merge keys:
 ///     Resolved per document with the same rules as `safe_load`.
 ///
 /// Security:
-///     Maximum input size is limited to 100MB to prevent denial-of-service attacks.
+///     Maximum input size is limited to 100 MiB to prevent denial-of-service attacks.
 ///
 /// Example:
 ///     >>> import `fast_yaml`
@@ -663,11 +663,11 @@ fn safe_dump_to(
 ///
 /// Raises:
 ///     TypeError: If any object cannot be serialized
-///     ValueError: If total output size exceeds 100MB limit, or an int has more digits than
+///     ValueError: If total output size exceeds 100 MiB limit, or an int has more digits than
 ///         `sys.get_int_max_str_digits()` (CPython's limit; `sys.set_int_max_str_digits()` raises it)
 ///
 /// Security:
-///     Maximum output size is limited to 100MB to prevent memory exhaustion.
+///     Maximum output size is limited to 100 MiB to prevent memory exhaustion.
 ///
 /// Example:
 ///     >>> import fast_yaml
@@ -730,7 +730,7 @@ fn safe_dump_all(
 ///     The parsed YAML document as Python objects
 ///
 /// Raises:
-///     ValueError: If the YAML is invalid, input exceeds size limit (100MB), or it holds
+///     ValueError: If the YAML is invalid, input exceeds size limit (100 MiB), or it holds
 ///         a decimal integer beyond the i64 range with more digits than `sys.get_int_max_str_digits()` (CPython's `int()` limit; `sys.set_int_max_str_digits()` raises it)
 ///
 /// Merge keys:
@@ -788,7 +788,7 @@ fn load(
 ///     A list of parsed YAML documents
 ///
 /// Raises:
-///     ValueError: If the YAML is invalid, input exceeds size limit (100MB), or it holds
+///     ValueError: If the YAML is invalid, input exceeds size limit (100 MiB), or it holds
 ///         a decimal integer beyond the i64 range with more digits than `sys.get_int_max_str_digits()` (CPython's `int()` limit; `sys.set_int_max_str_digits()` raises it)
 ///
 /// Example:
