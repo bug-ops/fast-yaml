@@ -262,7 +262,7 @@ cargo clippy --workspace --all-targets --all-features -- -D warnings
 
 The project uses workspace-level lint configuration in root `Cargo.toml`:
 
-- `unsafe_code = "deny"` - Unsafe code denied by default. `unsafe_code` items use `#[expect(unsafe_code, reason = "...")]` where the lint fires, with SAFETY documentation; `#[allow]` stays only on the Windows-only `win_acl` module. Every lint-level `unsafe_code` occurrence must also be listed in `scripts/unsafe-allow.allowlist`; the `lint:unsafe-allow` task fails on any difference, so edit the allowlist in the same PR
+- `unsafe_code = "deny"` - Unsafe code denied by default. `unsafe_code` items use `#[expect(unsafe_code, reason = "...")]` where the lint fires, with SAFETY documentation. Every lint-level `unsafe_code` occurrence must also be listed in `scripts/unsafe-allow.allowlist`; the `lint:unsafe-allow` task fails on any difference, so edit the allowlist in the same PR
 - `allow_attributes = "warn"` and `allow_attributes_without_reason = "warn"` - Use `#[expect(lint, reason = "...")]` instead of `#[allow]`; keep `#[allow]` only where `expect` would be unfulfilled in some build
 - `.github/CODEOWNERS` names owners for the allowlist and its script, `.config/mise/` and `.github/workflows/`; Code Owners review is enforced once the repository ruleset requires it
 - `missing_docs = "warn"` - Public items should be documented

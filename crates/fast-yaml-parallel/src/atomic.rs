@@ -9,11 +9,7 @@ use std::path::{Path, PathBuf};
 
 mod error;
 #[cfg(windows)]
-#[expect(
-    clippy::allow_attributes,
-    reason = "the attribute below is pinned verbatim by the allowlist in scripts/"
-)]
-#[allow(unsafe_code, reason = "Win32 calls; SAFETY at each block")]
+#[expect(unsafe_code, reason = "Win32 calls; SAFETY at each block")]
 mod win_acl;
 
 pub use error::AtomicWriteError;

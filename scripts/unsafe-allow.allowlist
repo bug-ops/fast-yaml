@@ -1,8 +1,8 @@
-Cargo.toml	# "deny", not "forbid": local #[expect(unsafe_code, reason)]; #[allow] only on the Windows-only win_acl module	
+Cargo.toml	# "deny", not "forbid": local #[expect(unsafe_code, reason)] allows documented exceptions	
 Cargo.toml	unsafe_code = "deny"	
 crates/fast-yaml-core/src/lib.rs	#![forbid(unsafe_code)]	
 crates/fast-yaml-linter/src/lib.rs	#![forbid(unsafe_code)]	
-crates/fast-yaml-parallel/src/atomic.rs	#[allow(unsafe_code, reason = "Win32 calls; SAFETY at each block")]	mod win_acl;
+crates/fast-yaml-parallel/src/atomic.rs	#[expect(unsafe_code, reason = "Win32 calls; SAFETY at each block")]	mod win_acl;
 crates/fast-yaml-parallel/src/lib.rs	#![cfg_attr(not(windows), forbid(unsafe_code))]	
 crates/fast-yaml-parallel/src/lib.rs	#![cfg_attr(windows, deny(unsafe_code))]	
 nodejs/src/parallel.rs	#[expect(unsafe_code, reason = "calls to_static; SAFETY comment at the call")]	fn resolve(&mut self, env: Env, output: Self::Output) -> napi::Result<Self::JsValue> {

@@ -20,6 +20,7 @@ use jsonschema::{Draft, Registry, Retrieve, Uri};
 use referencing::uri;
 use serde_json::Value as Json;
 
+use super::failures::EveryUri;
 use super::{percent_decode, read_bounded};
 use crate::echo::{MESSAGE_LIMIT, echo};
 
@@ -125,7 +126,7 @@ impl DeclaredIds {
         // A failure is the one the build reports, and leaves what was read
         let _ = Registry::new()
             .draft(draft)
-            .retriever(Arc::new(EveryUri(files)) as Arc<dyn Retrieve>)
+            .retriever(Arc::new(EveryUri::new(files)) as Arc<dyn Retrieve>)
             .add(uri, draft.create_resource(schema.clone()))
             .and_then(jsonschema::RegistryBuilder::prepare);
     }
@@ -157,6 +158,18 @@ impl DeclaredIds {
                 id: id.to_owned(),
                 file,
             })
+        })
+    }
+
+    /// Of the `$ref`s, `$id`s and `$schema`s of the files served that are no URI reference, the
+    /// failure of the one that sorts first by its file and then its text.
+    ///
+    /// A build stops at whichever it gets to first, and reads what a pointer leads to in another
+    /// file for the one pointer it happened to retrieve the file for, while this follows all.
+    pub(super) fn unreadable(&self, root_file: &Path, root: &Json) -> Option<referencing::Error> {
+        self.with_documents(root_file, root, |documents| {
+            let walk = walk_documents(documents, self.default_draft);
+            walk.unreadable.map(|(_, _, error)| error)
         })
     }
 
@@ -237,22 +250,6 @@ fn compare_documents(documents: &[SchemaDocument<'_>], default_draft: Draft) -> 
         }
     }
     found
-}
-
-/// Serves an empty schema for what the inner retriever refuses, so that no reference stops the
-/// registry from reading the others.
-struct EveryUri<R>(R);
-
-impl<R: Retrieve> Retrieve for EveryUri<R> {
-    fn retrieve(
-        &self,
-        uri: &Uri<String>,
-    ) -> Result<Json, Box<dyn std::error::Error + Send + Sync>> {
-        Ok(self
-            .0
-            .retrieve(uri)
-            .unwrap_or_else(|_| Json::Object(serde_json::Map::new())))
-    }
 }
 
 /// A value of a file, the draft in force above it and the URI the file was reached by.
@@ -373,6 +370,8 @@ struct Walk<'a> {
     followed: HashSet<(ResourceId, Pointer)>,
     /// The values read, per URI their file was reached by.
     walked: HashSet<(*const Json, usize)>,
+    /// The first reference that is no URI reference, by file and text, and why.
+    unreadable: Option<(&'a Path, String, referencing::Error)>,
 }
 
 impl<'a> Walk<'a> {
@@ -433,14 +432,35 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// Takes note of a `$ref` in a value of `base`, if it ends in a JSON pointer.
-    fn refer(&mut self, base: Base, reference: &str) {
+    /// `reference` of `file` resolved inside `base`, noted if it is no URI reference.
+    fn resolve(
+        &mut self,
+        base: ResourceId,
+        reference: &str,
+        file: &'a Path,
+    ) -> Option<Uri<String>> {
+        let base = Arc::clone(&self.get_mut(base).base);
+        match uri::resolve_against(&base.borrow(), reference) {
+            Ok(target) => Some(target),
+            Err(error) => {
+                let earlier = |(first, text, _): &(&Path, String, _)| {
+                    (file, reference) < (*first, text.as_str())
+                };
+                if self.unreadable.as_ref().is_none_or(earlier) {
+                    self.unreadable = Some((file, reference.to_owned(), error));
+                }
+                None
+            }
+        }
+    }
+
+    /// Takes note of a `$ref` in a value of `base` in `file`, if it ends in a JSON pointer.
+    fn refer(&mut self, base: Base, reference: &str, file: &'a Path) {
         // A local one is not resolved, which would copy the URI of the base for each
         let (target, fragment) = if let Some(fragment) = reference.strip_prefix('#') {
             (None, fragment.to_owned())
         } else {
-            let base = Arc::clone(&self.get_mut(base.ids).base);
-            let Ok(mut target) = uri::resolve_against(&base.borrow(), reference) else {
+            let Some(mut target) = self.resolve(base.ids, reference, file) else {
                 return;
             };
             let Some(fragment) = target.fragment().map(|f| f.as_str().to_owned()) else {
@@ -480,7 +500,11 @@ impl<'a> Walk<'a> {
                 base = Base::of(self.declare(Arc::new(uri), at));
             }
             if let Some(reference) = at.schema.get("$ref").and_then(Json::as_str) {
-                self.refer(base, reference);
+                self.refer(base, reference, at.file);
+            }
+            // `referencing` resolves a dialect too; a bundled one is a URI and notes nothing
+            if let Some(dialect) = at.schema.get("$schema").and_then(Json::as_str) {
+                self.resolve(base.ids, dialect, at.file);
             }
             pending.extend(
                 at.draft
@@ -498,7 +522,7 @@ impl<'a> Walk<'a> {
         if id.starts_with('#') {
             return None;
         }
-        uri::resolve_against(&self.get_mut(base).base.borrow(), id).ok()
+        self.resolve(base, id, at.file)
     }
 
     /// Reads where the pointers lead: a schema found there can declare the URI others wait for.

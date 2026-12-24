@@ -22,13 +22,14 @@ use crate::workers::WorkerCount;
 
 /// Input bytes of consecutive chunks recorded by one task into one tape: one task per tiny
 /// document would cost more than recording it, and one tape each would scatter the heap.
-const BATCH_BYTES: usize = 4 * 1024;
+pub const BATCH_BYTES: usize = 4 * 1024;
 
 /// Input bytes recorded and not yet replayed; a larger batch is only recorded alone.
 const WINDOW_BYTES: usize = 256 * 1024;
 
-/// Tape bytes of one slice of a chunk above the window.
-const SLICE_BYTES: NonZeroUsize = NonZeroUsize::new(4 * 1024 * 1024).unwrap();
+/// Tape bytes of one slice of a chunk above the window. The replay starts after the first slice, so
+/// a larger one delays it while the rest of the chunk could already be recorded.
+const SLICE_BYTES: NonZeroUsize = NonZeroUsize::new(640 * 1024).unwrap();
 
 /// Bounds of the number of batches recorded and not yet replayed.
 const MIN_WINDOW: usize = 8;
@@ -181,7 +182,7 @@ fn window(workers: WorkerCount) -> usize {
 
 /// Splits the first batch off `chunks`, with its input bytes: consecutive chunks of at most
 /// `limit` bytes together, or a single larger one.
-fn take_batch<'c, 'a>(chunks: &mut &'c [Chunk<'a>], limit: usize) -> (&'c [Chunk<'a>], usize) {
+pub fn take_batch<'c, 'a>(chunks: &mut &'c [Chunk<'a>], limit: usize) -> (&'c [Chunk<'a>], usize) {
     let mut bytes = 0;
     let len = chunks
         .iter()

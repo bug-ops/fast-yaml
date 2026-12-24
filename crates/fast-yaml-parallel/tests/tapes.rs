@@ -416,7 +416,7 @@ fn an_empty_input_is_replayed_even_when_a_direct_load_is_allowed() {
 /// A stream with a document above the byte window of the pipeline, which is recorded and replayed
 /// slice by slice, between small ones.
 fn around_a_large_document(tail: &str) -> String {
-    let large = "- [a, 1]\n".repeat(32 * 1024);
+    let large = "- [a, 1]\n".repeat(48 * 1024);
     format!("---\nfirst\n---\n{large}{tail}---\nb\n---\nc\n---\nd\n")
 }
 

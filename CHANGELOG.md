@@ -19,11 +19,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Release: the musl wheel smoke image uses uv 0.14.0 and the version gate checks its pin (#951, #960)
 - mise: every Python leg sets `UV_PYTHON` (#953, #960)
 - Node.js `unsafe_code` suppressions use `#[expect]` (#725, #960)
-- Node.js and Python parallel parsing record events in half the memory; `parseParallelAsync` peaks at 1.5-1.8x of `safeLoadAll` instead of 2-2.4x (#897, #954)
+- Node.js and Python parallel parsing record events in half the memory (#897, #954)
 - Node.js loaders no longer allocate for strings of up to 22 bytes (#902, #954)
+- `parseParallelAsync` peak memory growth over `safeLoadAll` drops from 1.55-2.0x to 1.17-1.34x (#948)
+- The Windows-only `win_acl` module suppresses `unsafe_code` with `#[expect]` (#958)
 
 ### Fixed
 
+- Linter: a schema with several failing `$ref`s reports the same one on every run, unless the referenced files total more than 4 MiB (#959)
+- Parallel: the `Config` docs state the input size limits in MiB (#956)
 - Linter: a discovered schema accepts valid files past the static application bound when what validation reads stays within it, such as deeper tagged unions (#895, #954)
 - Linter: a `$ref` to an `$id` embedded in a referenced schema file resolves, unless the referenced files total more than 4 MiB (#942, #954)
 - Linter: relative ids under two bases are no longer refused, and copies of one id that differ in key order print with sorted keys (#943, #954)

@@ -76,8 +76,7 @@ proptest = { version = "1.12" }
 tempfile = { version = "3.27" }
 
 [workspace.lints.rust]
-# "deny", not "forbid": local #[expect(unsafe_code, reason)]; #[allow] only on the Windows-only win_acl module
-# Unsafe code is still denied by default but can be explicitly allowed with documentation
+# "deny", not "forbid": local #[expect(unsafe_code, reason)] allows documented exceptions
 unsafe_code = "deny"
 missing_docs = "warn"
 

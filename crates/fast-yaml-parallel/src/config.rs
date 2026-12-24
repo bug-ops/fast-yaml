@@ -32,7 +32,7 @@ pub const MIN_PARALLEL_ITEMS: usize = 4;
 ///
 /// To prevent denial-of-service attacks and resource exhaustion:
 /// - Maximum threads: [`WorkerCount::MAX`](crate::WorkerCount::MAX) (128)
-/// - Maximum input size: 100MB (configurable via [`with_max_input_bytes`](Config::with_max_input_bytes))
+/// - Maximum input size: 100 MiB (configurable via [`with_max_input_bytes`](Config::with_max_input_bytes))
 /// - Maximum documents per input: 100 000 (`ParseLimits::max_documents`, via [`with_parse_limits`](Config::with_parse_limits))
 ///
 /// # Examples
@@ -50,7 +50,7 @@ pub struct Config {
     /// How many threads run the work
     pub(crate) workers: Workers,
 
-    /// Maximum input size (`DoS` protection, default: 100MB)
+    /// Maximum input size (`DoS` protection, default: 100 MiB)
     pub(crate) max_input_bytes: MaxInputBytes,
 
     /// Sequential threshold: use sequential for small inputs (default: 4KB)
@@ -113,7 +113,7 @@ impl Config {
     /// Sets maximum input size in bytes.
     ///
     /// Input exceeding this size will be rejected; files are checked before being read.
-    /// Default: 100MB
+    /// Default: 100 MiB
     ///
     /// # Security
     ///
@@ -126,7 +126,7 @@ impl Config {
     /// use fast_yaml_parallel::Config;
     ///
     /// let config = Config::new()
-    ///     .with_max_input_bytes(MaxInputBytes::new(200 * 1024 * 1024).unwrap()); // 200MB
+    ///     .with_max_input_bytes(MaxInputBytes::new(200 * 1024 * 1024).unwrap()); // 200 MiB
     /// ```
     #[must_use]
     pub const fn with_max_input_bytes(mut self, max: MaxInputBytes) -> Self {
