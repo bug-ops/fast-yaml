@@ -56,7 +56,7 @@ related:
 | Python Quality Checks | `lint:python`, `fmt:check:python`, `audit:python` | `python uv` |
 | NodeJS Quality Checks | `fmt:check:nodejs`, `audit:nodejs`, `lint:nodejs` | `node pnpm` |
 | Test Python | `test:python` (`MISE_ENV` py312 / py315 / py315t / py314t) | `python uv` |
-| Test NodeJS | `test:nodejs` (`MISE_ENV=node22` / `node26` on those legs; unset otherwise); Node 24 on Linux also `check:node-package` | `node pnpm` |
+| Test NodeJS | `test:nodejs`: crate unit tests, then `vitest` (`MISE_ENV=node22` / `node26` on those legs; unset otherwise); Node 24 on Linux also `check:node-package` | `node pnpm` |
 | Python / NodeJS Coverage | `coverage:python` / `coverage:nodejs` | per job |
 | NodeJS Build | `release:nodejs` | `node pnpm` |
 | Check MSRV | `msrv` (stable from rustup; cargo-hack installs the `rust-version` toolchain) | `github:taiki-e/cargo-hack` |
@@ -72,6 +72,7 @@ Install ids are load-bearing: `MISE_TASK_RUN_AUTO_INSTALL=false` makes a mismatc
 |----|------|--------|--------------|
 | FR-004, FR-022 | install step | all mise jobs | verified on Linux, macOS and Windows (run 41342007315) |
 | FR-006, FR-023 | `test:python`, `test:nodejs` | Test Python, Test NodeJS | `mise install --locked --dry-run` per env locally; `node22` verified in run 41342007315; the `py312`, `py315`, `py315t`, `py314t` and `node26` legs are not yet verified in CI |
+| FR-065 | `test:nodejs` | Test NodeJS | `accept_976_nodejs_unit_tests.rs`; unit tests run on macOS arm64 and in a Linux arm64 container, the Windows leg first runs them in CI |
 | FR-011 | every task | the replaced job | by comparison with the pre-#669 workflow |
 | FR-012 | `ci` | none (local only) | local `mise run ci`; not run in CI |
 | FR-014, FR-016 | `build:*` | Test Python, Test NodeJS | by inspection |

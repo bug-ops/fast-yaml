@@ -104,6 +104,7 @@ Requirement ids are unique across this spec and are never reused or suffixed: a 
 | FR-015 | THE binding test tasks (`test:python`, `test:nodejs`) SHALL set `FY_BIN` to the debug `fy` binary, with `.exe` on Windows (verified on windows-latest, run 41342007315); the `coverage:*` tasks run on Linux only and set it without `.exe`. | must |
 | FR-016 | THE tasks `build:python` and `build:nodejs` SHALL depend on `build:fy`, and the test and coverage tasks SHALL depend only on their own build task, so `fy` and each extension build once and not concurrently. | must |
 | FR-064 | THE `build:python` task SHALL delete `python/fast_yaml/_core*.so` and `_core*.pyd` between `uv sync` and `maturin develop`, keeping `_core.pyi`, because a stale extension of another ABI tag shadows the fresh build (#946). | must |
+| FR-065 | THE `test:nodejs` task SHALL run `cargo test -p fast-yaml-nodejs --lib --features test-panic` and then `pnpm test`, with `RUSTFLAGS="-D warnings"`, so the Rust unit tests of the binding crate, which every workspace-wide test and coverage task excludes, fail the `Test NodeJS` job (#976). | must |
 
 ### 3.3 CI integration
 

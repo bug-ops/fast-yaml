@@ -204,6 +204,19 @@ pub trait HostBuilder {
         members: Vec<(Self::Node, SourcePosition)>,
         document: DocumentIndex,
     ) -> Result<(), Self::Error>;
+
+    /// Announces that a closed container can no longer be a merge source, so a binding may drop
+    /// what it keeps only to merge it. The host value itself stays valid.
+    ///
+    /// Called at most once per container, right after its `close_*` method, when it has no anchor
+    /// and is not the value of a pending `<<`, an item of a sequence that is, or an item of an
+    /// anchored sequence. Implementors may assume that no later
+    /// [`close_mapping`](Self::close_mapping) receives it as a merge source, directly or as an item,
+    /// and must not drop what a merge of any other container needs. Never called for scalars or
+    /// aliases.
+    fn release_merge_source(&mut self, node: &Self::Node) {
+        let _ = node;
+    }
 }
 
 /// A mapping key whose value has not arrived yet.
@@ -233,6 +246,7 @@ enum Children<B: HostBuilder> {
 
 struct OpenNode<B: HostBuilder> {
     node: B::Node,
+    anchored: bool,
     children: Children<B>,
 }
 
@@ -243,7 +257,11 @@ impl<B: HostBuilder> OpenNode<B> {
             open,
             items: Vec::new(),
         };
-        Ok(Self { node, children })
+        Ok(Self {
+            node,
+            anchored: false,
+            children,
+        })
     }
 
     fn mapping(builder: &mut B) -> Result<Self, B::Error> {
@@ -254,7 +272,11 @@ impl<B: HostBuilder> OpenNode<B> {
             pairs: Vec::new(),
             key: None,
         };
-        Ok(Self { node, children })
+        Ok(Self {
+            node,
+            anchored: false,
+            children,
+        })
     }
 
     fn set(builder: &mut B) -> Result<Self, B::Error> {
@@ -264,7 +286,22 @@ impl<B: HostBuilder> OpenNode<B> {
             members: Vec::new(),
             key: None,
         };
-        Ok(Self { node, children })
+        Ok(Self {
+            node,
+            anchored: false,
+            children,
+        })
+    }
+
+    /// Whether the next value is that of a `<<` key.
+    const fn awaits_merge_value(&self) -> bool {
+        matches!(
+            self.children,
+            Children::Mapping {
+                key: Some(PendingKey::Merge(_)),
+                ..
+            }
+        )
     }
 
     fn accept(
@@ -310,7 +347,7 @@ impl<B: HostBuilder> OpenNode<B> {
     }
 
     fn close(self, builder: &mut B, document: DocumentIndex) -> Result<B::Node, B::Error> {
-        let Self { node, children } = self;
+        let Self { node, children, .. } = self;
         match children {
             Children::Sequence { open, items } => builder.close_sequence(open, items)?,
             Children::Mapping {
@@ -475,10 +512,15 @@ fn load_document<'a, B: HostBuilder>(
                 continue;
             }
             Event::SequenceEnd | Event::MappingEnd => {
-                let Some(node) = stack.pop() else {
+                let Some(open) = stack.pop() else {
                     break;
                 };
-                node.close(builder, source.document())?
+                let anchored = open.anchored;
+                let node = open.close(builder, source.document())?;
+                if !anchored && !may_still_be_merged(stack) {
+                    builder.release_merge_source(&node);
+                }
+                node
             }
             Event::DocumentEnd | Event::StreamEnd => break,
             Event::DocumentStart { .. } | Event::StreamStart => continue,
@@ -496,14 +538,29 @@ fn load_document<'a, B: HostBuilder>(
     builder.null()
 }
 
+/// Whether a `<<` can still take the container just closed inside `stack`: it is the value of a
+/// pending `<<`, an item of a sequence that is, or an item of an anchored sequence.
+fn may_still_be_merged<B: HostBuilder>(stack: &[OpenNode<B>]) -> bool {
+    let Some((parent, outer)) = stack.split_last() else {
+        return false;
+    };
+    match parent.children {
+        Children::Sequence { .. } => {
+            parent.anchored || outer.last().is_some_and(OpenNode::awaits_merge_value)
+        }
+        _ => parent.awaits_merge_value(),
+    }
+}
+
 fn push<B: HostBuilder>(
     builder: &mut B,
     stack: &mut Vec<OpenNode<B>>,
     anchors: &mut HashMap<AnchorId, B::Node>,
-    open: OpenNode<B>,
+    mut open: OpenNode<B>,
     anchor: Option<AnchorId>,
 ) {
     if let Some(id) = anchor {
+        open.anchored = true;
         anchors.insert(id, builder.share(&open.node));
     }
     stack.push(open);
