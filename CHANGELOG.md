@@ -29,9 +29,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Linter: a schema that made `jsonschema` panic is now reported as a schema load error instead of crashing `fy lint` and `fy lsp` (#980)
-- Linter: a valid schema given with `--schema` or `--config` with 4 to 64 MiB of referenced files no longer fails to load in some runs; a schema of a discovered config keeps the 4 MiB bound (#975)
-- `fy lint` batches on macOS no longer peak at about twice the memory of one file (#836)
+- Linter: a schema that made `jsonschema` panic is now reported as a schema load error instead of crashing `fy lint` and `fy lsp` (#980, #988)
+- Linter: a valid schema given with `--schema` or `--config` with 4 to 64 MiB of referenced files no longer fails to load in some runs; a schema of a discovered config keeps the 4 MiB bound (#975, #988)
+- `fy lint` batches on macOS no longer peak at about twice the memory of one file (#836, #988)
 - Linter: a valid schema that refers into one file by several JSON pointers loads on every run while its referenced files total at most 4 MiB, 64 MiB with `--schema` or `--config` since #975 (#962, #981)
 - Linter: a `$ref` in a `then` or `else` without `if` to a target that cannot be read no longer refuses a schema (#965, #981)
 - Linter: a schema load error names the same unknown meta-schema and the same refused pattern on every run, except for files behind two JSON pointers into one file (#964, #963, #981)
