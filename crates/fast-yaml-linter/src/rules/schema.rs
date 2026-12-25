@@ -17,6 +17,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::fs::{self, File};
 use std::io::Read;
+use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -64,7 +65,14 @@ const MAX_REPORTED_APPLICATIONS: usize = 2_000_000;
 /// half of the file bounds, as the file is listed twice.
 const MAX_LISTING_APPLICATIONS: usize = MAX_FILE_APPLICATIONS / 2;
 const MAX_LISTING_SCAN_BYTES: usize = MAX_FILE_SCAN_BYTES / 2;
-/// Most bytes of referenced files read after a failed build, to find a duplicate id.
+/// Most bytes of referenced files read again after a failed build, to resolve what it did not and
+/// to find a duplicate id.
+const MAX_RECOVERY_BYTES: u64 = 16 * MAX_SCHEMA_BYTES;
+/// [`MAX_RECOVERY_BYTES`] of a confined schema, which a checked-out project chooses, so that
+/// recovering it takes no more memory than before (#975).
+const MAX_CONFINED_RECOVERY_BYTES: u64 = MAX_SCHEMA_BYTES;
+/// Most bytes of referenced files for which the failing `$ref` to report is sought, which reads
+/// and crawls them several times.
 const MAX_REREAD_BYTES: u64 = MAX_SCHEMA_BYTES;
 /// jsonschema keeps a copy of the instance, path and pattern per failed combinator branch.
 const MAX_LISTED_BYTES: usize = 1 << 30;
@@ -126,7 +134,8 @@ pub enum SchemaError {
         source: serde_json::Error,
     },
     /// The schema does not compile, including a `$ref` that is refused and an `$id` that two
-    /// different schemas are declared under, in one of its files or in two.
+    /// different schemas are declared under, in one of its files or in two, and a schema that
+    /// makes the validator panic.
     ///
     /// Of several `$ref`s that fail, the one whose URI sorts first is reported, and of several
     /// unknown meta-schemas, that of the file that sorts first.
@@ -170,7 +179,9 @@ pub enum SchemaError {
 /// budgets, and the walks that mark what they cover are charged by the schemas they visit and
 /// by every member name or item they read there. A schema whose patterns would need more than
 /// 512 MiB to compile and match, or a pattern that no bounded state machine can search, is
-/// refused at load, the files it references included.
+/// refused at load, the files it references included. After a failed first build, what the
+/// referenced files hold is resolved only while they total at most 4 MiB, not the 64 MiB of a
+/// schema that is not confined.
 ///
 /// # Examples
 ///
@@ -230,7 +241,7 @@ impl SchemaFile {
 ///
 /// An `$id` embedded in a referenced file resolves too, unless only a JSON pointer leads to it,
 /// as one under a keyword that holds no subschema, which the refusal then says, or the
-/// referenced files total more than 4 MiB.
+/// referenced files total more than 64 MiB, 4 MiB for a confined schema.
 pub struct Schema {
     validator: Validator,
     /// Set for a confined schema only, whose work per file is budgeted.
@@ -395,6 +406,11 @@ impl Compiled {
         let root = canonical.parent().map_or_default(Path::to_owned);
         let uri = file_uri(canonical);
         let confined = patterns.is_some();
+        let recovery_bytes = if confined {
+            MAX_CONFINED_RECOVERY_BYTES
+        } else {
+            MAX_RECOVERY_BYTES
+        };
         let costly = |reason: String| SchemaError::Costly {
             path: path.to_owned(),
             reason,
@@ -414,34 +430,28 @@ impl Compiled {
         };
         let cache = PatternCache::new();
         let built = compile(&schema, &uri, files, &cache, None);
-        // Which files a failed build has read depends on the order of retrieval
-        let mut read = 0;
-        let all_read = if built.is_err() {
-            read = read_rest(&ids, &uri, &schema, &root, confined);
-            // Which refusal for cost the build met first depends on the order of retrieval too
-            if let Some(budget) = patterns
-                && let Some(reason) = first_refusal(&ids, &uri, &schema, &root, &budget.fresh())
-                    .or_else(|| budget.refusal())
-            {
-                return Err(costly(reason));
-            }
-            read <= MAX_REREAD_BYTES
+        let mut read = if built.is_err() {
+            read_after_failure(&ids, &uri, &schema, &root, patterns).map_err(costly)?
         } else {
-            true
+            0
         };
+        let all_read = read <= recovery_bytes;
         // An id embedded in a referenced file resolves only once that file is registered, and
         // whichever of two reordered copies is kept, it prints alike once the keys are sorted
         let mut known = Vec::new();
         let mut rebuilt = false;
+        let mut seek_first = read <= MAX_REREAD_BYTES;
         let mut built = built;
         // The second turn is for the files that the crawl of `referencing` passes over
         for completed in [false, true] {
-            if completed
-                && !(rebuilt
+            if completed {
+                let declared = rebuilt
                     && is_unretrievable(&built)
-                    && missing::declare(&ids, &uri, &schema, &root, &mut read))
-            {
-                break;
+                    && missing::declare(&ids, &uri, &schema, &root, &mut read, recovery_bytes);
+                if !declared {
+                    break;
+                }
+                seek_first = read <= MAX_REREAD_BYTES;
             }
             // Before the compile error, which can depend on the file that was kept
             let reordered = match all_read.then(|| ids.compare(canonical, &schema)) {
@@ -479,7 +489,7 @@ impl Compiled {
                 schema: &schema,
                 uri: &uri,
                 known: &known,
-                all_read,
+                seek_first,
                 rebuilt,
             };
             SchemaError::Compile {
@@ -535,8 +545,31 @@ impl Compiled {
     }
 }
 
+/// Reads what a failed build left unread of the files of `schema`, the document at `uri`, as
+/// which it had read depends on the order of retrieval, and returns the bytes read. `Err` is what
+/// `patterns`, the budget of a confined schema, refuses.
+fn read_after_failure(
+    ids: &ids::DeclaredIds,
+    uri: &str,
+    schema: &Json,
+    root: &Path,
+    patterns: Option<&PatternBudget>,
+) -> Result<u64, String> {
+    let read = read_rest(ids, uri, schema, root, patterns.is_some());
+    // Which refusal for cost the build met first depends on the order of retrieval too
+    if let Some(budget) = patterns
+        && let Some(reason) =
+            first_refusal(ids, uri, schema, root, &budget.fresh()).or_else(|| budget.refusal())
+    {
+        return Err(reason);
+    }
+    Ok(read)
+}
+
 /// Compiles `schema`, the document at `uri`, reading what is not in `registry` through `files`.
 /// A confined schema is one whose files are charged for their patterns.
+///
+/// A panic of the build is returned as an error.
 fn compile(
     schema: &Json,
     uri: &str,
@@ -560,7 +593,13 @@ fn compile(
             PatternOptions::fancy_regex().backtrack_limit(REGEX_BACKTRACK_LIMIT),
         )
     };
-    options.build(schema)
+    // `referencing` merges the anchors of two declarations of one URI, which `jsonschema` panics
+    // on (#980). What the build shares with later ones recovers from poisoning.
+    panic::catch_unwind(AssertUnwindSafe(|| options.build(schema))).unwrap_or_else(|_| {
+        Err(ValidationError::custom(
+            "the validator failed on this schema; look for an $id or $anchor declared twice",
+        ))
+    })
 }
 
 /// How the patterns of a confined schema are matched.
@@ -678,8 +717,8 @@ struct Builds<'a> {
     schema: &'a Json,
     uri: &'a str,
     known: &'a [(String, Resource)],
-    /// Whether the files total at most [`MAX_REREAD_BYTES`].
-    all_read: bool,
+    /// Whether the files read total at most [`MAX_REREAD_BYTES`].
+    seek_first: bool,
     /// Whether it was [`build_known`], and not [`compile`] with nothing registered.
     rebuilt: bool,
 }
@@ -699,7 +738,7 @@ impl Builds<'_> {
         // Which of several failing references stopped it depends on the order of retrieval.
         // Telling the first reads every file, which is done only up to the cap on reading again
         let first = stopped
-            .filter(|_| self.all_read)
+            .filter(|_| self.seek_first)
             .and_then(|stopped| match stopped {
                 referencing::Error::Unretrievable { .. } => self.first_unretrievable(root),
                 referencing::Error::InvalidUri(_) => ids.unreadable(canonical, self.schema),
@@ -763,7 +802,7 @@ fn unretrievable_uri(error: &referencing::Error) -> Option<&str> {
 
 /// Reads the files that a failed build did not get to, so that which ids are declared does not
 /// depend on the order of retrieval, and returns the bytes read. Reading stops past
-/// [`MAX_REREAD_BYTES`] unless `every` file is needed, as for the pattern budget of a confined
+/// [`MAX_RECOVERY_BYTES`] unless `every` file is needed, as for the pattern budget of a confined
 /// schema.
 fn read_rest(ids: &ids::DeclaredIds, uri: &str, schema: &Json, root: &Path, every: bool) -> u64 {
     let read = Arc::new(AtomicU64::new(0));
@@ -773,7 +812,7 @@ fn read_rest(ids: &ids::DeclaredIds, uri: &str, schema: &Json, root: &Path, ever
         ids: Some(ids.clone()),
         read: Some(Reads {
             bytes: Arc::clone(&read),
-            last: if every { u64::MAX } else { MAX_REREAD_BYTES },
+            last: if every { u64::MAX } else { MAX_RECOVERY_BYTES },
         }),
     };
     ids.declare_rest(uri, schema, files);
@@ -2169,16 +2208,16 @@ mod tests {
         let schema = serde_json::json!({"allOf": [{"$ref": "urn:aaa"}, {"$ref": "urn:zzz"}]});
         let ids = ids::DeclaredIds::new(&schema);
         let error = jsonschema::validator_for(&serde_json::json!({"$ref": "urn:zzz"})).unwrap_err();
-        for (all_read, named) in [(true, "urn:aaa"), (false, "urn:zzz")] {
+        for (seek_first, named) in [(true, "urn:aaa"), (false, "urn:zzz")] {
             let builds = Builds {
                 schema: &schema,
                 uri: &uri,
                 known: &[],
-                all_read,
+                seek_first,
                 rebuilt: false,
             };
             let message = builds.message(&error, dir.path(), &ids, &canonical, false);
-            assert!(message.contains(named), "{all_read}: {message}");
+            assert!(message.contains(named), "{seek_first}: {message}");
         }
     }
 
@@ -3985,30 +4024,95 @@ mod tests {
         }
     }
 
+    /// An empty schema file of `len` bytes, which counts as read but parses into nothing.
+    fn padded(len: usize) -> String {
+        format!("{{}}{}", " ".repeat(len - 2))
+    }
+
+    /// Writes `s.json`, whose build fails and which refers to two files that declare one id
+    /// differently, beside `copies` references to a file of `len` bytes.
+    fn write_clash_beside(dir: &Path, len: usize, copies: u64) {
+        let mut refs: Vec<String> = (0..copies).map(|i| format!("c.json?{i}")).collect();
+        refs.extend(["a.json", "b.json", "https://example.test/absent"].map(str::to_owned));
+        let root = all_of_refs(&refs.iter().map(String::as_str).collect::<Vec<_>>());
+        for (name, content) in clashing_beside(Json::Null)
+            .into_iter()
+            .chain([("s.json", root)])
+        {
+            fs::write(dir.join(name), content.to_string()).unwrap();
+        }
+        fs::write(dir.join("c.json"), padded(len)).unwrap();
+    }
+
     /// Past the bound on what is read again, the failure of the build is the one reported.
     #[test]
     fn what_is_read_after_a_failed_build_is_bounded() {
         let dir = TempDir::new().unwrap();
-        let filler = serde_json::json!({"title": "x".repeat(3 << 20)});
-        let root = all_of_refs(&[
-            "a.json",
-            "b.json",
-            "c.json",
-            "c.json?2",
-            "c.json?3",
-            "https://example.test/absent",
-        ]);
-        for (name, content) in clashing_beside(filler)
-            .into_iter()
-            .chain([("s.json", root)])
-        {
-            fs::write(dir.path().join(name), content.to_string()).unwrap();
+        write_clash_beside(dir.path(), 3 << 20, 3);
+        let file = SchemaFile::new(dir.path().join("s.json")).confined_to(dir.path());
+        for _ in 0..10 {
+            let message = file.load().unwrap_err().to_string();
+            assert!(!message.contains("declared by both"), "{message}");
         }
+    }
+
+    #[test]
+    fn what_is_read_after_a_failed_build_of_an_explicit_schema_is_bounded() {
+        let dir = TempDir::new().unwrap();
+        let len = usize::try_from(MAX_SCHEMA_BYTES).unwrap();
+        write_clash_beside(dir.path(), len, MAX_RECOVERY_BYTES / MAX_SCHEMA_BYTES + 1);
         for _ in 0..10 {
             let message = Schema::load(&dir.path().join("s.json"))
                 .unwrap_err()
                 .to_string();
             assert!(!message.contains("declared by both"), "{message}");
+        }
+    }
+
+    /// The id resolves only once the files are read again and registered (#975).
+    #[test]
+    fn only_an_explicit_schema_is_recovered_above_4_mib() {
+        let dir = TempDir::new().unwrap();
+        let files = [
+            (
+                "s.json",
+                all_of_refs(&["urn:emb", "a.json?0", "a.json?1", "b.json"]),
+            ),
+            (
+                "b.json",
+                serde_json::json!({"$defs": {"e": {"$id": "urn:emb"}}}),
+            ),
+        ];
+        fs::write(dir.path().join("a.json"), padded(3 << 20)).unwrap();
+        load_files(dir.path(), &files).unwrap();
+        let confined = SchemaFile::new(dir.path().join("s.json")).confined_to(dir.path());
+        assert_matches!(confined.load(), Err(SchemaError::Compile { .. }));
+    }
+
+    /// The files read after the failed build total under 4 MiB, those only the resolver finds
+    /// missing take them over it.
+    #[test]
+    fn files_found_missing_of_a_discovered_schema_count_against_4_mib() {
+        let dir = TempDir::new().unwrap();
+        let root = all_of_refs(&[
+            "api.json#/components/A",
+            "api.json#/components/B",
+            "api.json#/components/C",
+            "big.json",
+        ]);
+        let api = serde_json::json!({"components": {
+            "A": {"$ref": "a.json"}, "B": {"$ref": "b.json"}, "C": {"$ref": "c.json"}
+        }});
+        fs::write(dir.path().join("s.json"), root.to_string()).unwrap();
+        fs::write(dir.path().join("api.json"), api.to_string()).unwrap();
+        fs::write(dir.path().join("big.json"), padded(2 << 20)).unwrap();
+        for name in ["a.json", "b.json", "c.json"] {
+            fs::write(dir.path().join(name), padded(1_258_291)).unwrap();
+        }
+        let file = SchemaFile::new(dir.path().join("s.json")).confined_to(dir.path());
+        for _ in 0..3 {
+            assert_matches!(file.load(), Err(SchemaError::Compile { .. }));
+            Schema::load(&dir.path().join("s.json")).unwrap();
         }
     }
 
@@ -4122,5 +4226,133 @@ mod tests {
             ],
         )
         .unwrap();
+    }
+
+    /// `referencing` keeps one of two resources of a URI but the anchors of both, so that
+    /// compiling a `$ref` to such an anchor panics.
+    pub(super) fn anchor_of_an_id_declared_twice() -> Json {
+        serde_json::json!({
+            "allOf": [{"$ref": "urn:x#anc"}],
+            "$defs": {
+                "a": {"$id": "urn:x", "$defs": {"z": {"$anchor": "anc"}}},
+                "b": {"$id": "urn:x", "type": "integer"},
+            }
+        })
+    }
+
+    #[test]
+    fn a_panic_of_the_validator_build_is_a_compile_error() {
+        let files = Sandbox {
+            root: PathBuf::new(),
+            patterns: None,
+            ids: None,
+            read: None,
+        };
+        let error = compile(
+            &anchor_of_an_id_declared_twice(),
+            "file:///s.json",
+            files,
+            &PatternCache::new(),
+            None,
+        )
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("the validator failed"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_schema_that_panics_the_build_is_refused_for_its_clash() {
+        let dir = TempDir::new().unwrap();
+        let files = [
+            ("s.json", all_of_refs(&["d.json#/components/Y"])),
+            (
+                "d.json",
+                serde_json::json!({
+                    "$defs": {"m": {"$ref": "a.json#/components/X"}},
+                    "components": {"Y": {"$ref": "b.json#anc"}}
+                }),
+            ),
+            ("a.json", serde_json::json!({"else": {"$anchor": "anc"}})),
+            ("b.json", serde_json::json!({"$id": "a.json"})),
+        ];
+        for _ in 0..10 {
+            let error = load_files(dir.path(), &files).unwrap_err();
+            assert_matches!(error, SchemaError::Compile { .. });
+            let message = error.to_string();
+            assert!(
+                message.contains("/a.json' is declared by both"),
+                "{message}"
+            );
+        }
+        let files = [("s.json", anchor_of_an_id_declared_twice())];
+        let message = load_files(dir.path(), &files).unwrap_err().to_string();
+        assert!(
+            message.contains("id 'urn:x' is declared twice"),
+            "{message}"
+        );
+    }
+
+    /// The files total more than [`MAX_REREAD_BYTES`], and `t.json` is reached only by a pointer
+    /// that the crawl of `referencing` can pass over (#975).
+    #[test]
+    fn a_schema_over_the_message_bound_loads_on_every_run() {
+        let embedded_id = (
+            serde_json::json!({"allOf": [{"$ref": "t.json"}, {"$ref": "urn:emb"}]}),
+            serde_json::json!({"$defs": {"e": {"$id": "urn:emb"}}}),
+        );
+        let no_id = (serde_json::json!({"$ref": "t.json"}), serde_json::json!({}));
+        for (a, b) in [embedded_id, no_id] {
+            let dir = TempDir::new().unwrap();
+            let root = all_of_refs(&[
+                "api.json#/components/A",
+                "api.json#/components/B",
+                "b.json",
+                "big1.json",
+                "big2.json",
+            ]);
+            let files = [
+                ("s.json", root),
+                (
+                    "api.json",
+                    serde_json::json!({"components": {"A": a, "B": {}}}),
+                ),
+                ("b.json", b),
+                ("t.json", serde_json::json!({})),
+            ];
+            for name in ["big1.json", "big2.json"] {
+                fs::write(dir.path().join(name), padded(2_600_000)).unwrap();
+            }
+            load_files(dir.path(), &files).unwrap();
+            for _ in 0..30 {
+                Schema::load(&dir.path().join("s.json")).unwrap();
+            }
+        }
+    }
+
+    /// Nothing reads the files that only an unused anchor names.
+    #[test]
+    fn a_missing_ref_of_an_unused_anchor_behind_a_pointer_is_not_followed() {
+        let anchored = serde_json::json!({
+            "type": "object",
+            "$defs": {"u": {"$anchor": "q", "$ref": "nope.json"}}
+        });
+        for refs in [
+            &["api.json#/components/A"][..],
+            &["api.json#/components/A", "api.json#/components/B"],
+        ] {
+            let dir = TempDir::new().unwrap();
+            let files = [
+                ("s.json", all_of_refs(refs)),
+                (
+                    "api.json",
+                    serde_json::json!({"components": {"A": anchored, "B": {}}}),
+                ),
+            ];
+            for _ in 0..30 {
+                load_files(dir.path(), &files).unwrap();
+            }
+        }
     }
 }
