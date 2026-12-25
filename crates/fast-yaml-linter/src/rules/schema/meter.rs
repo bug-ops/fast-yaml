@@ -22,8 +22,9 @@
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::ops::ControlFlow;
+use std::panic::{self, AssertUnwindSafe};
 use std::sync::OnceLock;
-use std::{panic, thread};
+use std::thread;
 
 use fast_yaml_core::{Value, value_to_json};
 use jsonschema::json::{Array, Json, Node, NodeIdentity, Object, SerdeJson};
@@ -371,15 +372,17 @@ impl MeteredSchema {
         }
     }
 
-    /// `None` if the schema does not compile again, which the plain validator did.
+    /// `None` if the schema does not compile again, which the plain validator did, or the build
+    /// panics, as it can in some runs only.
     fn build(&self) -> Option<Validator<Metered>> {
-        jsonschema::options_for::<Metered>()
+        let options = jsonschema::options_for::<Metered>()
             .with_base_uri(self.uri.clone())
             .with_registry(&self.registry)
             .with_retriever(NoRetrieval)
             .with_pattern_options(confined_patterns())
-            .with_pattern_cache(self.patterns.clone())
-            .build(&self.root)
+            .with_pattern_cache(self.patterns.clone());
+        panic::catch_unwind(AssertUnwindSafe(|| options.build(&self.root)))
+            .ok()?
             .ok()
     }
 
@@ -451,7 +454,9 @@ mod tests {
 
     use super::*;
     use crate::rules::schema::patterns::PatternBudget;
-    use crate::rules::schema::tests::{Count, Rng, random_instance, random_schema, value_of};
+    use crate::rules::schema::tests::{
+        Count, Rng, anchor_of_an_id_declared_twice, random_instance, random_schema, value_of,
+    };
     use crate::rules::schema::{Sandbox, check_cost, cost, file_uri, usage};
 
     impl<'i> jsonschema::Keyword<'i, Metered> for Count {
@@ -906,6 +911,22 @@ mod tests {
             through_meter <= taken * 2 + Duration::from_secs(1),
             "{through_meter:?} through the meter, {taken:?} without"
         );
+    }
+
+    #[test]
+    fn a_panic_of_the_metered_build_leaves_the_file_unknown() {
+        let schema = anchor_of_an_id_declared_twice();
+        let uri = "file:///s.json";
+        let registry = jsonschema::Registry::new()
+            .add(
+                uri,
+                jsonschema::Draft::Draft202012.create_resource(schema.clone()),
+            )
+            .and_then(jsonschema::RegistryBuilder::prepare)
+            .unwrap();
+        let metered = MeteredSchema::new(schema, uri.to_owned(), registry, PatternCache::new());
+        let documents = [value_of(json!(1))];
+        assert_eq!(metered.run(&documents, 1 << 10), Run::Unknown);
     }
 
     /// A file can change between the build and the check, and the metered validator compiles what

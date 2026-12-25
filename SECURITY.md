@@ -301,7 +301,7 @@ Security-critical code areas requiring extra scrutiny:
 
 **Lint Memory:**
 - A lint is bounded per file by the input size, the lint-unit budget and the diagnostic cap. The worst peak measured with the defaults is 1.64 GiB for one file; batch runs can multiply it by the worker count
-- On macOS the system allocator caches large freed blocks, which can raise the resident memory of a batch run over several large files well above that of one file (about 2x measured, even with `-j 1`); `MallocLargeCache=0` avoids it
+- On macOS the system allocator caches large freed blocks, which made a batch over several large files peak at about twice the memory of one file. `fy lint` therefore restarts itself once, with the same arguments, to run a batch with `MallocLargeCache=0`; a `MallocLargeCache` value already in the environment is kept. If the restart fails, the batch runs with the cache, and a later closed output pipe ends it by `SIGPIPE`
 - `fy lint --fix` and `--diff` keep every fixable finding of a file in memory, whatever `--max-diagnostics` says; the input size and lint-unit limits bound them. In a batch, files too large for a worker's share of `--max-lint-nodes` are processed one at a time; smaller files can run alongside them
 - Python and Node.js apply the same 10000-diagnostic and 16 Mi-unit defaults; only the diagnostic cap can be changed there
 

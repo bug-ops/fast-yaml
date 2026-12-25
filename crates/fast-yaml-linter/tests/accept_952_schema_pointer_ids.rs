@@ -2,22 +2,34 @@
 #![cfg(feature = "schema")]
 
 use std::fs;
+use std::path::Path;
 
-use fast_yaml_linter::Schema;
+use fast_yaml_linter::{Schema, SchemaError, SchemaFile};
 use tempfile::TempDir;
 
 const ID: &str = "https://example.test/pointed";
 const GENERIC: &str = "only files inside the schema directory";
 
 fn refusal(files: &[(&str, &str)]) -> String {
+    refusal_of(files, |dir| Schema::load(&dir.join("s.json")))
+}
+
+/// [`refusal`] of the schema as a discovered config names it.
+fn confined_refusal(files: &[(&str, &str)]) -> String {
+    refusal_of(files, |dir| {
+        SchemaFile::new(dir.join("s.json")).confined_to(dir).load()
+    })
+}
+
+fn refusal_of(
+    files: &[(&str, &str)],
+    load: impl FnOnce(&Path) -> Result<Schema, SchemaError>,
+) -> String {
     let dir = TempDir::new().unwrap();
     for (name, text) in files {
         fs::write(dir.path().join(name), text).unwrap();
     }
-    Schema::load(&dir.path().join("s.json"))
-        .map(|_| ())
-        .unwrap_err()
-        .to_string()
+    load(dir.path()).map(|_| ()).unwrap_err().to_string()
 }
 
 #[track_caller]
@@ -73,8 +85,8 @@ fn test_load_explains_an_id_declared_in_the_referring_file_itself() {
     assert_explains(&refusal(&[("s.json", &root)]), "s.json");
 }
 
-/// Guard: passes before the change. Past 4 MiB of referenced files the id is not looked for, so
-/// it may well be under `$defs` already.
+/// Guard: passes before the change. Past 4 MiB of referenced files the id of a discovered
+/// schema is not looked for, so it may well be under `$defs` already.
 #[test]
 fn test_load_keeps_the_generic_text_when_referenced_files_exceed_4_mib() {
     let padding = "a".repeat(3 << 20);
@@ -84,6 +96,27 @@ fn test_load_keeps_the_generic_text_when_referenced_files_exceed_4_mib() {
     let other = format!(r#"{{"description":"{padding}"}}"#);
     let root =
         format!(r#"{{"allOf":[{{"$ref":"{ID}"}},{{"$ref":"a.json"}},{{"$ref":"b.json"}}]}}"#);
+    let message = confined_refusal(&[
+        ("s.json", &root),
+        ("a.json", &other),
+        ("b.json", &embedding),
+    ]);
+    assert!(message.contains(GENERIC), "{message}");
+    assert!(!message.contains("JSON pointer"), "{message}");
+}
+
+/// The bound of an explicit schema is 64 MiB.
+#[test]
+fn test_load_keeps_the_generic_text_when_referenced_files_exceed_64_mib() {
+    let other = format!("{{}}{}", " ".repeat((4 << 20) - 2));
+    let embedding = format!(r#"{{"$defs":{{"x":{{"$id":"{ID}","type":"object"}}}}}}"#);
+    let others: Vec<String> = (0..17)
+        .map(|i| format!(r#"{{"$ref":"a.json?{i}"}}"#))
+        .collect();
+    let root = format!(
+        r#"{{"allOf":[{{"$ref":"{ID}"}},{{"$ref":"b.json"}},{}]}}"#,
+        others.join(",")
+    );
     let message = refusal(&[
         ("s.json", &root),
         ("a.json", &other),

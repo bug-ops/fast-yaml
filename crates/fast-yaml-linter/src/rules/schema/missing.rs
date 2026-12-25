@@ -15,20 +15,21 @@ use serde_json::Value as Json;
 
 use super::failures::EveryUri;
 use super::ids::{Conditionals, DeclaredIds, subschemas_of};
-use super::{MAX_REREAD_BYTES, Reads, Sandbox, read_known, registry_of};
+use super::{Reads, Sandbox, read_known, registry_of};
 
 /// How many times the files found missing are registered to look behind them.
 const MAX_ROUNDS: usize = 16;
 
 /// Declares the files that the `$ref`s of `schema`, the document at `uri`, need beyond those
 /// `ids` was told of. `false`, and `ids` is told of none, if there are none or they take more
-/// than [`MAX_REREAD_BYTES`] with the `read` bytes already read.
+/// than `limit` bytes with the `read` bytes already read.
 pub(super) fn declare(
     ids: &DeclaredIds,
     uri: &str,
     schema: &Json,
     root: &Path,
     read: &mut u64,
+    limit: u64,
 ) -> bool {
     let bytes = Arc::new(AtomicU64::new(*read));
     let files = |ids, read| Sandbox {
@@ -39,7 +40,7 @@ pub(super) fn declare(
     };
     let reads = Reads {
         bytes: Arc::clone(&bytes),
-        last: MAX_REREAD_BYTES,
+        last: limit,
     };
     // A file that is not registered in the end must not count as one that `ids` was told of
     let found = ids.fork();
@@ -64,7 +65,7 @@ pub(super) fn declare(
     }
     *read = bytes.load(Ordering::Relaxed);
     let served = found.served();
-    let complete = *read <= MAX_REREAD_BYTES && served.len() > start;
+    let complete = *read <= limit && served.len() > start;
     if complete {
         for (served, file) in served {
             ids.declare(&served, &file);

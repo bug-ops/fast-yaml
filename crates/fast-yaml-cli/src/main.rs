@@ -45,6 +45,8 @@ mod commands;
 mod config;
 mod invocation;
 mod io;
+#[cfg(all(target_os = "macos", feature = "linter"))]
+mod large_cache;
 mod logging;
 mod reporter;
 
@@ -263,6 +265,10 @@ fn run_lint(ctx: Context, flags: LintFlags) -> Result<ExitCode> {
     let output = flags.output.target();
     let target = Target::resolve(flags.paths, flags.stdin_files, &flags.batch)
         .map_err(|err| commands::lint::report_unresolved(format, output.clone(), err))?;
+    #[cfg(target_os = "macos")]
+    if matches!(target, Target::Batch(_)) {
+        large_cache::restart_without();
+    }
     let args = commands::lint::LintArgs {
         config: flags.config.source(),
         max_line_length: flags.max_line_length,
