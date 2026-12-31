@@ -14,7 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Dependencies: Dependabot holds back `jsonschema` and `referencing` 0.67 until #986 is done (#991)
+- Dependencies: Dependabot holds back `jsonschema` and `referencing` 0.67 until #986 is done (#993)
 - Linter: a file over a discovered schema's static scan budget is accepted if it is valid and its actual reads stay within the budget (#949, #960)
 - Linter: the refusal of an `$id` that only a JSON pointer leads to now says where it is declared (#952, #960)
 - Release: the musl wheel smoke image uses uv 0.14.0 and the version gate checks its pin (#951, #960)
