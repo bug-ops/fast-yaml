@@ -59,13 +59,12 @@ def test_re_iterable_objects_may_be_shared():
 
 def test_a_large_sequential_parse_releases_the_gil():
     source = "".join(f"k{i}: value {i}\n" for i in range(100_000))
-    ticks = 0
+    ticks: list[float] = []
     stop = threading.Event()
 
     def tick() -> None:
-        nonlocal ticks
         while not stop.is_set():
-            ticks += 1
+            ticks.append(time.perf_counter())
             time.sleep(0.0005)
 
     interval = sys.getswitchinterval()
@@ -75,17 +74,18 @@ def test_a_large_sequential_parse_releases_the_gil():
         # No forced switches: the worker runs only while the call releases the GIL.
         time.sleep(0.01)
         sys.setswitchinterval(10)
-        before = ticks
         started = time.perf_counter()
         parallel.parse_parallel(source, parallel.ParallelConfig(thread_count=0))
-        during = ticks - before
-        elapsed_ms = (time.perf_counter() - started) * 1000
+        finished = time.perf_counter()
     finally:
         sys.setswitchinterval(interval)
         stop.set()
         worker.join()
-    # Splitting the input releases the GIL too, so require ticks all through the parse.
-    assert during > elapsed_ms / 8, f"{during} ticks in {elapsed_ms:.0f} ms"
+    # Splitting releases the GIL too, so require ticks all through the call; the tick rate
+    # depends on the runner's scheduler.
+    quarter = (finished - started) / 4
+    covered = {int((t - started) / quarter) for t in ticks if started <= t < finished}
+    assert covered >= {0, 1, 2, 3}, f"ticks only in quarters {sorted(covered)}"
 
 
 def test_an_endless_iterator_of_large_strings_is_refused():
